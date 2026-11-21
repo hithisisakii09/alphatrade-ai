@@ -1,0 +1,40 @@
+Bandit suppression audit ? app/
+Date: 2026-11-21
+All nine lines reviewed: no hidden injection, credential, or subprocess execution risk.
+SQL identifier validation and bound-value regression tests accompany the SQL suppressions.
+
+app/api/deps.py:238 (B106)
+  token="2885",  # nosec B106
+  Justification: 2885 is the public NSE instrument identifier for the explicit demo tick; gated by DEMO_MODE, unrelated to broker session credentials.
+
+app/api/market.py:144 (B105)
+  return {"status": "NOT_SUBSCRIBED", "symbol": sym, "token": None,  # nosec B105
+  Justification: The token field is None for an unsubscribed public market instrument; it is not a password or bearer token.
+
+app/core/database.py:431 (B608)
+  sql = f"SELECT * FROM [{tbl}]{where_sql}{order_sql}{limit_sql}"  # nosec B608
+  Justification: Table and column identifiers come from internal schema metadata validated by a strict identifier regex. Query filters and INSERT/UPDATE values are parameterized. SELECT ordering is limited to ASC/DESC and LIMIT is converted to int; no request-provided SQL text is accepted.
+
+app/core/database.py:529 (B608)
+  cur.execute(f"INSERT INTO [{tbl}] ({col_str}) VALUES ({placeholder_str})", vals)  # nosec B608
+  Justification: Table and column identifiers come from internal schema metadata validated by a strict identifier regex. Query filters and INSERT/UPDATE values are parameterized. SELECT ordering is limited to ASC/DESC and LIMIT is converted to int; no request-provided SQL text is accepted.
+
+app/core/database.py:568 (B608)
+  sql = f"UPDATE [{tbl}] SET {', '.join(update_cols)} WHERE [id] = ?"  # nosec B608
+  Justification: Table and column identifiers come from internal schema metadata validated by a strict identifier regex. Query filters and INSERT/UPDATE values are parameterized. SELECT ordering is limited to ASC/DESC and LIMIT is converted to int; no request-provided SQL text is accepted.
+
+app/research/monte_carlo.py:92 (B311)
+  rng = random.Random(seed)  # nosec B311
+  Justification: Seeded resampling of trade P&L observations for statistical simulation; not security-sensitive randomness.
+
+app/research/optimizer.py:371 (B311)
+  rng = random.Random(seed)  # nosec B311
+  Justification: Non-cryptographic sampling of research parameter candidates; neither authentication nor order identifiers use this generator.
+
+app/research/optimizer.py:502 (B311)
+  return random.choice(candidate_pool) if candidate_pool else _random_grid_points(1)[0]  # nosec B311
+  Justification: Non-cryptographic sampling of research parameter candidates; neither authentication nor order identifiers use this generator.
+
+app/research/walk_forward.py:182 (B311)
+  rnd = random.Random(seed)  # nosec B311
+  Justification: Seeded synthetic market scenarios for reproducible research only; never generates keys, tokens, or authentication material.

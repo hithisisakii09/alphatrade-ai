@@ -42,6 +42,17 @@ class RiskApprovalDecision:
   explanation: str
 
 
+@dataclass(frozen=True)
+class FNORiskDecision:
+  """Decision object returned by RiskEngine.validate_fno_order."""
+  approved: bool
+  reason_code: str
+  required_margin_inr: Decimal
+  available_margin_inr: Decimal
+  margin_buffer_inr: Decimal
+  explanation: str
+
+
 class RiskEngine:
   """Deterministic risk gate enforcing sizing, stops, daily loss limits, time windows, and kill switch."""
 
@@ -508,3 +519,119 @@ class RiskEngine:
   def record_order_accepted(self, session_date: str, symbol: str) -> None:
     """Marks a symbol as having an accepted entry on session_date (rejected orders do not call this)."""
     self.accepted_symbols_by_date.setdefault(session_date, set()).add(symbol)
+
+  def validate_fno_order(
+      self,
+      symbol: str,
+      quantity: int,
+      lotsize: int,
+      premium: Decimal,
+      available_margin_inr: Decimal,
+      dte: int | None = None,
+      max_dte: int = 7,
+      max_premium_cap_inr: Decimal = Decimal("50.00"),
+      margin_buffer_pct: Decimal = Decimal("0.10"),
+      max_premium_at_risk_inr: Decimal | None = None,
+  ) -> FNORiskDecision:
+    """F&O specific RMS check enforcing lot multiples, DTE ceiling, premium cap, and cash buffer."""
+    if self.kill_switch_active:
+      return FNORiskDecision(
+          approved=False,
+          reason_code=f"KILL_SWITCH_ACTIVE:{self.kill_switch_reason}",
+          required_margin_inr=Decimal("0.00"),
+          available_margin_inr=available_margin_inr,
+          margin_buffer_inr=Decimal("0.00"),
+          explanation=f"Rejected: Kill switch active ({self.kill_switch_reason}).",
+      )
+
+    premium_cap = (max_premium_at_risk_inr if max_premium_at_risk_inr is not None
+                   else self.profile.reference_capital * self.profile.max_risk_per_trade_pct)
+    if (not premium.is_finite() or not available_margin_inr.is_finite()
+        or available_margin_inr < 0 or not premium_cap.is_finite() or premium_cap <= 0
+        or not margin_buffer_pct.is_finite() or not Decimal("0") <= margin_buffer_pct <= Decimal("1")
+        or dte is None):
+      return FNORiskDecision(False, "INVALID_FNO_INPUT", Decimal("0"), available_margin_inr,
+                             Decimal("0"), "Invalid F&O price, margin, risk cap, or expiry.")
+    if premium * quantity > premium_cap:
+      return FNORiskDecision(False, "PREMIUM_AT_RISK_CAP", premium * quantity,
+                             available_margin_inr, Decimal("0"),
+                             "Total option premium exceeds the trade risk budget.")
+
+    # 1. Lot size multiple validation
+    if lotsize <= 0:
+      return FNORiskDecision(
+          approved=False,
+          reason_code="INVALID_LOT_SIZE",
+          required_margin_inr=Decimal("0.00"),
+          available_margin_inr=available_margin_inr,
+          margin_buffer_inr=Decimal("0.00"),
+          explanation=f"Rejected: Lot size must be positive, got {lotsize}.",
+      )
+    if quantity <= 0 or quantity % lotsize != 0:
+      return FNORiskDecision(
+          approved=False,
+          reason_code="INVALID_LOT_MULTIPLE",
+          required_margin_inr=Decimal("0.00"),
+          available_margin_inr=available_margin_inr,
+          margin_buffer_inr=Decimal("0.00"),
+          explanation=f"Rejected: Quantity {quantity} is not a valid multiple of lot size {lotsize}.",
+      )
+
+    # 2. Max DTE guard
+    if dte < 0 or dte > max_dte:
+      return FNORiskDecision(
+          approved=False,
+          reason_code="EXCEEDS_MAX_DTE",
+          required_margin_inr=Decimal("0.00"),
+          available_margin_inr=available_margin_inr,
+          margin_buffer_inr=Decimal("0.00"),
+          explanation=f"Rejected: DTE {dte} exceeds max allowed DTE {max_dte}.",
+      )
+
+    # 3. Max premium cap
+    prem = to_decimal(premium)
+    if prem <= Decimal("0.00"):
+      return FNORiskDecision(
+          approved=False,
+          reason_code="INVALID_PREMIUM",
+          required_margin_inr=Decimal("0.00"),
+          available_margin_inr=available_margin_inr,
+          margin_buffer_inr=Decimal("0.00"),
+          explanation="Rejected: Option premium must be positive.",
+      )
+    if prem > max_premium_cap_inr:
+      return FNORiskDecision(
+          approved=False,
+          reason_code="EXCEEDS_MAX_PREMIUM_CAP",
+          required_margin_inr=prem * quantity,
+          available_margin_inr=available_margin_inr,
+          margin_buffer_inr=Decimal("0.00"),
+          explanation=f"Rejected: Option premium ₹{prem} exceeds max cap ₹{max_premium_cap_inr}.",
+      )
+
+    # 4. Margin buffer check (premium * quantity * (1 + margin_buffer_pct) <= available_margin)
+    total_cost = round_paise(prem * quantity)
+    buffer_amt = round_paise(total_cost * margin_buffer_pct)
+    total_required = total_cost + buffer_amt
+
+    if total_required > available_margin_inr:
+      return FNORiskDecision(
+          approved=False,
+          reason_code="INSUFFICIENT_MARGIN_BUFFER",
+          required_margin_inr=total_required,
+          available_margin_inr=available_margin_inr,
+          margin_buffer_inr=buffer_amt,
+          explanation=(
+              f"Rejected: Required margin with {int(margin_buffer_pct * 100)}% buffer "
+              f"(₹{total_required}) exceeds available margin ₹{available_margin_inr}."
+          ),
+      )
+
+    return FNORiskDecision(
+        approved=True,
+        reason_code="APPROVED",
+        required_margin_inr=total_required,
+        available_margin_inr=available_margin_inr,
+        margin_buffer_inr=buffer_amt,
+        explanation=f"Approved: F&O order for {quantity} contracts at ₹{prem} (total required with buffer: ₹{total_required}).",
+    )

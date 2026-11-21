@@ -8,19 +8,25 @@ services:
     container_name: alphatrade-ai
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "${PORT:-8000}:${PORT:-8000}"
     env_file:
       - .env
     environment:
       - ALPHATRADE_EXECUTION_MODE=PAPER
       - ALPHATRADE_DATABASE_URL=sqlite:////app/data/alphatrade_v2.db
+      - ALPHATRADE_ORDER_JOURNAL_PATH=/app/data/order_dispatch.sqlite3
+      - ALPHATRADE_FNO_PAPER_ONLY=true
+      - DEMO_MODE=false
+      - ALPHATRADE_ENABLE_INTRADAY_POLLER=true
       - TZ=Asia/Kolkata
+      - HOST=0.0.0.0
+      - PORT=${PORT:-8000}
     volumes:
       - ./data:/app/data
-      - ./.cache:/app/.cache
       - ./backups:/app/backups
+      # Broker credentials are memory-only; never mount a token cache.
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD-SHELL", "curl -f http://localhost:$${PORT:-8000}/health"]
       interval: 30s
       timeout: 5s
       retries: 3

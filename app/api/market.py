@@ -1,0 +1,216 @@
+"""Market domain router: Health, market status, data quality, streaming, depth, and strategy status."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+from fastapi import APIRouter, Depends, HTTPException, status
+from app.market.microstructure import analyze_order_book
+from app.market.regime import VolatilityRegimeClassifier
+
+from app.api.deps import (
+    require_api_key,
+    _calendar,
+    _cfg,
+    _daily_runner,
+    _meta_ensemble,
+    _SessionLocal,
+    _streaming_handler,
+    get_regime_state,
+    CandleBar,
+    DataQualityEventRecord,
+    to_decimal,
+)
+
+router = APIRouter(tags=["Market"])
+
+
+@router.get("/health")
+def get_health():
+  watchdog_health = _daily_runner.watchdog.check_health()
+  return {
+      "status": "OK" if watchdog_health["is_healthy"] else "DEGRADED",
+      "version": "2.0.0",
+      "execution_mode": _cfg.execution_mode,
+      "active_risk_profile": _cfg.active_risk_profile,
+      "watchdog": watchdog_health,
+  }
+
+
+@router.get("/market/status", dependencies=[Depends(require_api_key)])
+def get_market_status():
+  now_utc = datetime.now(timezone.utc)
+  return {
+      "timestamp_utc": now_utc.isoformat(),
+      "exchange": "NSE",
+      "session_state": _calendar.get_session_state(now_utc),
+      "calendar_version": _calendar.version,
+  }
+
+
+@router.get("/market/data-quality", dependencies=[Depends(require_api_key)])
+def get_market_data_quality():
+  with _SessionLocal() as db:
+    events = db.query(DataQualityEventRecord).order_by(DataQualityEventRecord.id.desc()).limit(50).all()
+    return {
+        "provider": _cfg.data_provider,
+        "quality_events_count": len(events),
+        "events": [
+            {
+                "symbol": e.symbol,
+                "timestamp_utc": e.timestamp_utc.isoformat(),
+                "event_type": e.event_type,
+                "severity": e.severity,
+                "details": e.details,
+            }
+            for e in events
+        ],
+    }
+
+
+@router.get("/strategy/status", dependencies=[Depends(require_api_key)])
+def get_strategy_status():
+  return {
+      "strategy_id": _cfg.strategy.strategy_id,
+      "version": _cfg.strategy.version,
+      "direction": _cfg.strategy.direction,
+      "opening_range_minutes": _cfg.strategy.opening_range_minutes,
+      "signal_interval_minutes": _cfg.strategy.signal_interval_minutes,
+      "min_rvol_threshold": str(_cfg.strategy.min_rvol_threshold),
+      "entry_cutoff_ist": _cfg.strategy.entry_cutoff_ist,
+  }
+
+
+@router.get("/strategy/ensemble/status", dependencies=[Depends(require_api_key)])
+def get_strategy_ensemble_status(symbol: str = "RELIANCE"):
+  regime_state = get_regime_state(symbol)
+  return _meta_ensemble.get_telemetry(regime_state=regime_state)
+
+
+@router.get("/strategy/ensemble/signals", dependencies=[Depends(require_api_key)])
+def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int = 60):
+  regime_state = get_regime_state(symbol, lookback_bars)
+
+  with _SessionLocal() as session:
+    cur = session.conn.cursor()
+    cur.execute(
+        "SELECT timestamp_utc, open, high, low, close, volume FROM market_candles "
+        "WHERE symbol = ? ORDER BY timestamp_utc DESC LIMIT ?",
+        (symbol.upper(), lookback_bars),
+    )
+    rows = cur.fetchall()
+
+  bars: list[CandleBar] = []
+  if rows:
+    for r in reversed(rows):
+      ts = datetime.fromisoformat(r[0]) if isinstance(r[0], str) else r[0]
+      bars.append(CandleBar(
+          symbol=symbol.upper(),
+          timestamp_utc=ts,
+          open=to_decimal(str(r[1])),
+          high=to_decimal(str(r[2])),
+          low=to_decimal(str(r[3])),
+          close=to_decimal(str(r[4])),
+          volume=int(r[5]),
+      ))
+
+  synthesized_orders = _meta_ensemble.evaluate_ensemble(
+      symbol=symbol.upper(),
+      session_bars=bars,
+      regime_state=regime_state,
+  )
+  weights = _meta_ensemble.compute_dynamic_weights(regime_state)
+
+  return {
+      "symbol": symbol.upper(),
+      "regime": regime_state.regime.value if regime_state else "UNKNOWN",
+      "dynamic_weights": {k: str(v) for k, v in weights.items()},
+      "bars_evaluated": len(bars),
+      "orders_count": len(synthesized_orders),
+      "orders": [o.to_dict() for o in synthesized_orders],
+      "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+  }
+
+
+@router.get("/market/streaming/status", dependencies=[Depends(require_api_key)])
+def get_market_streaming_status():
+  return _streaming_handler.get_telemetry()
+
+
+@router.get("/market/depth/{symbol}", dependencies=[Depends(require_api_key)])
+def get_order_book_depth_endpoint(symbol: str):
+  sym = symbol.strip().upper()
+  token = _streaming_handler.symbol_to_token.get(sym)
+  book = _streaming_handler.books.get(token)
+  if book is None:
+    return {"status": "NOT_SUBSCRIBED", "symbol": sym, "token": None,  # nosec B105
+            "book": None, "microstructure": None}
+  return {"status": "ACTIVE", "symbol": sym, "token": token,
+          "book": book.to_dict(),
+          "microstructure": analyze_order_book(book.get_snapshot()).to_dict()}
+
+
+
+@router.get("/market/regime", dependencies=[Depends(require_api_key)])
+def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = 60):
+  """M19 — HMM Volatility Regime: classify current market regime from recent 1-min candle bars."""
+  with _SessionLocal() as session:
+    cur = session.conn.cursor()
+    cur.execute(
+        "SELECT open, high, low, close, volume FROM market_candles "
+        "WHERE symbol = ? AND interval_minutes = 1 "
+        "ORDER BY timestamp_utc DESC LIMIT ?",
+        (symbol, lookback_bars),
+    )
+    rows = cur.fetchall()
+
+  if not rows:
+    return {
+        "symbol": symbol,
+        "regime": "NEUTRAL",
+        "confidence": 0.333,
+        "bull_prob": 0.333,
+        "neutral_prob": 0.334,
+        "bear_prob": 0.333,
+        "n_bars_used": 0,
+        "log_likelihood": None,
+        "regime_distribution": {"BULL": 0.0, "NEUTRAL": 1.0, "BEAR": 0.0},
+        "message": "Insufficient data — defaulting to NEUTRAL.",
+    }
+
+  rows = list(reversed(rows))
+  closes = [float(r[3]) for r in rows]
+  highs = [float(r[1]) for r in rows]
+  lows = [float(r[2]) for r in rows]
+
+  clf = VolatilityRegimeClassifier(min_bars=20)
+  clf.fit(closes, highs, lows)
+  state = clf.predict_current()
+  dist = clf.regime_distribution()
+
+  return {
+      "symbol": symbol,
+      "lookback_bars": len(rows),
+      "regime": state.regime.value,
+      "confidence": round(state.confidence, 4),
+      "bull_prob": round(state.bull_prob, 4),
+      "neutral_prob": round(state.neutral_prob, 4),
+      "bear_prob": round(state.bear_prob, 4),
+      "n_bars_used": state.n_bars_used,
+      "log_likelihood": round(state.log_likelihood, 4) if state.log_likelihood != float("-inf") else None,
+      "regime_distribution": {k: round(v, 4) for k, v in dist.items()},
+      "hmm_trained": clf.is_trained,
+  }
+
+
+@router.get("/market/candles-summary", dependencies=[Depends(require_api_key)])
+def get_market_candles_summary():
+  with _SessionLocal() as db:
+    cur = db.conn.cursor()
+    total_candles = cur.execute("SELECT count(*) FROM market_candles").fetchone()[0]
+    by_symbol_rows = cur.execute(
+        "SELECT symbol, count(*) FROM market_candles GROUP BY symbol ORDER BY count(*) DESC"
+    ).fetchall()
+    return {
+        "total_candles": total_candles,
+        "symbols_count": len(by_symbol_rows),
+        "by_symbol": [{"symbol": r[0], "bars_count": r[1]} for r in by_symbol_rows],
+    }

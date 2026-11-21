@@ -368,7 +368,7 @@ def _evaluate_point(
 
 def _random_grid_points(n: int, seed: int = 42) -> List[HyperparamPoint]:
     """Samples n random points from the full 8-D hyperparameter grid."""
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # nosec B311
     axes = GRID_AXES
     points = []
     seen = set()
@@ -499,7 +499,7 @@ def _propose_next_point_gp(
 ) -> HyperparamPoint:
     """Proposes the next candidate point using GP-UCB over the candidate pool."""
     if not evaluated or not candidate_pool:
-        return random.choice(candidate_pool) if candidate_pool else _random_grid_points(1)[0]
+        return random.choice(candidate_pool) if candidate_pool else _random_grid_points(1)[0]  # nosec B311
 
     X_train = [_point_to_vector(r.point) for r in evaluated]
     y_train = [float(r.composite_score) for r in evaluated]

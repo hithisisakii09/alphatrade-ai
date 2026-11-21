@@ -9,7 +9,8 @@ import httpx
 import json
 from decimal import Decimal
 
-BASE = "http://127.0.0.1:8080"
+PORT = os.environ.get("PORT", "8000")
+BASE = f"http://127.0.0.1:{PORT}"
 
 def check(label, value, expected=None):
     if expected is not None:

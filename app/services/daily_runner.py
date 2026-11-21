@@ -179,7 +179,7 @@ class ScheduledDailyRunner:
     assert_safe_execution_mode()
     self.config = config or load_app_config(database_url=database_url)
     self.db_url = self.config.database_url
-    _, self.SessionLocal = init_db(self.db_url)
+    self._engine, self.SessionLocal = init_db(self.db_url)
     self.calendar = NSECalendar()
     self.provider: MarketDataProvider = get_data_provider(self.config.data_provider)
     self.live_gateway: LiveAngelSmartAPIGateway | None = None
@@ -194,7 +194,7 @@ class ScheduledDailyRunner:
     self.risk_profile = self.config.strategy.risk_profiles[self.config.active_risk_profile]
     self.cost_profile = self.config.costs[self.config.active_cost_profile]
     self.cost_engine = NSECostEngine(self.cost_profile)
-    self.var_engine = PortfolioVaREngine("alphatrade_v2.db")
+    self.var_engine = PortfolioVaREngine(self.db_url.removeprefix("sqlite:///"))
     self.risk_engine = RiskEngine(
         self.risk_profile,
         self.cost_engine,
@@ -339,6 +339,9 @@ class ScheduledDailyRunner:
       self.enable_intraday_tick_job()
 
   def enable_intraday_tick_job(self) -> None:
+    # Pending jobs are not replaced by APScheduler until scheduler startup.
+    if self.scheduler.get_job("nse_intraday_tick"):
+      return
     self.scheduler.add_job(
         self.job_intraday_tick,
         CronTrigger(day_of_week="mon-fri", hour="9-14", minute="*", timezone=IST),
@@ -357,9 +360,9 @@ class ScheduledDailyRunner:
       self._is_active = True
       logger.info("ScheduledDailyRunner started with %d intraday cron jobs.", len(self.scheduler.get_jobs()))
 
-  def stop(self) -> None:
+  def stop(self, wait: bool = False) -> None:
     if self.scheduler.running:
-      self.scheduler.shutdown(wait=False)
+      self.scheduler.shutdown(wait=wait)
       self._is_active = False
       logger.info("ScheduledDailyRunner stopped.")
 

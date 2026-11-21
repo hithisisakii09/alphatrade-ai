@@ -1396,6 +1396,57 @@
   </main>
 
   <script>
+    // Rebuild display markup using a strict tag/attribute allowlist. API strings
+    // never become executable DOM, event handlers, URLs, or arbitrary attributes.
+    const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON SVG G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
+    const displayAttrs = new Set('class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox x y x1 y1 x2 y2 width height d points fill stroke stroke-width text-anchor dominant-baseline font-size opacity'.split(' '));
+    Object.defineProperty(Element.prototype, 'safeContent', {
+      set(markup) {
+        const context = this.tagName.toLowerCase();
+        const wrappers = {
+          tbody: ['<table><tbody id="display-root">', '</tbody></table>'],
+          thead: ['<table><thead id="display-root">', '</thead></table>'],
+          tr: ['<table><tbody><tr id="display-root">', '</tr></tbody></table>'],
+          table: ['<table id="display-root">', '</table>'],
+          svg: ['<svg id="display-root">', '</svg>'],
+        };
+        const wrap = wrappers[context] || ['', ''];
+        const parsed = new DOMParser().parseFromString(wrap[0] + String(markup) + wrap[1], 'text/html');
+        const sourceRoot = wrappers[context] ? parsed.getElementById('display-root') : parsed.body;
+        const copy = (source, parent, insideSvg = false) => {
+          for (const child of source.childNodes) {
+            if (child.nodeType === Node.TEXT_NODE) {
+              parent.appendChild(document.createTextNode(child.textContent));
+            } else if (child.nodeType === Node.ELEMENT_NODE && displayTags.has(child.tagName.toUpperCase())) {
+              const svg = insideSvg || child.tagName.toUpperCase() === 'SVG';
+              const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', child.tagName.toLowerCase()) : document.createElement(child.tagName.toLowerCase());
+              for (const attr of child.attributes) {
+                if (displayAttrs.has(attr.name) && !/url\s*\(|javascript:/i.test(attr.value)) node.setAttribute(attr.name, attr.value);
+              }
+              for (const property of child.style) {
+                const value = child.style.getPropertyValue(property);
+                if (/^(color|background|background-color|font-size|font-weight|font-family|text-align|margin|margin-top|margin-bottom|padding|padding-top|padding-bottom|border|border-color|border-radius|border-bottom|width|height|min-width|display|grid-template-columns|gap|cursor|opacity|line-height)$/.test(property) && !/url\s*\(|expression|javascript:|@/i.test(value)) node.style.setProperty(property, value);
+              }
+              copy(child, node, svg);
+              parent.appendChild(node);
+            }
+          }
+        };
+        const fragment = document.createDocumentFragment();
+        copy(sourceRoot, fragment, this.namespaceURI === 'http://www.w3.org/2000/svg');
+        this.replaceChildren(fragment);
+      }
+    });
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+    }
+    document.addEventListener('click', event => {
+      const exit = event.target.closest('[data-exit-symbol]');
+      if (exit) exitPositionAsap(exit.dataset.exitSymbol);
+      const run = event.target.closest('[data-run-id]');
+      if (run) renderBtTrades(Number(run.dataset.runId));
+    });
+
     function setElText(id, text) {
       const el = document.getElementById(id);
       if (el) el.textContent = text;
@@ -1403,7 +1454,7 @@
 
     function setElHtml(id, html) {
       const el = document.getElementById(id);
-      if (el) el.innerHTML = html;
+      if (el) el.safeContent = html;
     }
 
     function setElStyle(id, prop, val) {
@@ -1419,13 +1470,36 @@
       if (btn) btn.classList.add('active');
     }
 
+    // ---------------------------------------------------------------------------
+    // API helpers — always sends X-API-Key if configured via meta tag or window var
+    // ---------------------------------------------------------------------------
+    function _getApiHeaders() {
+      const key = window.ALPHATRADE_API_KEY || '';
+      return key ? {'X-API-Key': key} : {};
+    }
+
     async function fetchJson(endpoint) {
       try {
-        const resp = await fetch(endpoint);
+        const resp = await fetch(endpoint, {headers: _getApiHeaders()});
         if (!resp.ok) return null;
         return await resp.json();
       } catch (e) {
         console.warn('Fetch failed for', endpoint, e);
+        return null;
+      }
+    }
+
+    async function postJson(endpoint, body) {
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        if (!resp.ok) return null;
+        return await resp.json();
+      } catch (e) {
+        console.warn('POST failed for', endpoint, e);
         return null;
       }
     }
@@ -1514,7 +1588,7 @@
       const posTbody = document.getElementById('positions-tbody');
       if (posTbody) {
         if (posData && posData.positions && posData.positions.length > 0) {
-          posTbody.innerHTML = posData.positions.map(p => `
+          posTbody.safeContent = posData.positions.map(p => `
             <tr>
               <td><strong>${p.symbol}</strong></td>
               <td><span class="pill ${p.status === 'OPEN' ? 'warn' : 'ok'}">${p.status}</span></td>
@@ -1531,14 +1605,14 @@
               <td><span class="pill ok">${p.exit_reason || 'IN_POSITION'}</span></td>
               <td>
                 ${p.status === 'OPEN' 
-                  ? `<button class="tab-btn active" style="padding:0.25rem 0.55rem; font-size:0.75rem; background:#B91C1C; border-color:#B91C1C; color:#fff;" onclick="exitPositionAsap('${p.symbol}')">⚡ Sell ASAP</button>`
+                  ? `<button class="tab-btn active" style="padding:0.25rem 0.55rem; font-size:0.75rem; background:#B91C1C; border-color:#B91C1C; color:#fff;" data-exit-symbol="${escapeHtml(p.symbol)}">⚡ Sell ASAP</button>`
                   : '<span style="color:var(--muted); font-size:0.78rem;">Settled</span>'
                 }
               </td>
             </tr>
           `).join('');
         } else {
-          posTbody.innerHTML = '<tr><td colspan="12" style="text-align:center; color:var(--muted);">No open or closed positions recorded yet.</td></tr>';
+          posTbody.safeContent = '<tr><td colspan="12" style="text-align:center; color:var(--muted);">No open or closed positions recorded yet.</td></tr>';
         }
       }
 
@@ -1547,7 +1621,7 @@
       const ordTbody = document.getElementById('orders-tbody');
       if (ordTbody) {
         if (orderData && orderData.orders && orderData.orders.length > 0) {
-          ordTbody.innerHTML = orderData.orders.map(o => `
+          ordTbody.safeContent = orderData.orders.map(o => `
             <tr>
               <td><code>${o.order_id}</code></td>
               <td style="font-size:0.78rem;">${o.idempotency_key}</td>
@@ -1561,7 +1635,7 @@
             </tr>
           `).join('');
         } else {
-          ordTbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:var(--muted);">No orders submitted yet.</td></tr>';
+          ordTbody.safeContent = '<tr><td colspan="9" style="text-align:center; color:var(--muted);">No orders submitted yet.</td></tr>';
         }
       }
 
@@ -1577,8 +1651,8 @@
       const btTradesTbody = document.getElementById('bt-trades-tbody');
       if (btTbody) {
         if (btData && btData.backtest_runs && btData.backtest_runs.length > 0) {
-          btTbody.innerHTML = btData.backtest_runs.map((r, i) => `
-            <tr style="cursor:pointer;" onclick="renderBtTrades(${i})">
+          btTbody.safeContent = btData.backtest_runs.map((r, i) => `
+            <tr style="cursor:pointer;" data-run-id="${i}">
               <td><code>${r.run_id}</code></td>
               <td style="font-size:0.8rem;">${r.dataset_id}</td>
               <td><strong>${r.total_trades}</strong></td>
@@ -1599,7 +1673,7 @@
             renderBtTrades(0);
           }
         } else {
-          btTbody.innerHTML = '<tr><td colspan="10" style="text-align:center; color:var(--muted);">No backtests executed yet.</td></tr>';
+          btTbody.safeContent = '<tr><td colspan="10" style="text-align:center; color:var(--muted);">No backtests executed yet.</td></tr>';
         }
       }
 
@@ -1608,7 +1682,7 @@
         setElText('kpi-total-candles', Number(cData.total_candles).toLocaleString());
         const cTbody = document.getElementById('candles-tbody');
         if (cTbody && cData.by_symbol) {
-          cTbody.innerHTML = cData.by_symbol.map(s => `
+          cTbody.safeContent = cData.by_symbol.map(s => `
             <tr>
               <td><strong>${s.symbol}</strong></td>
               <td>NSE Cash</td>
@@ -1672,7 +1746,7 @@
 
         const runnerJobsTbody = document.getElementById('runner-jobs-tbody');
         if (runnerJobsTbody && runnerData.jobs && runnerData.jobs.length > 0) {
-          runnerJobsTbody.innerHTML = runnerData.jobs.map(j => `
+          runnerJobsTbody.safeContent = runnerData.jobs.map(j => `
             <tr>
               <td><code>${j.id}</code></td>
               <td><strong>${j.name}</strong></td>
@@ -1701,7 +1775,7 @@
 
         const secTbody = document.getElementById('sector-tbody');
         if (secTbody && anaData.sector_breakdown && anaData.sector_breakdown.length > 0) {
-          secTbody.innerHTML = anaData.sector_breakdown.map(s => `
+          secTbody.safeContent = anaData.sector_breakdown.map(s => `
             <tr>
               <td><strong>${s.sector}</strong></td>
               <td>${s.trade_count}</td>
@@ -1801,7 +1875,7 @@
         if (container) {
           if (opt.active_position) {
             const p = opt.active_position;
-            container.innerHTML = `
+            container.safeContent = `
               <div style="background:#F8FAFC; border:1px solid var(--border); border-radius:8px; padding:1.2rem; display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:1rem;">
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Contract</div>
@@ -1831,7 +1905,7 @@
               </div>
             `;
           } else {
-            container.innerHTML = `
+            container.safeContent = `
               <div style="padding:1.5rem; text-align:center; color:var(--muted); font-size:0.95rem;">
                 No active option position. Scanner actively monitoring NIFTY index spot breakout for next trigger.
               </div>
@@ -1894,9 +1968,9 @@
                 html += '</tr>';
               });
               html += '</tbody></table>';
-              container.innerHTML = html;
+              container.safeContent = html;
             } else {
-              container.innerHTML = '<p style="color:var(--muted); font-size:0.85rem;">No open positions currently in portfolio.</p>';
+              container.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No open positions currently in portfolio.</p>';
             }
           }
         }
@@ -1937,9 +2011,9 @@
                 html += `<tr><td><strong>${sym}</strong></td><td>${d.orders_count}</td><td>${d.total_shares}</td><td>₹${Number(d.total_turnover_inr).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td><td>₹${Number(d.total_fees_inr).toFixed(2)}</td><td style="color:${Number(d.implementation_shortfall_inr) >= 0 ? 'var(--red)' : 'var(--green)'};">₹${Number(d.implementation_shortfall_inr).toFixed(2)}</td><td><strong>${Number(d.avg_slippage_bps).toFixed(2)} bps</strong></td></tr>`;
               });
               html += '</tbody></table>';
-              container.innerHTML = html;
+              container.safeContent = html;
             } else {
-              container.innerHTML = '<p style="color:var(--muted); font-size:0.85rem;">No historical orders executed yet.</p>';
+              container.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No historical orders executed yet.</p>';
             }
           }
         }
@@ -2040,7 +2114,7 @@
           if (banner) banner.textContent = data.alpha_improvement_summary || 'Factor ablation complete.';
           const tbody = document.getElementById('ablation-tbody');
           if (tbody) {
-            tbody.innerHTML = data.models.map(m => {
+            tbody.safeContent = data.models.map(m => {
               const wrBadge = `<span style="font-weight:600;">${Number(m.win_rate_pct).toFixed(1)}%</span> <span style="font-size:0.75rem; color:var(--muted);">[${Number(m.win_rate_ci_lower_pct).toFixed(1)}%, ${Number(m.win_rate_ci_upper_pct).toFixed(1)}%]</span>`;
               const expBadge = `<span style="font-weight:600; color:${Number(m.net_expectancy_r) >= 0 ? 'var(--green)' : 'var(--red)'};">${Number(m.net_expectancy_r) >= 0 ? '+' : ''}${Number(m.net_expectancy_r).toFixed(4)} R</span>`;
               const deltaWrColor = Number(m.delta_win_rate_pct) >= 0 ? 'var(--green)' : 'var(--red)';
@@ -2093,7 +2167,7 @@
           if (banner) banner.textContent = `Optimization complete — ${data.total_evaluations} evaluations, ${data.total_candles_evaluated?.toLocaleString()} candles. Best config: ${data.best_params?.opening_range_minutes}m OR, RVOL≥${Number(data.best_params?.min_rvol_threshold).toFixed(2)}×. Improvement vs M9 baseline: ${improvR >= 0 ? '+' : ''}${improvR.toFixed(4)} R.`;
           const tbody = document.getElementById('hyperparam-tbody');
           if (tbody) {
-            tbody.innerHTML = data.top_10_configs.map((r, idx) => {
+            tbody.safeContent = data.top_10_configs.map((r, idx) => {
               const expBadge = `<span style="font-weight:600; color:${Number(r.net_expectancy_r) >= 0 ? 'var(--green)' : 'var(--red)'};">${Number(r.net_expectancy_r) >= 0 ? '+' : ''}${Number(r.net_expectancy_r).toFixed(4)} R <span style="font-size:0.75rem; color:var(--muted);">[${Number(r.expectancy_ci_lower_r).toFixed(3)}, ${Number(r.expectancy_ci_upper_r).toFixed(3)}]</span></span>`;
               const h0Pill = r.rejection_of_null
                 ? '<span class="pill ok">REJECT ✓</span>'
@@ -2117,7 +2191,18 @@
           if (bestDiv && data.best_params) {
             const bp = data.best_params;
             bestDiv.style.display = 'block';
-            bestDiv.innerHTML = `<strong>Best Config Parameters:</strong> OR=${bp.opening_range_minutes}m | RVOL≥${Number(bp.min_rvol_threshold).toFixed(2)}× | Stop=${(Number(bp.initial_stop_pct)*100).toFixed(2)}% | Trail Act.=${(Number(bp.trailing_activation_pct)*100).toFixed(2)}% | Trail Drop=${(Number(bp.trailing_drop_pct)*100).toFixed(2)}% | VWAP=${Number(bp.max_vwap_std_multiplier).toFixed(1)}σ | MacroTrend=${bp.require_macro_trend} | HMMRegime=${bp.require_regime_filter}`;
+            // Use textContent to prevent XSS — bp values come from API response
+            bestDiv.textContent = [
+              'Best Config Parameters:',
+              `OR=${Number(bp.opening_range_minutes)}m`,
+              `RVOL\u2265${Number(bp.min_rvol_threshold).toFixed(2)}\xd7`,
+              `Stop=${(Number(bp.initial_stop_pct)*100).toFixed(2)}%`,
+              `Trail Act.=${(Number(bp.trailing_activation_pct)*100).toFixed(2)}%`,
+              `Trail Drop=${(Number(bp.trailing_drop_pct)*100).toFixed(2)}%`,
+              `VWAP=${Number(bp.max_vwap_std_multiplier).toFixed(1)}\u03c3`,
+              `MacroTrend=${bp.require_macro_trend}`,
+              `HMMRegime=${bp.require_regime_filter}`,
+            ].join(' | ');
           }
         }
       } catch (err) {
@@ -2164,7 +2249,7 @@
 
           const recsBox = document.getElementById('drift-recs-box');
           if (recsBox && data.recommendations) {
-            recsBox.innerHTML = `<strong>Status: ${data.alert_status}</strong><br>` + data.recommendations.map(r => `• ${r}`).join('<br>');
+            recsBox.safeContent = `<strong>Status: ${data.alert_status}</strong><br>` + data.recommendations.map(r => `• ${r}`).join('<br>');
             recsBox.style.borderLeftColor = data.alert_status === 'NORMAL' ? 'var(--teal)' : (data.alert_status === 'WATCH' ? 'var(--amber)' : 'var(--red)');
           }
         }
@@ -2182,7 +2267,7 @@
       const svg = document.getElementById('equity-svg');
       if (!svg) return;
       if (!snapshots || snapshots.length < 2) {
-        svg.innerHTML = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Collecting intraday MTM equity snapshots...</text>';
+        svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Collecting intraday MTM equity snapshots...</text>';
         return;
       }
       const vals = snapshots.map(s => Number(s.net_equity_inr));
@@ -2216,7 +2301,7 @@
 
       setElText('equity-curve-summary', `Min: ₹${minVal.toLocaleString('en-IN', {maximumFractionDigits:0})} • Max: ₹${maxVal.toLocaleString('en-IN', {maximumFractionDigits:0})} • Current: ₹${latestEq.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})} (${latestPnl >= 0 ? '+' : ''}₹${latestPnl.toFixed(2)})`);
 
-      svg.innerHTML = `
+      svg.safeContent = `
         <defs>
           <linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${latestPnl >= 0 ? '#0d9488' : '#d97706'}" stop-opacity="0.3"/>
@@ -2237,10 +2322,10 @@
       const tbody = document.getElementById('bt-trades-tbody');
       if (!tbody) return;
       if (!r.trades || r.trades.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No trades triggered in run ${r.run_id} (breakout conditions not met).</td></tr>`;
+        tbody.safeContent = `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No trades triggered in run ${r.run_id} (breakout conditions not met).</td></tr>`;
         return;
       }
-      tbody.innerHTML = r.trades.map(t => `
+      tbody.safeContent = r.trades.map(t => `
         <tr>
           <td><strong>${t.symbol}</strong></td>
           <td>${t.session_date}</td>
@@ -2265,7 +2350,7 @@
         btn.disabled = true;
       }
       try {
-        const resp = await fetch('/backtest/run', { method: 'POST' });
+        const resp = await fetch('/backtest/run', { method: 'POST', headers: _getApiHeaders() });
         const res = await resp.json();
         if (res.status === 'SUCCESS') {
           alert(`Simulation Completed Successfully!\nRun ID: ${res.run_id}\nTotal Trades: ${res.total_trades}\nWin Rate: ${Number(res.win_rate_pct).toFixed(1)}%\nProfit Factor: ${res.profit_factor}\nNet Exp: ₹${Number(res.net_expectancy_inr).toFixed(2)} (${res.net_expectancy_r} R)\nClassification: ${res.evidence_classification}`);
@@ -2324,7 +2409,7 @@
               </tr>`;
             });
             html += '</tbody></table>';
-            allocContainer.innerHTML = html;
+            allocContainer.safeContent = html;
           }
         }
 
@@ -2340,7 +2425,7 @@
             ? '<span class="pill ok">PASS (&le; 85%)</span>'
             : '<span class="pill alert">BREACH (&gt; 85%)</span>';
           const utilEl = document.getElementById('alloc-kpi-stressed-util');
-          if (utilEl) utilEl.innerHTML = `${compUtil}% ${statusBadge}`;
+          if (utilEl) utilEl.safeContent = `${compUtil}% ${statusBadge}`;
           setElText('alloc-sub-stressed-gate', `Stressed Headroom: ₹${compHeadroom.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`);
 
           const stressContainer = document.getElementById('stress-table-container');
@@ -2363,7 +2448,7 @@
               </tr>`;
             });
             html += '</tbody></table>';
-            stressContainer.innerHTML = html;
+            stressContainer.safeContent = html;
           }
         }
       } catch (e) {
@@ -2409,14 +2494,14 @@
               </tr>`;
             });
             html += '</tbody></table>';
-            sorContainer.innerHTML = html;
+            sorContainer.safeContent = html;
           }
         }
 
         if (reconRes) {
           const statusEl = document.getElementById('recon-kpi-status');
           if (statusEl) {
-            statusEl.innerHTML = reconRes.status === 'HEALTHY'
+            statusEl.safeContent = reconRes.status === 'HEALTHY'
               ? '<span class="pill ok">HEALTHY ✓</span>'
               : '<span class="pill alert">DISCREPANCY DETECTED</span>';
           }
@@ -2433,7 +2518,7 @@
           const discContainer = document.getElementById('recon-discrepancies-container');
           if (discContainer) {
             if (!reconRes.discrepancies || reconRes.discrepancies.length === 0) {
-              discContainer.innerHTML = '<p style="color:var(--green); font-size:0.85rem; margin-top:0.5rem;">✓ 100% State Parity between Internal Ledger and External Broker.</p>';
+              discContainer.safeContent = '<p style="color:var(--green); font-size:0.85rem; margin-top:0.5rem;">✓ 100% State Parity between Internal Ledger and External Broker.</p>';
             } else {
               let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Type</th><th>Symbol</th><th>Internal</th><th>Broker</th><th>Variance</th><th>Severity</th></tr></thead><tbody>';
               reconRes.discrepancies.forEach(d => {
@@ -2450,7 +2535,7 @@
                 </tr>`;
               });
               html += '</tbody></table>';
-              discContainer.innerHTML = html;
+              discContainer.safeContent = html;
             }
           }
         }
@@ -2502,7 +2587,7 @@
                 </tr>`;
               });
               html += '</tbody></table>';
-              slicesContainer.innerHTML = html;
+              slicesContainer.safeContent = html;
             }
           }
         }
@@ -2534,7 +2619,7 @@
             html += `<tr><td><strong>Brokerage &amp; Statutory Fees</strong></td><td>₹${Number(rep.total_fees_inr).toFixed(2)}</td><td>${Number(rep.fees_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr style="font-weight:700; border-top:2px solid var(--border);"><td>Total Implementation Shortfall</td><td>₹${Number(rep.total_shortfall_inr).toFixed(2)}</td><td>${Number(rep.total_shortfall_bps).toFixed(2)} bps</td></tr>`;
             html += '</tbody></table>';
-            tcaContainer.innerHTML = html;
+            tcaContainer.safeContent = html;
           }
         }
       } catch (e) {
@@ -2613,7 +2698,7 @@
               </tr>`;
             }
             html += '</tbody></table>';
-            ladderContainer.innerHTML = html;
+            ladderContainer.safeContent = html;
           }
 
           const gateContainer = document.getElementById('streaming-gate-container');
@@ -2628,7 +2713,7 @@
             html += `<tr><td><strong>Depth Volume Ratio</strong></td><td>${Number(m.depth_ratio).toFixed(2)}x (Bid: ${m.total_bid_volume} / Ask: ${m.total_ask_volume})</td><td><span class="pill ok">ADEQUATE</span></td></tr>`;
             html += `<tr><td><strong>Tick Evaluation Engine</strong></td><td>SnapQuote Mode 3 Real-Time</td><td><span class="pill ok">p95 &le; 5.0 ms</span></td></tr>`;
             html += '</tbody></table>';
-            gateContainer.innerHTML = html;
+            gateContainer.safeContent = html;
           }
         }
       } catch (err) {
@@ -2677,7 +2762,7 @@
               </tr>`;
             });
             html += '</tbody></table>';
-            stratContainer.innerHTML = html;
+            stratContainer.safeContent = html;
           }
         }
 
@@ -2689,7 +2774,7 @@
           if (sigContainer) {
             if (!signalsData.orders || signalsData.orders.length === 0) {
               setElText('ensemble-sub-conviction', 'No consensus trigger');
-              sigContainer.innerHTML = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${sym} under prevailing ${signalsData.regime} regime.</p>`;
+              sigContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${sym} under prevailing ${signalsData.regime} regime.</p>`;
             } else {
               const firstOrd = signalsData.orders[0];
               setElText('ensemble-sub-conviction', `Conviction: ${(Number(firstOrd.effective_conviction)*100).toFixed(1)}%`);
@@ -2707,7 +2792,7 @@
                 </tr>`;
               });
               html += '</tbody></table>';
-              sigContainer.innerHTML = html;
+              sigContainer.safeContent = html;
             }
           }
         }
@@ -2730,7 +2815,7 @@
         btn.disabled = true;
       }
       try {
-        const resp = await fetch('/runner/tick', { method: 'POST' });
+        const resp = await fetch('/runner/tick', { method: 'POST', headers: _getApiHeaders() });
         const res = await resp.json();
         if (res.status === 'SUCCESS' && res.summary) {
           alert(`Live Evaluation Tick Finished!\nStatus: ${res.summary.status}\nSymbols Evaluated: ${res.summary.symbols_evaluated}\nSignals Generated: ${res.summary.signals_generated.length}\nOrders Placed: ${res.summary.orders_placed.length}\nPositions Closed: ${res.summary.positions_closed.length}`);
@@ -2753,7 +2838,7 @@
       const targetEndpoint = window._pollerEnabled ? '/runner/poller/disable' : '/runner/poller/enable';
       try {
         if (btn) btn.disabled = true;
-        const resp = await fetch(targetEndpoint, { method: 'POST' });
+        const resp = await fetch(targetEndpoint, { method: 'POST', headers: _getApiHeaders() });
         await resp.json();
         await refreshAllData();
       } catch (e) {
@@ -2781,7 +2866,7 @@
           parityEl.textContent = reh.reconciliation_status;
           parityEl.style.color = reh.reconciliation_status === 'HEALTHY' ? 'var(--green)' : 'var(--red)';
           const rehCont = document.getElementById('recovery-rehydration-container');
-          if (rehCont) rehCont.innerHTML = '<table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>' +
+          if (rehCont) rehCont.safeContent = '<table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>' +
             '<tr><td>Snapshot ID</td><td><code>' + reh.snapshot_id + '</code></td></tr>' +
             '<tr><td>Positions Restored</td><td>' + reh.positions_restored + '</td></tr>' +
             '<tr><td>Algos Rearmed</td><td>' + reh.algos_rearmed + '</td></tr>' +
@@ -2790,7 +2875,7 @@
             '</tbody></table>';
         }
         const telCont = document.getElementById('recovery-telemetry-container');
-        if (telCont) telCont.innerHTML = '<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>' +
+        if (telCont) telCont.safeContent = '<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>' +
           '<tr><td>Path</td><td><code style="font-size:0.75rem;">' + d.latest_snapshot_path + '</code></td></tr>' +
           '<tr><td>Snapshots Created</td><td>' + d.total_snapshots_created + '</td></tr>' +
           '<tr><td>Timestamp</td><td>' + d.timestamp_utc + '</td></tr>' +
@@ -2802,7 +2887,7 @@
     async function triggerRecoveryCheckpoint(e) {
       if (e && e.target) { e.target.textContent = 'Saving...'; e.target.disabled = true; }
       try {
-        const r = await fetch('/system/recovery/checkpoint', {method: 'POST'});
+        const r = await fetch('/system/recovery/checkpoint', {method: 'POST', headers: _getApiHeaders()});
         const d = await r.json();
         alert('Snapshot Created!\nID: ' + d.snapshot_id + '\nSHA-256: ' + d.sha256 + '\nPositions: ' + d.positions_captured);
         refreshRecoveryStatus(null);
@@ -2843,7 +2928,7 @@
                 '<td><code style="font-size:0.7rem;">' + r.entry_hash.substring(0, 10) + '...</code></td></tr>';
             }
             html += '</tbody></table>';
-            auditCont.innerHTML = html;
+            auditCont.safeContent = html;
           }
         }
 
@@ -2863,7 +2948,7 @@
                 '<td><code style="font-size:0.65rem;" title="' + m.printable_fix + '">' + m.printable_fix.substring(0, 25) + '...</code></td></tr>';
             }
             html += '</tbody></table>';
-            fixCont.innerHTML = html;
+            fixCont.safeContent = html;
           }
         }
       } catch(err) {
@@ -2915,17 +3000,44 @@
 
         const listCont = document.getElementById('preflight-checklist-container');
         if (listCont) {
-          let html = '<table><thead><tr><th>#</th><th>Operational Gate</th><th>Status</th><th>Latency</th><th>Audit Message</th></tr></thead><tbody>';
+          // Build table using safe DOM methods to prevent XSS from c.name / c.status / c.message
+          const table = document.createElement('table');
+          const thead = document.createElement('thead');
+          thead.safeContent = '<tr><th>#</th><th>Operational Gate</th><th>Status</th><th>Latency</th><th>Audit Message</th></tr>';
+          table.appendChild(thead);
+          const tbody = document.createElement('tbody');
           d.checks.forEach((c, idx) => {
             const pillClass = c.status === 'PASSED' ? 'ok' : c.status === 'WARNING' ? 'warn' : 'danger';
-            html += '<tr><td><code>' + (idx + 1) + '</code></td>' +
-              '<td><strong>' + c.name + '</strong></td>' +
-              '<td><span class="pill ' + pillClass + '">' + c.status + '</span></td>' +
-              '<td>' + c.latency_ms.toFixed(2) + ' ms</td>' +
-              '<td>' + c.message + '</td></tr>';
+            const tr = document.createElement('tr');
+
+            const tdIdx = document.createElement('td');
+            const code = document.createElement('code');
+            code.textContent = String(idx + 1);
+            tdIdx.appendChild(code);
+
+            const tdName = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.textContent = c.name;
+            tdName.appendChild(strong);
+
+            const tdStatus = document.createElement('td');
+            const pill = document.createElement('span');
+            pill.className = 'pill ' + pillClass;
+            pill.textContent = c.status;
+            tdStatus.appendChild(pill);
+
+            const tdLat = document.createElement('td');
+            tdLat.textContent = c.latency_ms.toFixed(2) + ' ms';
+
+            const tdMsg = document.createElement('td');
+            tdMsg.textContent = c.message;
+
+            tr.append(tdIdx, tdName, tdStatus, tdLat, tdMsg);
+            tbody.appendChild(tr);
           });
-          html += '</tbody></table>';
-          listCont.innerHTML = html;
+          table.appendChild(tbody);
+          listCont.textContent = '';
+          listCont.appendChild(table);
         }
       } catch(err) {
         console.error('Preflight status error:', err);
@@ -2936,7 +3048,7 @@
     async function triggerPreFlightAudit(e) {
       if (e && e.target) { e.target.textContent = 'Auditing...'; e.target.disabled = true; }
       try {
-        const r = await fetch('/system/preflight/run', {method: 'POST'});
+        const r = await fetch('/system/preflight/run', {method: 'POST', headers: _getApiHeaders()});
         const d = await r.json();
         alert('Pre-Flight Audit Complete!\n\nVerdict: ' + d.overall_decision +
           '\nPassed: ' + d.passed_count + ' / ' + d.checks.length +
@@ -2953,7 +3065,7 @@
     async function exitPositionAsap(symbol) {
       if (!confirm(`Are you sure you want to sell ${symbol} autonomously ASAP to free wallet capital for the next trade?`)) return;
       try {
-        const r = await fetch(`/positions/${encodeURIComponent(symbol)}/exit`, {method: 'POST'});
+        const r = await fetch(`/positions/${encodeURIComponent(symbol)}/exit`, {method: 'POST', headers: _getApiHeaders()});
         const d = await r.json();
         if (d.status === 'SUCCESS') {
           alert(`✅ Position for ${symbol} closed autonomously!\nExit Price: ₹${d.exit_price}\nRealized P&L: ₹${d.realized_pnl_inr}\nUpdated Wallet Balance: ₹${d.new_cash_balance_inr}\n\nWallet is now freed for the next trade!`);
@@ -2969,7 +3081,7 @@
     async function exitAllPositionsAsap() {
       if (!confirm('Are you sure you want to autonomously close ALL open positions right now and free all margin?')) return;
       try {
-        const r = await fetch('/positions/exit-all', {method: 'POST'});
+        const r = await fetch('/positions/exit-all', {method: 'POST', headers: _getApiHeaders()});
         const d = await r.json();
         if (d.status === 'SUCCESS') {
           alert(`✅ Closed ${d.total_closed} position(s) autonomously!\nAvailable Wallet Cash: ₹${d.available_cash_inr}\n\nAll funds are freed and ready for the next trade!`);

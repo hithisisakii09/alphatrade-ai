@@ -228,6 +228,15 @@ def test_m23_api_endpoints_integration():
   """Verifies GET /risk/allocation and GET /risk/margin-stress return valid HTTP 200 responses."""
   client = TestClient(app)
 
+  # Explicit market fixtures: missing production prices must fail closed.
+  from app.api.deps import _SessionLocal
+  with _SessionLocal() as db:
+    for symbol, price in (("RELIANCE", "1250.00"), ("TCS", "4100.00")):
+      db.conn.execute(
+          "INSERT OR IGNORE INTO market_candles(symbol, interval_minutes, timestamp_utc, open, high, low, close, volume, source) VALUES(?,?,?,?,?,?,?,?,?)",
+          (symbol, 1, "2026-11-20T04:00:00+00:00", price, price, price, price, 10000, "UNIT_TEST"),
+      )
+
   # Test allocation endpoint
   res_alloc = client.get("/risk/allocation?symbols=RELIANCE,TCS&method=EQUAL_RISK_CONTRIBUTION")
   assert res_alloc.status_code == 200

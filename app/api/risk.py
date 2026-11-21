@@ -1,0 +1,197 @@
+"""Risk domain router: Risk status, VaR, ERC capital allocation, and intraday margin stress."""
+
+from decimal import Decimal, ROUND_DOWN
+from fastapi import APIRouter, HTTPException
+
+from app.api.deps import (
+    _cfg,
+    _SessionLocal,
+    round_paise,
+    to_decimal,
+    IntradayMarginStressEngine,
+    PortfolioLedger,
+    PortfolioVaREngine,
+    PositionRecord,
+    RiskParityAllocator,
+)
+
+router = APIRouter(tags=["Risk"])
+
+
+@router.get("/risk/status")
+def get_risk_status():
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    reconciled, msg = ledger.reconcile()
+    return {
+        "active_risk_profile": _cfg.active_risk_profile,
+        "exit_mode": prof.exit_mode,
+        "initial_stop_pct": str(prof.initial_stop_pct),
+        "trailing_activation_pct": str(prof.trailing_activation_pct),
+        "trailing_drop_pct": str(prof.trailing_drop_pct),
+        "max_cost_to_risk_ratio": str(prof.max_cost_to_risk_ratio),
+        "max_open_positions": prof.max_open_positions,
+        "open_positions_count": len(ledger.get_open_positions()),
+        "deployed_exposure_inr": str(ledger.get_deployed_exposure()),
+        "ledger_reconciled": reconciled,
+        "reconciliation_status": msg,
+        "kill_switch_active": not reconciled,
+    }
+
+
+@router.get("/risk/var")
+def get_portfolio_var_endpoint(
+    symbols: str | None = None,
+    lookback_bars: int = 1500,
+):
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    cash_bal = ledger.get_cash_balance()
+    deployed = ledger.get_deployed_exposure()
+    unrealized = ledger.get_daily_unrealized_pnl()
+    total_eq = cash_bal + deployed + unrealized
+    holdings: dict[str, Decimal] = {}
+
+    if symbols:
+      sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+      equal_weight = total_eq / Decimal(len(sym_list)) if sym_list else Decimal("0")
+      for s in sym_list:
+        holdings[s] = equal_weight
+    else:
+      open_positions = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+      for p in open_positions:
+        notional = to_decimal(p.quantity) * to_decimal(p.entry_price)
+        holdings[p.symbol] = holdings.get(p.symbol, Decimal("0")) + notional
+
+    db_file = _cfg.database_url.replace("sqlite:///", "")
+    engine = PortfolioVaREngine(db_file)
+    report = engine.compute_portfolio_risk(
+        holdings=holdings,
+        total_equity_inr=total_eq,
+        lookback_bars=lookback_bars,
+    )
+
+    return {
+        "timestamp_utc": report.timestamp_utc.isoformat(),
+        "total_equity_inr": str(report.total_equity_inr),
+        "total_exposure_inr": str(report.total_exposure_inr),
+        "holdings_count": report.metrics.holdings_count,
+        "metrics": {
+            "portfolio_volatility_daily_pct": str(report.metrics.portfolio_volatility_daily_pct),
+            "var_95_pct": str(report.metrics.var_95_pct),
+            "var_95_inr": str(report.metrics.var_95_inr),
+            "var_99_pct": str(report.metrics.var_99_pct),
+            "var_99_inr": str(report.metrics.var_99_inr),
+            "cvar_95_pct": str(report.metrics.cvar_95_pct),
+            "cvar_95_inr": str(report.metrics.cvar_95_inr),
+            "cvar_99_pct": str(report.metrics.cvar_99_pct),
+            "cvar_99_inr": str(report.metrics.cvar_99_inr),
+            "cf_var_95_pct": str(report.metrics.cf_var_95_pct),
+            "cf_var_95_inr": str(report.metrics.cf_var_95_inr),
+            "cf_var_99_pct": str(report.metrics.cf_var_99_pct),
+            "cf_var_99_inr": str(report.metrics.cf_var_99_inr),
+            "undiversified_var_95_inr": str(report.metrics.undiversified_var_95_inr),
+            "diversification_benefit_pct": str(report.metrics.diversification_benefit_pct),
+            "portfolio_skewness": str(report.metrics.portfolio_skewness),
+            "portfolio_excess_kurtosis": str(report.metrics.portfolio_excess_kurtosis),
+        },
+        "weights": {s: str(w) for s, w in report.weights.items()},
+        "individual_volatilities_daily_pct": {
+            s: str(v) for s, v in report.individual_volatilities_daily_pct.items()
+        },
+        "correlation_matrix": {
+            s1: {s2: str(c) for s2, c in inner.items()}
+            for s1, inner in report.correlation_matrix.items()
+        },
+    }
+
+
+@router.get("/risk/allocation")
+def get_risk_allocation_endpoint(
+    symbols: str = "RELIANCE,TCS,INFY,HDFCBANK,ICICIBANK,SBIN",
+    method: str = "EQUAL_RISK_CONTRIBUTION",
+    lookback_bars: int = 1500,
+):
+  sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+  db_file = _cfg.database_url.replace("sqlite:///", "")
+  allocator = RiskParityAllocator(db_path=db_file)
+
+  with _SessionLocal() as session:
+    cur = session.conn.cursor()
+    prices: dict[str, Decimal] = {}
+    for s in sym_list:
+      cur.execute(
+          "SELECT close FROM market_candles WHERE symbol = ? ORDER BY timestamp_utc DESC LIMIT 1",
+          (s,),
+      )
+      row = cur.fetchone()
+      if row is None:
+        raise HTTPException(status_code=503, detail=f"Market price unavailable for {s}.")
+      prices[s] = to_decimal(str(row[0]))
+
+    prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+    ledger = PortfolioLedger(session, prof.reference_capital)
+    cash_bal = ledger.get_cash_balance()
+    deployed = ledger.get_deployed_exposure()
+    unrealized = ledger.get_daily_unrealized_pnl()
+    total_eq = cash_bal + deployed + unrealized
+
+  rep = allocator.allocate(
+      symbols=sym_list,
+      prices=prices,
+      total_capital_inr=total_eq,
+      deployable_pct=prof.max_capital_deployed_pct,
+      method=method.upper(),
+      lookback_bars=lookback_bars,
+  )
+  return rep.to_dict()
+
+
+@router.get("/risk/margin-stress")
+def get_margin_stress_endpoint(
+    symbols: str | None = None,
+    candidate_symbol: str | None = None,
+    candidate_qty: int = 0,
+    candidate_price: Decimal | None = None,
+):
+  engine = IntradayMarginStressEngine()
+  with _SessionLocal() as session:
+    prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+    ledger = PortfolioLedger(session, prof.reference_capital)
+    cash_bal = ledger.get_cash_balance()
+    deployed = ledger.get_deployed_exposure()
+    unrealized = ledger.get_daily_unrealized_pnl()
+    total_eq = cash_bal + deployed + unrealized
+
+    open_positions: dict[str, tuple[int, Decimal]] = {}
+    db_positions = session.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+    for p in db_positions:
+      open_positions[p.symbol] = (p.quantity, to_decimal(p.entry_price))
+
+    if not open_positions and symbols:
+      sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+      cur = session.conn.cursor()
+      per_sym_notional = (total_eq * Decimal("0.80")) / Decimal(len(sym_list)) if sym_list else Decimal("0")
+      for s in sym_list:
+        cur.execute(
+            "SELECT close FROM market_candles WHERE symbol = ? ORDER BY timestamp_utc DESC LIMIT 1",
+            (s,),
+        )
+        row = cur.fetchone()
+        if row is None:
+          raise HTTPException(status_code=503, detail=f"Market price unavailable for {s}.")
+        p_val = to_decimal(str(row[0]))
+        qty = int((per_sym_notional / p_val).to_integral_value(rounding=ROUND_DOWN)) if p_val > Decimal("0") else 1
+        open_positions[s] = (max(1, qty), p_val)
+
+  report = engine.evaluate_stress(
+      open_positions=open_positions,
+      candidate_symbol=candidate_symbol.upper() if candidate_symbol else None,
+      candidate_qty=candidate_qty,
+      candidate_price=Decimal(str(candidate_price)) if candidate_price is not None else Decimal("0.00"),
+      total_equity_inr=total_eq,
+      available_cash_inr=cash_bal,
+  )
+  return report.to_dict()

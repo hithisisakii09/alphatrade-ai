@@ -1,9 +1,11 @@
 """Live market scan - ORB status for all tracked symbols."""
+import os
 import httpx
 import json
 from datetime import datetime
 
-BASE = "http://127.0.0.1:8080"
+PORT = os.environ.get("PORT", "8000")
+BASE = f"http://127.0.0.1:{PORT}"
 SYMBOLS = ["TATASTEEL", "NTPC", "POWERGRID", "WIPRO", "ITC", "TATAMOTORS"]
 
 def main():

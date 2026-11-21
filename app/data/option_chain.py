@@ -81,12 +81,12 @@ class AngelOptionChainResolver:
               "symbol": x.get("symbol", ""),
               "token": x.get("token", ""),
               "name": x.get("name", ""),
-              "strike": float(x.get("strike", 0)) / 100.0,
-              "lotsize": int(x.get("lotsize", 65)),
+              "strike": str(Decimal(str(x["strike"])) / Decimal("100")),
+              "lotsize": int(x["lotsize"]),
               "expiry": x.get("expiry", ""),
               "instrumenttype": x.get("instrumenttype", ""),
               "exch_seg": x.get("exch_seg", "NFO"),
-              "tick_size": float(x.get("tick_size", 5.0)) / 100.0,
+              "tick_size": str(Decimal(str(x["tick_size"])) / Decimal("100")),
           }
           for x in raw
           if x.get("name") in ("NIFTY", "BANKNIFTY")
@@ -129,7 +129,7 @@ class AngelOptionChainResolver:
       self,
       underlying: str,
       option_type: str,     # "CE" or "PE"
-      spot_price: float,
+      spot_price: Decimal,
       offset_strikes: int = 1,  # 1-2 strikes OTM for optimal delta 0.35-0.45
       expiry: str | None = None,
   ) -> OptionContract | None:
@@ -140,7 +140,8 @@ class AngelOptionChainResolver:
       return None
 
     # Strike step for NIFTY is 50 points; for BANKNIFTY is 100 points
-    step = 50.0 if underlying == "NIFTY" else 100.0
+    step = Decimal("50") if underlying == "NIFTY" else Decimal("100")
+    spot_price = Decimal(str(spot_price))
 
     # Calculate ATM base strike
     atm_strike = round(spot_price / step) * step
@@ -156,7 +157,7 @@ class AngelOptionChainResolver:
       if (
           c["name"] == underlying
           and c["expiry"] == target_exp
-          and abs(c["strike"] - target_strike) < 0.01
+          and abs(Decimal(str(c["strike"])) - target_strike) < Decimal("0.01")
           and c["symbol"].endswith(opt_type)
       ):
         return OptionContract(
@@ -181,7 +182,7 @@ class AngelOptionChainResolver:
     if not candidates:
       return None
 
-    best = min(candidates, key=lambda x: abs(x["strike"] - target_strike))
+    best = min(candidates, key=lambda x: abs(Decimal(str(x["strike"])) - target_strike))
     return OptionContract(
         symbol=best["symbol"],
         token=best["token"],
@@ -202,6 +203,7 @@ class AngelOptionChainResolver:
       target_premium_inr: Decimal = Decimal("9.50"),
       client: Any = None,
       headers: dict | None = None,
+      spot_price: Decimal | None = None,
   ) -> tuple[OptionContract | None, Decimal]:
     """Finds an OTM option contract whose lot cost is strictly within max_budget_inr using live quotes."""
     target_exp = self.get_nearest_expiry(underlying)
@@ -218,51 +220,31 @@ class AngelOptionChainResolver:
     if not candidates:
       return None, Decimal("0.00")
 
-    # If client and headers provided, query real live quotes from Angel One
-    if client and headers:
-      try:
-        if opt_type == "CE":
-          subset = [c for c in candidates if 25800 <= c["strike"] <= 26400]
-        else:
-          subset = [c for c in candidates if 24600 <= c["strike"] <= 25200]
-        tokens = [str(c["token"]) for c in subset[:30]]
-        resp = client.post(
-            "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
-            json={"mode": "LTP", "exchangeTokens": {"NFO": tokens}},
-            headers=headers,
-        )
-        if resp.status_code == 200:
-          fetched = resp.json().get("data", {}).get("fetched", [])
-          valid = []
-          for item in fetched:
-            ltp = Decimal(str(item.get("ltp") or 0))
-            if ltp >= Decimal("3.00") and (ltp * 65) <= max_budget_inr:
-              valid.append((item, ltp, abs(ltp - target_premium_inr)))
-          if valid:
-            best_item, best_ltp, _ = min(valid, key=lambda x: x[2])
-            matching_contract = self.get_contract_by_symbol(best_item["tradingSymbol"])
-            if matching_contract:
-              return matching_contract, best_ltp
-      except Exception as exc:
-        logger.warning("Error fetching live option quotes in find_budget_strike: %s", exc)
-
-    # Fallback to standard strike resolution around 26050 for CE or 24850 for PE
-    fallback_strike = 26050.0 if opt_type == "CE" else 24850.0
-    for c in candidates:
-      if abs(c["strike"] - fallback_strike) < 1.0:
-        return OptionContract(
-            symbol=c["symbol"],
-            token=c["token"],
-            name=c["name"],
-            strike=Decimal(str(c["strike"])),
-            option_type=opt_type,
-            expiry=c["expiry"],
-            lotsize=c["lotsize"],
-            tick_size=Decimal(str(c["tick_size"])),
-            exchange="NFO",
-        ), Decimal("9.50")
-
+    if client is None or not headers or spot_price is None:
+      raise RuntimeError("Authenticated option quotes and spot price are required.")
+    candidates.sort(key=lambda c: abs(Decimal(str(c["strike"])) - spot_price))
+    tokens = [str(c["token"]) for c in candidates[:30]]
+    resp = client.post(
+        "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
+        json={"mode": "LTP", "exchangeTokens": {"NFO": tokens}}, headers=headers,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    fetched = (data.get("data") or {}).get("fetched", [])
+    if not data.get("status") or not fetched:
+      raise RuntimeError("Broker returned no usable option quotes.")
+    valid = []
+    for item in fetched:
+      contract = self.get_contract_by_symbol(item.get("tradingSymbol", ""))
+      if contract is None or contract.token not in tokens:
+        continue
+      premium = Decimal(str(item.get("ltp", "0")))
+      if premium.is_finite() and premium > 0 and premium * contract.lotsize <= max_budget_inr:
+        valid.append((contract, premium))
+    if valid:
+      return min(valid, key=lambda pair: abs(pair[1] - target_premium_inr))
     return None, Decimal("0.00")
+
 
   def get_contract_by_symbol(self, symbol: str) -> OptionContract | None:
     """Resolves an OptionContract directly by its trading symbol."""

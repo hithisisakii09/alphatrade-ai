@@ -1,0 +1,193 @@
+"""System domain router: Runner controls, surveillance drift, compliance audit, recovery, preflight, and dashboard HTML."""
+
+from datetime import datetime, date, timezone
+import os
+from fastapi import APIRouter, Depends
+from fastapi.responses import HTMLResponse
+
+from app.api.deps import (
+    _worm_logger,
+    _dispatch_journal,
+    _cfg,
+    _daily_runner,
+    _drop_copy_feed,
+    _preflight_engine,
+    _recovery_mgr,
+    _SessionLocal,
+    require_api_key,
+    to_decimal,
+    PortfolioLedger,
+    PositionRecord,
+)
+from app.surveillance.drift import BaselineDistribution, StatisticalDriftEngine
+from app.compliance.worm_logger import AuditEventType, SEBIWORMTradeLogger
+
+router = APIRouter(tags=["System & Ops"])
+
+
+@router.get("/system/burnin/status", dependencies=[Depends(require_api_key)])
+def get_burnin_status():
+  """Authoritative full-table EOD and ledger checks; never dispatches an order."""
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    reconciled, message = ledger.reconcile()
+    count = db.conn.execute("SELECT COUNT(*) FROM positions WHERE status=?", ("OPEN",)).fetchone()[0]
+  return {"execution_mode": _cfg.execution_mode, "ledger_reconciled": reconciled,
+          "ledger_message": message, "open_positions_count": count,
+          "journal": _dispatch_journal.diagnostics(),
+          "kill_switch_active": _daily_runner.risk_engine.kill_switch_active}
+
+
+@router.post("/runner/start", dependencies=[Depends(require_api_key)])
+def start_runner():
+  _daily_runner.start()
+  return {"status": "STARTED", "is_running": _daily_runner.is_running}
+
+
+@router.post("/runner/stop", dependencies=[Depends(require_api_key)])
+def stop_runner():
+  _daily_runner.stop()
+  return {"status": "STOPPED", "is_running": _daily_runner.is_running}
+
+
+@router.post("/runner/poller/enable", dependencies=[Depends(require_api_key)])
+def enable_runner_poller():
+  _daily_runner.enable_intraday_tick_job()
+  return {
+      "status": "POLLER_ENABLED",
+      "jobs_count": len(_daily_runner.get_jobs_summary()),
+      "is_running": _daily_runner.is_running,
+  }
+
+
+@router.post("/runner/poller/disable", dependencies=[Depends(require_api_key)])
+def disable_runner_poller():
+  _daily_runner.disable_intraday_tick_job()
+  return {
+      "status": "POLLER_DISABLED",
+      "jobs_count": len(_daily_runner.get_jobs_summary()),
+      "is_running": _daily_runner.is_running,
+  }
+
+
+@router.post("/runner/tick", dependencies=[Depends(require_api_key)])
+def trigger_runner_tick(symbols: str | None = None):
+  sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
+  summary = _daily_runner.job_intraday_tick(symbols=sym_list)
+  return {"status": "SUCCESS", "summary": summary}
+
+
+@router.get("/runner/status", dependencies=[Depends(require_api_key)])
+def get_runner_status():
+  has_poller = any(j["id"] == "nse_intraday_tick" for j in _daily_runner.get_jobs_summary())
+  return {
+      "is_running": _daily_runner.is_running,
+      "poller_enabled": has_poller,
+      "scheduler_timezone": "Asia/Kolkata",
+      "jobs_count": len(_daily_runner.get_jobs_summary()),
+      "jobs": _daily_runner.get_jobs_summary(),
+      "telemetry": _daily_runner.get_telemetry_summary(),
+      "watchdog": _daily_runner.watchdog.check_health(),
+  }
+
+
+@router.get("/surveillance/drift", dependencies=[Depends(require_api_key)])
+def get_strategy_drift_endpoint(
+    lookback_trades: int = 100,
+    baseline_profile: str = "M21",
+):
+  baseline = (
+      BaselineDistribution.calibrated_m21_baseline()
+      if baseline_profile.upper() == "M21"
+      else BaselineDistribution.default_m20_baseline()
+  )
+  engine = StatisticalDriftEngine(baseline=baseline)
+
+  with _SessionLocal() as session:
+    cur = session.conn.cursor()
+    cur.execute(
+        "SELECT r_multiple_net FROM backtest_trades ORDER BY id DESC LIMIT ?",
+        (lookback_trades,),
+    )
+    rows = cur.fetchall()
+
+  r_multiples = [to_decimal(str(r[0])) for r in reversed(rows)] if rows else []
+  report = engine.analyze_trades(r_multiples)
+  return report.to_dict()
+
+
+@router.get("/compliance/audit-trail", dependencies=[Depends(require_api_key)])
+def get_compliance_audit_trail(limit: int = 20):
+  stats = _worm_logger.get_stats()
+  stats["recent_entries"] = _worm_logger.get_recent_entries(limit=limit)
+  return stats
+
+
+@router.get("/compliance/drop-copy/status", dependencies=[Depends(require_api_key)])
+def get_compliance_drop_copy_status(limit: int = 20):
+  stats = _drop_copy_feed.get_stats()
+  stats["recent_messages"] = _drop_copy_feed.get_recent_messages(limit=limit)
+  return stats
+
+
+@router.get("/system/recovery/status", dependencies=[Depends(require_api_key)])
+def get_recovery_status():
+  return _recovery_mgr.get_telemetry()
+
+
+@router.post("/system/recovery/checkpoint", dependencies=[Depends(require_api_key)])
+def trigger_hot_checkpoint():
+  with _SessionLocal() as session:
+    prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+    ledger = PortfolioLedger(session, prof.reference_capital)
+    open_pos = session.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+    snapshot = _recovery_mgr.create_snapshot(
+        session_date=date.today().isoformat(),
+        open_positions=[
+            {
+                "position_id": p.position_id,
+                "symbol": p.symbol,
+                "quantity": p.quantity,
+                "entry_price": str(p.entry_price),
+                "current_stop_price": str(p.current_stop_price),
+                "highest_price_since_entry": str(p.highest_price_since_entry),
+                "trailing_activated": p.trailing_activated,
+            }
+            for p in open_pos
+        ],
+        ledger_state={
+            "cash_balance_inr": str(ledger.get_cash_balance()),
+            "deployed_exposure_inr": str(ledger.get_deployed_exposure()),
+            "realized_pnl_inr": str(ledger.get_daily_realized_pnl(date.today().isoformat())),
+        },
+    )
+  return {
+      "status": "SNAPSHOT_CREATED",
+      "snapshot_id": snapshot.snapshot_id,
+      "sha256": snapshot.sha256_checksum[:16] + "...",
+      "positions_captured": len(snapshot.open_positions),
+  }
+
+
+@router.get("/system/preflight/status", dependencies=[Depends(require_api_key)])
+def get_preflight_status():
+  return _preflight_engine.get_status()
+
+
+@router.post("/system/preflight/run", dependencies=[Depends(require_api_key)])
+def trigger_preflight_audit():
+  report = _preflight_engine.execute_full_audit()
+  return report.to_dict()
+
+
+@router.get("/", response_class=HTMLResponse)
+@router.get("/dashboard", response_class=HTMLResponse)
+@router.get("/dashboard/", response_class=HTMLResponse)
+def get_dashboard_html():
+  base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+  dash_path = os.path.join(base, "dashboard/index.html")
+  if os.path.exists(dash_path):
+    with open(dash_path, "r", encoding="utf-8") as f:
+      return f.read()
+  return "<h1>AlphaTrade AI v2.0 Read-Only Dashboard</h1>"

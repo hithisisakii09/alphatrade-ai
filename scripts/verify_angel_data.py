@@ -54,7 +54,8 @@ def main():
   for sym in ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN"]:
     token = provider.resolve_symbol_token(sym)
     print(f"    - {sym:<10} -> Token {token}")
-    assert token is not None, f"Token for {sym} missing"
+    if not (token is not None):
+        raise AssertionError(f"Token for {sym} missing")
 
   # 3. Test Contract Response Parser
   print("\n[*] Testing getCandleData response parser with exact Decimal conversion:")
@@ -63,12 +64,14 @@ def main():
       ["2026-11-10T09:16:00+05:30", 1252.35, 1256.10, 1251.00, 1254.80, 31000],
   ]
   parsed_bars = provider.parse_angel_response("RELIANCE", sample_raw)
-  assert len(parsed_bars) == 2
+  if not (len(parsed_bars) == 2):
+      raise AssertionError('Verification failed')
   for b in parsed_bars:
     print(
         f"    [BAR] {b.symbol} {b.timestamp_utc.isoformat()} | O={b.open} H={b.high} L={b.low} C={b.close} V={b.volume} (Type: {type(b.close).__name__})"
     )
-    assert isinstance(b.close, Decimal)
+    if not (isinstance(b.close, Decimal)):
+        raise AssertionError('Verification failed')
   print("[PASS] Contract parser validated: Exact Decimal arithmetic preserved.")
 
   # 4. Attempt Live Network Call if credentials exist

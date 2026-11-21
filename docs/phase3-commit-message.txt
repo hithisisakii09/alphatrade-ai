@@ -1,0 +1,14 @@
+feat: harden execution and add phase 3 paper validation
+
+Complete Phases 0?2 auth, fail-closed execution, session, dashboard,
+lifecycle, risk and durable order-dispatch remediation.
+
+Make Docker journal persistence explicit and add read-only instrument
+verification, historical CSV walk-forward gates and paper burn-in telemetry.
+Repair legacy scanner findings and document suppression justifications.
+
+Keep live orders and push operations under explicit operator control.
+
+Validation: 183 unified checks and 259 pytest tests; Ruff, Bandit and
+pip-audit clean; journal persistence and container telemetry verified.
+Historical OOS evidence remains PENDING_DATA until real CSVs are provided.

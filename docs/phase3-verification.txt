@@ -1,0 +1,167 @@
+Phase 3 pre-commit and paper validation verification
+Date: 2026-11-21 (Asia/Calcutta)
+
+RESULTS
+python run_tests.py: PASS, 183 passed, zero failures.
+pytest -v: PASS, 259 passed, 3 deprecation warnings, zero failures (205.02s).
+ruff check app tests scripts: PASS.
+bandit -r app scripts: PASS, zero findings; app's nine scoped suppressions audited.
+pip-audit -r requirements.txt: PASS, zero known vulnerabilities.
+docker compose config --quiet: PASS (configuration values not printed to avoid exposing env-file credentials).
+Docker image build: PASS, alphatrade-ai:phase3-review (local image only).
+Two separate network-isolated container runs: PASS; the second reserved the same key and received fresh=False.
+Container authenticated GET-only telemetry/lifespan smoke: PASS.
+git diff --check and git diff --cached --check: PASS.
+Tracked/staged temporary DB/cache files: none. Existing ignored operational files were preserved, not deleted.
+No live broker orders, historical account downloads, commits, or git push were performed.
+
+JOURNAL PERSISTENCE
+Default local path: repository/data/order_dispatch.sqlite3.
+Explicit Compose path: /app/data/order_dispatch.sqlite3.
+Host bind mount: ./data:/app/data. Reservations survive container removal/recreation.
+Configuration, gateway, and startup telemetry share the same path setting.
+Startup creates/migrates the schema; migration uses an immediate transaction.
+Unresponded reservations have UTC timestamps; >=300 seconds is stuck. Legacy
+unresponded records without timestamps fail closed as stuck. UNKNOWN is counted
+immediately. Diagnostics never place or resend orders.
+
+BANDIT AUDIT
+See docs/bandit-suppressions.txt for all nine app suppression lines, current line
+numbers and individual justifications. Four are deterministic research randomness,
+two are non-secret instrument-token metadata, and three are schema-derived SQL.
+Identifier regex validation and bound-value tests support the SQL audit. There
+are no credential or subprocess suppressions hiding an actual execution risk.
+Expanded script scanning additionally prompted static table-maintenance queries,
+JSON instead of pickle caching, persistent runtime checks instead of asserts,
+a missing typing import repair, and removal of destructive reset-on-import behavior.
+No legacy live or destructive demonstration scripts were executed.
+
+LOCAL PYTHON
+Old .venv/pyvenv.cfg targeted this Python 3.12.10 installation:
+C:/Users/akhil/AppData/Local/Programs/Python/Python312/python.exe
+Under current unrestricted permissions, both that interpreter and the preserved
+old venv run successfully. The earlier "No Python" error is not reproducible
+now; removal of the external installation was not established. Access restrictions
+in the earlier environment are a possible explanation, not a confirmed cause.
+The old environment was preserved in ignored scratch/venv-before-phase3.
+A fresh Python 3.12.14 venv installs requirements.txt and requirements-security.txt;
+pip check passes. Final checks use .venv/Scripts/python.exe through PATH and no
+PYTHONPATH workaround. Normal pytest temp/cache defaults are used.
+
+PHASE 3 DELIVERABLES
+scripts/verify_instruments.py: offline snapshot by default; --fetch explicitly
+opts into a public unauthenticated GET. Checks configured broker symbol, token,
+NSE/NFO exchange and explicit lot size; mismatches exit non-zero. Mocked snapshot
+tests do not establish that today's instrument configuration matches the exchange.
+
+scripts/run_phase3_validation.py: --data-dir defaults to data/historical_1m;
+no CSVs produce PENDING_DATA and exit 2, with the expected format and exact
+read-only download command. Reports: reports/phase3_oos_summary.json and .md.
+Whole-session expanding folds use training-only prior close/RVOL history.
+NANO_5K and STANDARD_RESEARCH_100K parameters remain frozen. Symbols are separate
+accounts, never pooled into a misleading multi-asset capital curve. PASS requires
+100 OOS trades per profile/symbol, positive net expectancy after configured costs
+and slippage, and realized-equity drawdown within the profile daily-loss percentage.
+That conservative whole-run bound does not establish an intraday MTM bound.
+No real historical OOS validation pass is claimed: current report is PENDING_DATA.
+
+scripts/download_historical_candles.py: optional --csv-dir exports regular-session
+SYMBOL_1m.csv files using the existing read-only Angel adapter and a dedicated
+--db-url. The documented 6/12-month requests depend on broker history retention
+and credentials. The download has NOT been executed here.
+
+scripts/burnin_healthcheck.py: authenticated GETs only, PAPER guard, scheduler,
+180s market-hours watchdog, UNKNOWN/stuck journal counters, full-table EOD open
+positions, ledger/shadow drift and kill-switch checks. Append-only data/burnin_log.jsonl
+preserves failures. Clean-session counting needs market-hours and EOD observations;
+any failure or missing trading date breaks the streak. Weekends/holidays do not count.
+Fourteen clean sessions never automatically enable live capital.
+
+OPERATOR COMMANDS
+Exact verification, download, Scrip Master, scheduled burn-in, commit and push
+commands are in README.md under Phase 3: operator workflow (PAPER only).
+Commit draft: docs/phase3-commit-message.txt.
+Use git add/review/commit yourself. Push only after your visibility/credential review.
+No index changes were made; the original staged/unstaged distinction is retained.
+
+FULL PENDING-COMMIT FILE INVENTORY (includes Phases 0?2 and Phase 3)
+.env.example
+.github/workflows/ci.yml
+.gitignore
+Dockerfile
+README.md
+app/api/deps.py
+app/api/fno.py
+app/api/market.py
+app/api/orders.py
+app/api/research.py
+app/api/risk.py
+app/api/routes.py
+app/api/system.py
+app/backtest/engine.py
+app/compliance/drop_copy.py
+app/core/config.py
+app/core/database.py
+app/core/execution_guard.py
+app/data/option_chain.py
+app/data/providers.py
+app/data/streaming.py
+app/execution/algo_slicer.py
+app/execution/gateway.py
+app/execution/order_journal.py
+app/execution/paper_broker.py
+app/main.py
+app/market/indicators.py
+app/research/ablation.py
+app/research/monte_carlo.py
+app/research/optimizer.py
+app/research/walk_forward.py
+app/risk/engine.py
+app/services/daily_runner.py
+app/services/preflight.py
+config/instruments.json
+config/strategy/orb_v2.json
+dashboard/index.html
+docker-compose.yml
+docs/bandit-suppressions.txt
+docs/phase3-commit-message.txt
+docs/phase3-verification.txt
+docs/remediation-report.txt
+pyproject.toml
+reports/phase3_oos_summary.json
+reports/phase3_oos_summary.md
+requirements-security.txt
+requirements.txt
+run_tests.py
+scripts/analyze_sectors.py
+scripts/burnin_healthcheck.py
+scripts/check_status.py
+scripts/download_historical_candles.py
+scripts/execute_nifty_options_paper_trading_25pct.py
+scripts/execute_six_trades_paper_session.py
+scripts/execute_twenty_five_percent_paper_session.py
+scripts/execute_twenty_percent_paper_session.py
+scripts/live_scan.py
+scripts/manual_system_audit.py
+scripts/paper_maintenance.py
+scripts/quick_status.py
+scripts/reset_operational_data.py
+scripts/run_full_day_paper_report.py
+scripts/run_multi_session_soak.py
+scripts/run_phase3_validation.py
+scripts/run_streaming_tick_harness.py
+scripts/verify_angel_data.py
+scripts/verify_instruments.py
+scripts/verify_live_runner.py
+scripts/verify_live_trading.py
+tests/conftest.py
+tests/integration/test_daily_runner.py
+tests/safety/test_remediation.py
+tests/unit/test_analytics_and_journal_m14.py
+tests/unit/test_angel_provider.py
+tests/unit/test_augmented_study_m20.py
+tests/unit/test_capital_allocation_m23.py
+tests/unit/test_monte_carlo_m15.py
+tests/unit/test_notifications.py
+tests/unit/test_phase3_tools.py
+tests/unit/test_var_and_cvar_m17.py

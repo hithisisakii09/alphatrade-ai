@@ -26,7 +26,7 @@ import tracemalloc
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 # Project root on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

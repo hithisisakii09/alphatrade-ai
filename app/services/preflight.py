@@ -84,8 +84,13 @@ class PreFlightAuditReport:
 class PreFlightReadinessEngine:
   """Automated 10-point Go/No-Go pre-flight operational readiness audit engine."""
 
-  def __init__(self, db_path: str = "./alphatrade_v2.db", audit_dir: str = ".audit"):
+  def __init__(self, db_path: str | None = None, audit_dir: str = ".audit"):
     assert_paper_mode()
+    if db_path is None:
+      database_url = os.environ.get("ALPHATRADE_DATABASE_URL", "sqlite:///./alphatrade_v2.db")
+      if not database_url.startswith("sqlite:///"):
+        raise ValueError("Preflight requires a configured SQLite database")
+      db_path = database_url[len("sqlite:///"):]
     self.db_path = db_path
     self.audit_dir = audit_dir
     self.last_report: PreFlightAuditReport | None = None

@@ -2,8 +2,6 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-os.environ["ALPHATRADE_EXECUTION_MODE"] = "LIVE"
-os.environ["ALPHATRADE_LIVE_CONFIRMATION"] = "I_ACCEPT_FINANCIAL_RISK"
 
 from app.core.config import _load_env_file
 _load_env_file()
@@ -59,7 +57,7 @@ for sector, symbols in sector_map.items():
                     bullish_count += 1
                 sym_details.append(f"{sym}: {float(pct_from_open):+.2f}% (ORH: {float(diff_orh):+.2f}%)")
         except Exception as e:
-            pass
+            print(f"Sector data query failed: {type(e).__name__}", file=sys.stderr)
             
     if gains:
         avg_gain = sum(gains) / len(gains)

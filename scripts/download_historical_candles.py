@@ -6,6 +6,8 @@ from decimal import Decimal
 import os
 import sys
 import time
+import csv
+from pathlib import Path
 
 # Ensure repository root is on sys.path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -94,12 +96,15 @@ def download_historical_candles(
     end_date: str | None = None,
     trading_days: int | None = None,
     db_url: str | None = None,
+    csv_dir: Path | None = None,
 ) -> dict[str, int]:
   """Downloads, validates, and persists historical 1-minute candles from Angel One into SQLite."""
   assert_paper_mode()
+  if not symbols or any(symbol not in ANGEL_SYMBOL_TOKENS for symbol in symbols):
+    raise ValueError("Provide known symbols from the Angel token registry")
   _load_env_file()
   cfg = load_app_config(database_url=db_url)
-  _, SessionLocal = init_db(cfg.database_url)
+  connection, SessionLocal = init_db(cfg.database_url)
 
   provider = AngelSmartAPIDataProvider()
   validator = CandleIngestionValidator()
@@ -202,10 +207,44 @@ def download_historical_candles(
         print("    [!] No new bars stored (holiday, weekend, or already fully persisted)")
 
   total_ingested = sum(results.values())
+  if csv_dir is not None:
+    export_historical_csv(SessionLocal, symbols, target_dates[0], target_dates[-1], csv_dir)
+  provider.close()
+  connection.close()
   print("\n=================================================================")
   print(f"Historical Ingestion Complete: +{total_ingested} new candles stored in SQLite")
   print("=================================================================")
   return results
+
+
+def export_historical_csv(sessions, symbols, start, end, output):
+  """Export only authentic adapter rows; repeated downloads replace snapshots atomically."""
+  output = Path(output)
+  output.mkdir(parents=True, exist_ok=True)
+  for symbol in symbols:
+    if symbol not in ANGEL_SYMBOL_TOKENS:
+      raise ValueError("Unknown symbol cannot be used as an export filename")
+    first = ist_datetime(start.year, start.month, start.day, 9, 15)
+    last = ist_datetime(end.year, end.month, end.day, 15, 30)
+    with sessions() as db:
+      rows = db.conn.execute(
+          "SELECT symbol,timestamp_utc,open,high,low,close,volume,interval_minutes,source FROM market_candles WHERE symbol=? AND timestamp_utc>=? AND timestamp_utc<=? AND source=? ORDER BY timestamp_utc",
+          (symbol, first.isoformat(), last.isoformat(), "ANGEL_SMARTAPI"),
+      ).fetchall()
+    regular = [row for row in rows if "09:15" <= to_ist(datetime.fromisoformat(row[1])).strftime("%H:%M") <= "15:30"]
+    if len(regular) != len(rows):
+      print(f"Excluded {len(rows) - len(regular)} non-regular-session candles for {symbol}")
+    rows = regular
+    if not rows:
+      raise ValueError(f"No Angel historical candles to export for {symbol}; verify credentials and date access")
+    destination = output / f"{symbol}_1m.csv"
+    temporary = destination.with_suffix(".csv.tmp")
+    with temporary.open("w", encoding="utf-8", newline="") as stream:
+      writer = csv.writer(stream)
+      writer.writerow(["symbol","timestamp_utc","open","high","low","close","volume","interval_minutes","source"])
+      writer.writerows(tuple(row) for row in rows)
+    temporary.replace(destination)
+    print(f"Exported {len(rows)} historical candles: {destination}")
 
 
 def main():
@@ -219,6 +258,8 @@ def main():
   parser.add_argument("--days", type=int, default=None, help="Number of past trading days to fetch")
   parser.add_argument("--start-date", type=str, default=None, help="Start date (YYYY-MM-DD)")
   parser.add_argument("--end-date", type=str, default=None, help="End date (YYYY-MM-DD)")
+  parser.add_argument("--db-url", default=None, help="Dedicated download SQLite database")
+  parser.add_argument("--csv-dir", type=Path, default=None, help="Export SYMBOL_1m.csv snapshots for Phase 3")
   args = parser.parse_args()
 
   if args.symbols.strip().upper() == "ALL":
@@ -231,6 +272,8 @@ def main():
       start_date=args.start_date,
       end_date=args.end_date,
       trading_days=args.days or (5 if not args.start_date else None),
+      db_url=args.db_url,
+      csv_dir=args.csv_dir,
   )
 
 

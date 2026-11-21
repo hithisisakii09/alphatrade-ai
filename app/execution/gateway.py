@@ -12,10 +12,11 @@ Conforms strictly to institutional execution architecture:
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
 import json
+import hashlib
 import logging
 import os
 import time
@@ -23,6 +24,8 @@ from typing import Any
 import uuid
 import httpx
 
+from app.execution.order_journal import OrderDispatchJournal
+from app.core.config import get_order_journal_path
 from app.core.clock import IST, to_ist
 from app.core.execution_guard import assert_live_mode_authorized, assert_paper_mode
 from app.core.money import round_paise, round_price, to_decimal
@@ -183,7 +186,7 @@ class PaperBrokerGateway(BrokerGateway):
     now = datetime.now(timezone.utc)
     broker_id = f"PB_ORD_{uuid.uuid4().hex[:10]}"
 
-    if request.quantity <= 0:
+    if request.quantity <= 0 or request.price is None or not request.price.is_finite() or request.price <= 0:
       resp = BrokerOrderResponse(
           broker_order_id=broker_id,
           client_order_id=request.idempotency_key,
@@ -193,13 +196,13 @@ class PaperBrokerGateway(BrokerGateway):
           filled_quantity=0,
           average_price=Decimal("0.00"),
           status="REJECTED",
-          rejection_reason="QUANTITY_MUST_BE_POSITIVE",
+          rejection_reason="QUANTITY_MUST_BE_POSITIVE" if request.quantity <= 0 else "VALID_REFERENCE_PRICE_REQUIRED",
           timestamp_utc=now,
       )
       self._orders[broker_id] = resp
       return resp
 
-    fill_price = request.price or Decimal("1000.00")
+    fill_price = request.price
     resp = BrokerOrderResponse(
         broker_order_id=broker_id,
         client_order_id=request.idempotency_key,
@@ -314,7 +317,7 @@ class MockAngelSmartAPIGateway(BrokerGateway):
     now = datetime.now(timezone.utc)
     broker_id = f"ANGEL_{uuid.uuid4().hex[:10]}"
 
-    if request.quantity <= 0:
+    if request.quantity <= 0 or request.price is None or not request.price.is_finite() or request.price <= 0:
       resp = BrokerOrderResponse(
           broker_order_id=broker_id,
           client_order_id=request.idempotency_key,
@@ -324,13 +327,13 @@ class MockAngelSmartAPIGateway(BrokerGateway):
           filled_quantity=0,
           average_price=Decimal("0.00"),
           status="REJECTED",
-          rejection_reason="INVALID_ORDER_QUANTITY",
+          rejection_reason="INVALID_ORDER_QUANTITY" if request.quantity <= 0 else "VALID_REFERENCE_PRICE_REQUIRED",
           timestamp_utc=now,
       )
       self._orders[broker_id] = resp
       return resp
 
-    fill_price = request.price or Decimal("1000.00")
+    fill_price = request.price
     resp = BrokerOrderResponse(
         broker_order_id=broker_id,
         client_order_id=request.idempotency_key,
@@ -437,6 +440,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       name: str = "ANGEL_LIVE",
       max_order_quantity: int | None = None,
       http_client: httpx.Client | None = None,
+      order_journal_path: str | None = None,
   ):
     super().__init__(name=name)
     self.api_key = api_key or os.environ.get("ANGEL_API_KEY")
@@ -452,12 +456,17 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._rate_limiter = _RateLimiter(min_interval_sec=0.35)
     self._client = http_client or httpx.Client(timeout=15.0)
     self._connected = False
+    self._idempotency_cache: dict[str, tuple[float, BrokerOrderResponse]] = {}
+    self._idempotency_ttl_sec: float = 300.0
+    self._journal_path = order_journal_path or get_order_journal_path()
+    self._journal = None
+    master_path = os.environ.get("ALPHATRADE_INSTRUMENT_MASTER", "config/instruments.json")
+    with open(master_path, encoding="utf-8") as master_file:
+      self._instruments = json.load(master_file)
     self.cache_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         ".cache",
     )
-    if not self.jwt_token:
-      self._load_cached_session()
     if self.jwt_token:
       self._connected = True
 
@@ -467,49 +476,33 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     return self._client
 
   def close(self) -> None:
+    if getattr(self, "_journal", None) is not None:
+      self._journal.close()
+      self._journal = None
     if hasattr(self, "_client") and self._client and not self._client.is_closed:
       self._client.close()
 
   def __del__(self) -> None:
     self.close()
 
-  def _load_cached_session(self) -> None:
-    session_file = os.path.join(self.cache_dir, "angel_session.json")
-    if os.path.exists(session_file):
-      try:
-        with open(session_file, "r") as f:
-          data = json.load(f)
-        today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
-        if data.get("session_date") == today_ist and data.get("client_code") == self.client_code:
-          self.jwt_token = data.get("jwt_token")
-          self.feed_token = data.get("feed_token")
-          self.refresh_token = data.get("refresh_token")
-          if self.jwt_token:
-            self._connected = True
-      except Exception:
-        pass
-
   def _save_cached_session(self) -> None:
-    os.makedirs(self.cache_dir, exist_ok=True)
-    session_file = os.path.join(self.cache_dir, "angel_session.json")
-    today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
-    payload = {
-        "session_date": today_ist,
-        "client_code": self.client_code,
-        "jwt_token": self.jwt_token,
-        "feed_token": self.feed_token,
-        "refresh_token": self.refresh_token,
-        "saved_at_utc": datetime.now(timezone.utc).isoformat(),
-    }
-    try:
-      with open(session_file, "w") as f:
-        json.dump(payload, f, indent=2)
-    except Exception:
-      pass
+    """Session credentials are deliberately retained only in memory."""
+    return
+
+  def find_budget_option(self, resolver, *, available_cash: Decimal, spot: Decimal):
+    """Resolve an affordable contract using authenticated broker quotes."""
+    return resolver.find_budget_strike(
+        underlying="NIFTY", option_type="CE", max_budget_inr=available_cash,
+        client=self._get_client(), headers=self._get_auth_headers(), spot_price=spot,
+    )
 
   def _get_auth_headers(self) -> dict[str, str]:
     if not self.jwt_token:
       raise RuntimeError("Angel One session token missing. Must call connect() first.")
+    public_ip = os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "").strip()
+    mac_addr = os.environ.get("ANGEL_MAC_ADDRESS", "").strip()
+    if not public_ip or not mac_addr:
+      raise RuntimeError("ANGEL_CLIENT_PUBLIC_IP and ANGEL_MAC_ADDRESS are required.")
     return {
         "Authorization": f"Bearer {self.jwt_token}",
         "Content-Type": "application/json",
@@ -517,8 +510,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         "X-UserType": "USER",
         "X-SourceID": "WEB",
         "X-ClientLocalIP": "127.0.0.1",
-        "X-ClientPublicIP": os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "49.37.153.251"),
-        "X-MACAddress": "fe80::216e:6507:4b83:30c6",
+        "X-ClientPublicIP": public_ip,
+        "X-MACAddress": mac_addr,
         "X-PrivateKey": self.api_key or "",
     }
 
@@ -535,14 +528,18 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         "password": self.password,
         "totp": totp,
     }
+    public_ip = os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "").strip()
+    mac_addr = os.environ.get("ANGEL_MAC_ADDRESS", "").strip()
+    if not public_ip or not mac_addr:
+      raise RuntimeError("ANGEL_CLIENT_PUBLIC_IP and ANGEL_MAC_ADDRESS are required.")
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
         "X-UserType": "USER",
         "X-SourceID": "WEB",
         "X-ClientLocalIP": "127.0.0.1",
-        "X-ClientPublicIP": os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "49.37.153.251"),
-        "X-MACAddress": "fe80::216e:6507:4b83:30c6",
+        "X-ClientPublicIP": public_ip,
+        "X-MACAddress": mac_addr,
         "X-PrivateKey": self.api_key,
     }
     self._rate_limiter.wait()
@@ -580,12 +577,135 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         last_heartbeat_utc=datetime.now(timezone.utc),
     )
 
+  def _resolve_is_nfo(self, request: BrokerOrderRequest) -> bool:
+    instrument = self._instruments.get(request.symbol.upper())
+    if instrument:
+      return instrument["exchange"] == "NFO"
+    return (request.exchange or "").upper() == "NFO"
+
+  def _resolve_tradingsymbol(self, symbol: str, is_nfo: bool) -> str:
+    instrument = self._instruments.get(symbol.upper())
+    if instrument:
+      return instrument["tradingsymbol"]
+    if is_nfo:
+      return symbol.strip().upper()
+    raise ValueError("Instrument is absent from configured instrument master")
+
+  def _read_get(self, url: str):
+    for attempt in range(4):
+      self._rate_limiter.wait()
+      response = self._get_client().get(url, headers=self._get_auth_headers())
+      if response.status_code != 429 and response.status_code < 500:
+        response.raise_for_status()
+        return response
+      if attempt < 3:
+        time.sleep(0.2 * (2 ** attempt))
+    response.raise_for_status()
+    return response
+
+  def _reconcile_order_from_orderbook(
+      self,
+      client_order_id: str,
+      tag: str | None = None,
+      symbol: str | None = None,
+  ) -> BrokerOrderResponse | None:
+    """Queries orderbook to find if an order with matching client_order_id or tag was placed."""
+    try:
+      if not self.is_connected():
+        self.connect()
+      self._rate_limiter.wait()
+      client = self._get_client()
+      resp = self._read_get(self.ORDER_BOOK_URL)
+      if resp.status_code != 200 or not resp.text.strip():
+        return None
+      data = resp.json()
+      orders_list = data.get("data") or []
+      if not isinstance(orders_list, list):
+        return None
+
+      for item in orders_list:
+        item_client_id = str(item.get("clientorderid") or "")
+        item_tag = str(item.get("ordertag") or "")
+        item_sym = (item.get("tradingsymbol") or "").replace("-EQ", "")
+
+        match_client = bool(client_order_id and item_client_id == client_order_id)
+        match_tag = bool(tag and item_tag == tag)
+        match_sym = bool(symbol and item_sym == symbol.strip().upper())
+
+        if match_client or match_tag:
+          raw_status = (item.get("status") or "").lower()
+          if raw_status in ("complete", "filled"):
+            stat = "FILLED"
+          elif raw_status in ("rejected", "cancelled"):
+            stat = raw_status.upper()
+          else:
+            stat = "ACCEPTED"
+
+          return BrokerOrderResponse(
+              broker_order_id=str(item.get("orderid", "")),
+              client_order_id=client_order_id,
+              symbol=item_sym,
+              side=item.get("transactiontype", "BUY"),
+              quantity=int(item.get("quantity") or 0),
+              filled_quantity=int(item.get("filledshares") or 0),
+              average_price=to_decimal(item.get("averageprice") or 0),
+              status=stat,
+              rejection_reason=item.get("text"),
+              timestamp_utc=datetime.now(timezone.utc),
+          )
+    except Exception as exc:
+      logger.warning("Error querying order book during reconciliation: %s", exc)
+    return None
+
+  def _unknown_order(self, request, reason):
+    return BrokerOrderResponse(
+        broker_order_id="", client_order_id=request.idempotency_key,
+        symbol=request.symbol, side=request.side, quantity=request.quantity,
+        filled_quantity=0, average_price=Decimal("0"), status="UNKNOWN",
+        rejection_reason=reason, timestamp_utc=datetime.now(timezone.utc),
+    )
+
   def place_order(self, request: BrokerOrderRequest) -> BrokerOrderResponse:
+    assert_live_mode_authorized()
+    if not request.idempotency_key:
+      raise ValueError("An idempotency key is required")
+    if self._journal is None:
+      self._journal = OrderDispatchJournal(self._journal_path)
+    account = self.client_code or "UNCONFIGURED"
+    fingerprint = hashlib.sha256(json.dumps(asdict(request), sort_keys=True, default=str).encode()).hexdigest()
+    tag = "AT" + hashlib.sha256((account + ":" + request.idempotency_key).encode()).hexdigest()[:18]
+    fresh, payload = self._journal.reserve(account, request.idempotency_key, fingerprint, tag)
+    tagged_request = replace(request, tag=tag)
+    if not fresh:
+      if payload and payload["status"] != "UNKNOWN":
+        return self._journal.restore(payload, BrokerOrderResponse)
+      reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, tag, request.symbol)
+      if reconciled:
+        self._journal.record(account, request.idempotency_key, reconciled)
+        return reconciled
+      return self._unknown_order(request, "Dispatch is unresolved; automatic redispatch is prohibited")
+    try:
+      response = self._place_order_once(tagged_request)
+    except Exception:
+      # Reservation survives process failure or any ambiguous transport outcome.
+      logger.exception("Order dispatch interrupted; reservation retained")
+      response = self._unknown_order(request, "Dispatch interrupted; reconciliation required")
+    self._journal.record(account, request.idempotency_key, response)
+    return response
+
+  def _place_order_once(self, request: BrokerOrderRequest) -> BrokerOrderResponse:
     assert_live_mode_authorized()
     now = datetime.now(timezone.utc)
 
+    # 0. Idempotency Check
+    if request.idempotency_key in self._idempotency_cache:
+      cached_time, cached_resp = self._idempotency_cache[request.idempotency_key]
+      if time.time() - cached_time < self._idempotency_ttl_sec:
+        logger.info("Returning cached order response for idempotency_key=%s", request.idempotency_key)
+        return cached_resp
+
     if request.quantity <= 0:
-      return BrokerOrderResponse(
+      resp = BrokerOrderResponse(
           broker_order_id="",
           client_order_id=request.idempotency_key,
           symbol=request.symbol,
@@ -597,9 +717,11 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           rejection_reason="QUANTITY_MUST_BE_POSITIVE",
           timestamp_utc=now,
       )
+      self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+      return resp
 
     if request.quantity > self.max_order_quantity:
-      return BrokerOrderResponse(
+      resp = BrokerOrderResponse(
           broker_order_id="",
           client_order_id=request.idempotency_key,
           symbol=request.symbol,
@@ -611,16 +733,18 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           rejection_reason=f"ORDER_QTY_{request.quantity}_EXCEEDS_LIVE_SAFETY_CAP_{self.max_order_quantity}",
           timestamp_utc=now,
       )
+      self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+      return resp
 
-    is_nfo = request.exchange == "NFO" or (
-        request.symbol.upper().startswith("NIFTY") and any(x in request.symbol.upper() for x in ("CE", "PE", "FUT"))
-    )
+    is_nfo = self._resolve_is_nfo(request)
 
     # HYBRID ROUTING POLICY: Regular trading uses live Angel One wallet (5x MIS).
     # F&O trading strictly executes in paper mode to preserve live capital during testing.
     if is_nfo and self.fno_paper_mode_only:
       paper_broker_id = f"PAPER_FNO_{uuid.uuid4().hex[:12].upper()}"
-      fill_price = request.price or Decimal("10.00")
+      if request.price is None or not request.price.is_finite() or request.price <= 0:
+        return replace(self._unknown_order(request, "Paper fill requires a quoted limit price"), status="REJECTED")
+      fill_price = request.price
       logger.info(
           "F&O HYBRID ROUTING: Preserving Angel One live wallet. Routing %s %s qty=%s to PAPER TRADING sandbox.",
           request.side,
@@ -640,11 +764,12 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           timestamp_utc=now,
       )
       self._paper_fno_orders[paper_broker_id] = resp
+      self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
       return resp
 
     exchange = "NFO" if is_nfo else "NSE"
 
-    symbol_token = request.symbol_token or ANGEL_SYMBOL_TOKENS.get(request.symbol.upper())
+    symbol_token = request.symbol_token or self._instruments.get(request.symbol.upper(), {}).get("token")
     if not symbol_token and is_nfo:
       try:
         from app.data.option_chain import AngelOptionChainResolver
@@ -656,7 +781,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         logger.warning("Failed resolving NFO option token for %s: %s", request.symbol, exc)
 
     if not symbol_token:
-      return BrokerOrderResponse(
+      resp = BrokerOrderResponse(
           broker_order_id="",
           client_order_id=request.idempotency_key,
           symbol=request.symbol,
@@ -668,17 +793,13 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           rejection_reason=f"UNKNOWN_SYMBOL_TOKEN_FOR_{request.symbol}",
           timestamp_utc=now,
       )
+      self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+      return resp
 
     ordertype = "LIMIT" if (request.order_type == "LIMIT" or request.price is not None) else "MARKET"
     price_str = f"{request.price:.2f}" if request.price is not None else "0"
     product = "INTRADAY" if request.product_type in ("MIS", "INTRADAY") else ("CARRYFORWARD" if is_nfo else "DELIVERY")
-
-    if is_nfo:
-      tradingsymbol = request.symbol.upper()
-    elif request.symbol.upper() == "TATAMOTORS":
-      tradingsymbol = "TMPV-EQ"
-    else:
-      tradingsymbol = f"{request.symbol.upper()}-EQ"
+    tradingsymbol = self._resolve_tradingsymbol(request.symbol, is_nfo)
 
     payload = {
         "variety": "NORMAL",
@@ -694,60 +815,115 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         "stoploss": "0",
         "quantity": str(request.quantity),
     }
+    if request.tag:
+      payload["ordertag"] = request.tag
 
     if not self.is_connected():
       self.connect()
 
-    self._rate_limiter.wait()
     client = self._get_client()
-    try:
-      resp = client.post(self.PLACE_ORDER_URL, json=payload, headers=self._get_auth_headers())
-      # FIX: Auto-reconnect on 401 Unauthorized (expired JWT) and retry once
-      if resp.status_code == 401:
-        logger.warning("Angel One JWT expired (401). Re-authenticating with fresh TOTP and retrying order...")
-        self._connected = False
-        self.jwt_token = None
-        self.connect()
-        self._rate_limiter.wait()
-        resp = client.post(self.PLACE_ORDER_URL, json=payload, headers=self._get_auth_headers())
-      resp.raise_for_status()
-      data = resp.json()
-    except Exception as e:
-      logger.error(f"Angel One place_order HTTP failure for {request.symbol}: {e}")
-      return BrokerOrderResponse(
-          broker_order_id="",
-          client_order_id=request.idempotency_key,
-          symbol=request.symbol,
-          side=request.side,
-          quantity=request.quantity,
-          filled_quantity=0,
-          average_price=Decimal("0.00"),
-          status="REJECTED",
-          rejection_reason=f"HTTP_REQUEST_FAILED: {e}",
-          timestamp_utc=now,
-      )
+    data = None
+    max_retries = 0
+    backoff_delays = [1.0, 2.0, 4.0]
 
-    if data.get("status"):
+    for attempt in range(max_retries + 1):
+      try:
+        self._rate_limiter.wait()
+        http_resp = client.post(self.PLACE_ORDER_URL, json=payload, headers=self._get_auth_headers())
+
+        # Auto-reconnect on 401 Unauthorized (expired JWT) and retry once
+        if http_resp.status_code == 401:
+          logger.warning("Angel One JWT expired (401). Re-authenticating with fresh TOTP and retrying order...")
+          self._connected = False
+          self.jwt_token = None
+          self.connect()
+          self._rate_limiter.wait()
+          http_resp = client.post(self.PLACE_ORDER_URL, json=payload, headers=self._get_auth_headers())
+
+        if http_resp.status_code == 429:
+          reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, request.tag, request.symbol)
+          if reconciled:
+            return reconciled
+          return self._unknown_order(request, "Rate-limited dispatch; reconciliation required")
+
+        # 5xx Server Error: Reconcile before failing
+        if http_resp.status_code >= 500:
+          logger.warning("Angel One server error (%d). Reconciling against orderbook...", http_resp.status_code)
+          reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, request.tag, request.symbol)
+          if reconciled:
+            self._idempotency_cache[request.idempotency_key] = (time.time(), reconciled)
+            return reconciled
+          http_resp.raise_for_status()
+
+        http_resp.raise_for_status()
+        data = http_resp.json()
+        break
+
+      except (httpx.TimeoutException, httpx.NetworkError) as net_err:
+        logger.warning("Network timeout/error during place_order for %s: %s. Querying orderbook...", request.symbol, net_err)
+        reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, request.tag, request.symbol)
+        if reconciled:
+          self._idempotency_cache[request.idempotency_key] = (time.time(), reconciled)
+          return reconciled
+        resp = BrokerOrderResponse(
+            broker_order_id="",
+            client_order_id=request.idempotency_key,
+            symbol=request.symbol,
+            side=request.side,
+            quantity=request.quantity,
+            filled_quantity=0,
+            average_price=Decimal("0.00"),
+            status="UNKNOWN",
+            rejection_reason=f"TIMEOUT_ORDER_NOT_FOUND: {net_err}",
+            timestamp_utc=now,
+        )
+        self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+        return resp
+      except Exception as e:
+        logger.error("Angel One place_order HTTP failure for %s: %s", request.symbol, e)
+        resp = BrokerOrderResponse(
+            broker_order_id="",
+            client_order_id=request.idempotency_key,
+            symbol=request.symbol,
+            side=request.side,
+            quantity=request.quantity,
+            filled_quantity=0,
+            average_price=Decimal("0.00"),
+            status="UNKNOWN",
+            rejection_reason=f"HTTP_REQUEST_FAILED: {e}",
+            timestamp_utc=now,
+        )
+        self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+        return resp
+
+    if data and data.get("status"):
       orderid = data.get("data", {}).get("orderid", "")
-      logger.info(f"Angel One order ACCEPTED: symbol={request.symbol} side={request.side} qty={request.quantity} broker_order_id={orderid}")
-      
-      # Immediately verify if exchange / RMS rejected the order post-acceptance (e.g. Insufficient Funds)
+      logger.info("Angel One order ACCEPTED: symbol=%s side=%s qty=%s broker_order_id=%s", request.symbol, request.side, request.quantity, orderid)
+
       if orderid:
         try:
-          import time
           time.sleep(0.35)
           verif = self.get_order_status(str(orderid))
           if verif:
-            verif.client_order_id = request.idempotency_key
-            if verif.status == "REJECTED":
-              logger.error(f"Angel One order {orderid} was REJECTED post-submission by RMS: {verif.rejection_reason}")
-              return verif
-            elif verif.status == "FILLED":
-              return verif
+            verif_fixed = BrokerOrderResponse(
+                broker_order_id=verif.broker_order_id,
+                client_order_id=request.idempotency_key,
+                symbol=verif.symbol,
+                side=verif.side,
+                quantity=verif.quantity,
+                filled_quantity=verif.filled_quantity,
+                average_price=verif.average_price,
+                status=verif.status,
+                rejection_reason=verif.rejection_reason,
+                timestamp_utc=verif.timestamp_utc,
+            )
+            if verif.status in ("REJECTED", "FILLED"):
+              self._idempotency_cache[request.idempotency_key] = (time.time(), verif_fixed)
+              return verif_fixed
         except Exception as check_exc:
-          logger.warning(f"Could not verify immediate order status for {orderid}: {check_exc}")
+          logger.warning("Could not verify immediate order status for %s: %s", orderid, check_exc)
 
-      return BrokerOrderResponse(
+      resp = BrokerOrderResponse(
           broker_order_id=str(orderid),
           client_order_id=request.idempotency_key,
           symbol=request.symbol,
@@ -759,10 +935,11 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           rejection_reason=None,
           timestamp_utc=now,
       )
+      self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+      return resp
     else:
-      reason = data.get("message") or data.get("errorcode") or "BROKER_REJECTED"
-      logger.error(f"Angel One order REJECTED: symbol={request.symbol} side={request.side} qty={request.quantity} reason={reason} raw={data}")
-      return BrokerOrderResponse(
+      reason = data.get("message") if data else "BROKER_REJECTED"
+      resp = BrokerOrderResponse(
           broker_order_id="",
           client_order_id=request.idempotency_key,
           symbol=request.symbol,
@@ -774,6 +951,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           rejection_reason=str(reason),
           timestamp_utc=now,
       )
+      self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+      return resp
 
   def cancel_order(self, broker_order_id: str) -> bool:
     assert_live_mode_authorized()
@@ -818,7 +997,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._rate_limiter.wait()
     client = self._get_client()
     try:
-      resp = client.get(self.ORDER_BOOK_URL, headers=self._get_auth_headers())
+      resp = self._read_get(self.ORDER_BOOK_URL)
       resp.raise_for_status()
       if not resp.text.strip():
         return None
@@ -865,7 +1044,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._rate_limiter.wait()
     client = self._get_client()
     try:
-      resp = client.get(self.POSITIONS_URL, headers=self._get_auth_headers())
+      resp = self._read_get(self.POSITIONS_URL)
       resp.raise_for_status()
       if not resp.text.strip():
         return []
@@ -881,7 +1060,11 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       sym = (p.get("tradingsymbol") or "").replace("-EQ", "")
       qty = int(p.get("netqty") or 0)
       avg_p = to_decimal(p.get("netprice") or 0)
-      ltp = to_decimal(p.get("ltp") or avg_p)
+      if p.get("ltp") is None:
+        raise RuntimeError("Broker position is missing its market price.")
+      ltp = to_decimal(str(p["ltp"]))
+      if not ltp.is_finite() or ltp <= 0:
+        raise RuntimeError("Broker position has an invalid market price.")
       pnl = to_decimal(p.get("pnl") or 0)
       prod = p.get("producttype", "MIS")
       results.append(
@@ -903,19 +1086,26 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._rate_limiter.wait()
     client = self._get_client()
     try:
-      resp = client.get(self.RMS_URL, headers=self._get_auth_headers())
+      resp = self._read_get(self.RMS_URL)
       resp.raise_for_status()
       data = resp.json()
     except Exception as e:
       raise RuntimeError(f"Angel One getRMS query failed: {e}") from e
 
     rms = data.get("data") or {}
-    avail_cash = round_paise(to_decimal(rms.get("availablecash") or 0))
-    exp = to_decimal(rms.get("utilisedexposure") or 0)
-    deb = to_decimal(rms.get("utiliseddebits") or 0)
+    if not data.get("status") or any(rms.get(field) is None for field in ("availablecash", "net", "utilisedexposure", "utiliseddebits", "collateral")):
+      raise RuntimeError("Broker RMS response is missing required balances.")
+    avail_cash = round_paise(to_decimal(str(rms["availablecash"])))
+    if not avail_cash.is_finite() or avail_cash < 0:
+      raise RuntimeError("Broker RMS returned invalid available cash.")
+    exp = to_decimal(str(rms["utilisedexposure"]))
+    deb = to_decimal(str(rms["utiliseddebits"]))
     used_margin = round_paise(exp + deb)
-    total_eq = round_paise(to_decimal(rms.get("net") or (avail_cash + used_margin)))
-    collateral = round_paise(to_decimal(rms.get("collateral") or 0))
+    total_eq = round_paise(to_decimal(str(rms["net"])))
+    collateral = round_paise(to_decimal(str(rms["collateral"])))
+
+    if not all(value.is_finite() for value in (used_margin, total_eq, collateral)):
+      raise RuntimeError("Broker RMS returned invalid balances.")
 
     return BrokerMarginInfo(
         available_cash=avail_cash,
@@ -923,6 +1113,39 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         total_equity=total_eq,
         collateral=collateral,
     )
+
+  def get_nifty_spot_quote(self) -> Decimal:
+    """Fetch live NIFTY 50 spot LTP via Angel One market data API.
+
+    Returns the last traded price as a Decimal.
+    Raises RuntimeError on any failure (caller must handle with fail-closed logic).
+    """
+    assert_live_mode_authorized()
+    if not self.is_connected():
+      self.connect()
+    self._rate_limiter.wait()
+    client = self._get_client()
+    try:
+      resp = client.post(
+          "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
+          json={"mode": "LTP", "exchangeTokens": {"NSE": ["26000"]}},
+          headers=self._get_auth_headers(),
+      )
+      resp.raise_for_status()
+      spot_data = resp.json().get("data", {}).get("fetched", [])
+      if not spot_data:
+        raise RuntimeError("Empty spot quote response from Angel One market API for NIFTY (token 26000).")
+      ltp_raw = spot_data[0].get("ltp")
+      if ltp_raw is None:
+        raise RuntimeError("Missing 'ltp' field in Angel One NIFTY spot quote response.")
+      price = to_decimal(str(ltp_raw))
+      if not price.is_finite() or price <= 0:
+        raise RuntimeError("Invalid NIFTY spot price.")
+      return round_paise(price)
+    except RuntimeError:
+      raise
+    except Exception as exc:
+      raise RuntimeError(f"Angel One NIFTY spot quote fetch failed: {exc}") from exc
 
 
 class SmartOrderRouter:

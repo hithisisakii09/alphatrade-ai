@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.getcwd())
 
+from scripts.paper_maintenance import delete_operational_table
 from app.core.config import load_app_config
 from app.core.database import init_db, PositionRecord, OrderRecord, FillRecord, PortfolioSnapshotRecord, LedgerEntryRecord
 from app.execution.costs import NSECostEngine
@@ -30,7 +31,7 @@ print("[*] Starting 25% Net Profit Paper Trading Demonstration...", flush=True)
 with SessionLocal() as db:
     cur = db.conn.cursor()
     for tbl in ["positions", "orders", "fills", "ledger_entries", "portfolio_snapshots"]:
-        cur.execute(f"DELETE FROM {tbl}")
+        delete_operational_table(cur, tbl)
     db.conn.commit()
     print("[*] Cleared operational database tables.", flush=True)
 

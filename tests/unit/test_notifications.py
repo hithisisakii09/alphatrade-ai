@@ -117,18 +117,26 @@ def test_send_message_sync_mocked():
 
 
 def test_send_message_background_returns_immediately():
-  import time
+  import threading
   svc = WebhookNotificationService(
       discord_webhook_url="https://discord.com/api/webhooks/mock",
   )
+  entered = threading.Event()
+  release = threading.Event()
+  finished = threading.Event()
 
-  def slow_post(*args, **kwargs):
-    time.sleep(0.5)
-    return MagicMock(status_code=200)
+  def blocked_send(content):
+    entered.set()
+    try:
+      assert release.wait(10), "Test did not release background worker"
+    finally:
+      finished.set()
 
-  with patch("httpx.Client.post", side_effect=slow_post):
-    start = time.perf_counter()
-    svc.send_message_background("Background Alert")
-    elapsed_ms = (time.perf_counter() - start) * 1000.0
-    # Must return immediately (< 100ms) without waiting for the 500ms slow_post
-    assert elapsed_ms < 100.0
+  with patch.object(svc, "send_message_sync", side_effect=blocked_send):
+    try:
+      svc.send_message_background("Background Alert")
+      assert entered.wait(10)
+      assert not finished.is_set(), "Dispatch must return while delivery is blocked"
+    finally:
+      release.set()
+      assert finished.wait(10)

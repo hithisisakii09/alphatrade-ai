@@ -47,7 +47,7 @@ def test_cross_asset_covariance_and_correlation():
 
   # Case 3: Truncated or insufficient series
   c_empty, r_empty = compute_cross_asset_covariance([], [])
-  assert corr_empty == Decimal("0.0") if "corr_empty" in locals() else r_empty == Decimal("0.0")
+  assert r_empty == Decimal("0.0")
 
 
 def test_cornish_fisher_quantile_expansion():

@@ -56,6 +56,8 @@ def test_monte_carlo_api_endpoint():
   """Verifies that GET /research/monte-carlo endpoint returns valid schema and metrics."""
   from fastapi import FastAPI
   app = FastAPI()
+  from app.api.deps import require_api_key
+  app.dependency_overrides[require_api_key] = lambda: None
   app.include_router(router)
   client = TestClient(app)
 

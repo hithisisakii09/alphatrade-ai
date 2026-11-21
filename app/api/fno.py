@@ -1,0 +1,259 @@
+"""F&O domain router: NIFTY index options momentum engine status and live tick execution."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+import os
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from app.api.deps import (
+    _cfg,
+    _daily_runner,
+    _options_engine,
+    _options_resolver,
+    _SessionLocal,
+    require_api_key,
+    round_paise,
+    to_decimal,
+    to_ist,
+    BrokerOrderRequest,
+    LiveAngelSmartAPIGateway,
+    PortfolioLedger,
+    PositionRecord,
+)
+
+router = APIRouter(tags=["F&O Options"])
+
+
+@router.get("/options/status")
+def get_options_engine_status():
+  """Returns the live status of the NIFTY weekly index options momentum engine."""
+  nearest_exp = _options_resolver.get_nearest_expiry("NIFTY")
+  active_pos = _options_engine.active_position
+  pos_data = None
+  if active_pos:
+    pos_data = {
+        "position_id": active_pos.position_id,
+        "symbol": active_pos.symbol,
+        "token": active_pos.token,
+        "option_type": active_pos.option_type,
+        "strike": str(active_pos.strike),
+        "expiry": active_pos.expiry,
+        "quantity": active_pos.quantity,
+        "entry_price": str(active_pos.entry_price),
+        "current_stop_price": str(active_pos.current_stop_price),
+        "target_price_1": str(active_pos.target_price_1),
+        "trailing_activated": active_pos.trailing_activated,
+        "highest_price": str(active_pos.highest_price_since_entry),
+    }
+  elif not pos_data:
+    with _SessionLocal() as db:
+      open_db_pos = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").first()
+      if open_db_pos and ("CE" in open_db_pos.symbol or "PE" in open_db_pos.symbol):
+        contract = _options_resolver.get_contract_by_symbol(open_db_pos.symbol)
+        pos_data = {
+            "position_id": open_db_pos.position_id,
+            "symbol": open_db_pos.symbol,
+            "token": contract.token if contract else "",
+            "option_type": "CE" if "CE" in open_db_pos.symbol else "PE",
+            "strike": str(contract.strike) if contract else "",
+            "expiry": contract.expiry if contract else "",
+            "quantity": open_db_pos.quantity,
+            "entry_price": str(open_db_pos.entry_price),
+            "current_stop_price": str(open_db_pos.current_stop_price),
+            "target_price_1": str(round_paise(open_db_pos.entry_price * Decimal("1.50"))),
+            "trailing_activated": open_db_pos.trailing_activated,
+            "highest_price": str(open_db_pos.highest_price_since_entry),
+        }
+
+  session_pnl = _options_engine.session_realized_pnl
+  trades_count = _options_engine.session_trades_count
+  with _SessionLocal() as db:
+    opt_positions = db.query(PositionRecord).all()
+    opt_closed = [p for p in opt_positions if "CE" in p.symbol or "PE" in p.symbol]
+    if opt_closed:
+      trades_count = len(opt_closed)
+      session_pnl = sum([to_decimal(p.realized_pnl_inr) for p in opt_closed], Decimal("0.00"))
+
+  fno_policy = (
+      "PAPER_TRADING_ONLY"
+      if os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
+      else "ANGEL_LIVE_WALLET_NFO"
+  )
+
+  return {
+      "strategy": "NIFTY_WEEKLY_OPTION_ORB_MOMENTUM",
+      "execution_mode": fno_policy,
+      "nearest_expiry": nearest_exp,
+      "orb_formed": _options_engine.orb_formed or bool(trades_count > 0),
+      "orb_high": str(_options_engine.orb_high) if _options_engine.orb_high else None,
+      "orb_low": str(_options_engine.orb_low) if _options_engine.orb_low else None,
+      "session_trades_count": trades_count,
+      "max_daily_trades": _options_engine.max_daily_trades,
+      "session_realized_pnl_inr": str(session_pnl),
+      "active_position": pos_data,
+      "trade_history_count": trades_count,
+  }
+
+
+@router.post("/options/tick", dependencies=[Depends(require_api_key)])
+def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Decimal("1.35")):
+  """Evaluates NIFTY options ORB breakout and routes budget-aware live order to Angel One."""
+  if _daily_runner.risk_engine.kill_switch_active:
+    raise HTTPException(status_code=422, detail="Trading kill switch is active.")
+  now_utc = datetime.now(timezone.utc)
+  gateway = _daily_runner.live_gateway
+  if gateway is None:
+    raise HTTPException(status_code=503, detail="Broker gateway unavailable; no order placed.")
+
+  # Gate 1: F&O paper-only enforcement
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
+  if fno_paper_only and not getattr(gateway, "fno_paper_mode_only", False):
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail="F&O live execution is blocked. Set ALPHATRADE_FNO_PAPER_ONLY=false to enable (after thorough testing).",
+    )
+
+  # Gate 2: Ensure gateway connected
+  if not gateway.is_connected():
+    try:
+      gateway.connect()
+    except Exception as exc:
+      raise HTTPException(
+          status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+          detail=f"Angel One gateway connection failed: {exc}",
+      ) from exc
+
+  # Gate 3: Kill-switch check via RiskEngine
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    reconciled, reconcile_msg = ledger.reconcile()
+  if not reconciled:
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=f"Kill-switch active — ledger reconciliation failed: {reconcile_msg}",
+    )
+
+  # Gate 4: Query live wallet available cash from Angel One RMS (fail closed)
+  try:
+    rms = gateway.get_margins()
+    avail_cash = rms.available_cash
+  except Exception as exc:
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=f"Live margin query failed — cannot determine available cash. No order placed. Error: {exc}",
+    ) from exc
+
+  # Gate 5: Query live NIFTY spot price (fail closed unless explicitly provided)
+  spot = spot_price
+  if spot is None:
+    try:
+      spot = gateway.get_nifty_spot_quote()
+    except Exception as exc:
+      raise HTTPException(
+          status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+          detail=f"Live NIFTY spot quote failed — cannot determine market price. No order placed. Error: {exc}",
+      ) from exc
+
+  if not spot.is_finite() or spot <= 0 or not avail_cash.is_finite() or avail_cash < 0:
+    raise HTTPException(status_code=422, detail="Invalid spot price or available cash.")
+  try:
+    contract, ltp = gateway.find_budget_option(
+        _options_resolver, available_cash=avail_cash, spot=spot,
+    )
+  except Exception as exc:
+    raise HTTPException(status_code=503, detail="Option quotes unavailable; no order placed.") from exc
+
+  if not contract:
+    return {
+        "status": "NO_AFFORDABLE_STRIKE",
+        "available_cash_inr": str(avail_cash),
+        "nifty_spot": str(spot),
+        "explanation": "No NIFTY options found within available wallet balance.",
+    }
+
+  try:
+    expiry_date = datetime.strptime(contract.expiry, "%d%b%Y").date()
+  except (TypeError, ValueError) as exc:
+    raise HTTPException(status_code=422, detail="Invalid contract expiry.") from exc
+
+  # Gate 6: RiskEngine F&O validation
+  fno_risk = _daily_runner.risk_engine.validate_fno_order(
+      symbol=contract.symbol,
+      quantity=contract.lotsize,
+      lotsize=contract.lotsize,
+      premium=ltp,
+      available_margin_inr=avail_cash,
+      dte=(expiry_date - to_ist(now_utc).date()).days,
+  )
+  if not fno_risk.approved:
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=f"F&O RMS gate rejection: {fno_risk.explanation}",
+    )
+
+  order_req = BrokerOrderRequest(
+      symbol=contract.symbol,
+      side="BUY",
+      quantity=contract.lotsize,
+      order_type="LIMIT",
+      price=ltp,
+      exchange="NFO",
+      symbol_token=contract.token,
+      product_type="INTRADAY",
+      tag="NIFTY_OPT_ORB_CE",
+  )
+
+  resp = gateway.place_order(order_req)
+
+  pos = None
+  if resp.status == "FILLED" and resp.filled_quantity > 0 and resp.average_price > 0:
+    fill_p = resp.average_price
+    pos = _options_engine.on_order_filled(
+        contract=contract,
+        fill_price=fill_p,
+        fill_quantity=resp.filled_quantity,
+        fill_time_utc=now_utc,
+    )
+    if pos is not None:
+      with _SessionLocal() as db:
+        db_pos = PositionRecord(
+            position_id=pos.position_id,
+            symbol=pos.symbol,
+            session_date=to_ist(now_utc).strftime("%Y-%m-%d"),
+            status="OPEN",
+            quantity=pos.quantity,
+            entry_price=pos.entry_price,
+            initial_stop_price=pos.initial_stop_price,
+            current_stop_price=pos.current_stop_price,
+            trailing_activation_price=pos.trailing_activation_price,
+            trailing_activated=pos.trailing_activated,
+            highest_price_since_entry=pos.highest_price_since_entry,
+            trailing_drop_pct=Decimal("0.10"),
+            opened_at_utc=now_utc,
+        )
+        db.add(db_pos)
+        db.commit()
+
+  return {
+      "status": "ORDER_PLACED" if resp.status in ("ACCEPTED", "FILLED") else "ORDER_FAILED",
+      "order_request": {
+          "symbol": order_req.symbol,
+          "side": order_req.side,
+          "quantity": order_req.quantity,
+          "exchange": order_req.exchange,
+          "symbol_token": order_req.symbol_token,
+          "estimated_cost_inr": str(ltp * contract.lotsize),
+      },
+      "broker_response": {
+          "broker_order_id": resp.broker_order_id,
+          "status": resp.status,
+          "rejection_reason": resp.rejection_reason,
+      },
+      "position": {
+          "symbol": pos.symbol if pos else None,
+          "entry_price": str(pos.entry_price) if pos else None,
+          "stop_price": str(pos.initial_stop_price) if pos else None,
+          "target_price": str(pos.target_price_1) if pos else None,
+      } if pos else None,
+  }

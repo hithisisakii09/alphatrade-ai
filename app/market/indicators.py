@@ -66,7 +66,8 @@ def compute_ema_series(closes: list[Decimal], period: int) -> list[Decimal | Non
       ema_prev = round_price(seed)
       out.append(ema_prev)
     else:
-      assert ema_prev is not None
+      if ema_prev is None:
+        raise RuntimeError("EMA seed missing")
       ema_curr = round_price((c - ema_prev) * multiplier + ema_prev)
       ema_prev = ema_curr
       out.append(ema_curr)
@@ -93,7 +94,8 @@ def compute_atr_series(bars: list[CandleBar], period: int = 14) -> list[Decimal 
       atr_prev = round_price(sum(trs[:period]) / Decimal(period))
       out.append(atr_prev)
     else:
-      assert atr_prev is not None
+      if atr_prev is None:
+        raise RuntimeError("ATR seed missing")
       atr_curr = round_price(((atr_prev * Decimal(period - 1)) + tr) / Decimal(period))
       atr_prev = atr_curr
       out.append(atr_curr)

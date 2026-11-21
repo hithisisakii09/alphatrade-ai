@@ -2,11 +2,27 @@
 Ensures every test runs in clean PAPER mode by default so safety guards and regression tests pass cleanly.
 """
 import os
+os.environ["ALPHATRADE_TESTING"] = "1"
+os.environ["ALPHATRADE_ORDER_JOURNAL_PATH"] = ":memory:"
+os.environ["DEMO_MODE"] = "true"
 import pytest
 
 @pytest.fixture(autouse=True, scope="function")
 def default_paper_test_environment(monkeypatch):
     monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "")
     monkeypatch.setenv("ALPHATRADE_LIVE_CONFIRMATION", "")
     monkeypatch.setenv("ALPHATRADE_CAPITAL_PROFILE", "STANDARD_RESEARCH_100K")
     monkeypatch.setenv("ALPHATRADE_ENABLE_INTRADAY_POLLER", "false")
+    monkeypatch.setenv("ANGEL_CLIENT_PUBLIC_IP", "192.0.2.1")
+    monkeypatch.setenv("ANGEL_MAC_ADDRESS", "02:00:00:00:00:01")
+
+@pytest.fixture(autouse=True)
+def authorized_legacy_api_tests():
+    from app.main import app
+    from app.api.deps import require_api_key
+    app.dependency_overrides[require_api_key] = lambda: None
+    yield
+    app.dependency_overrides.pop(require_api_key, None)

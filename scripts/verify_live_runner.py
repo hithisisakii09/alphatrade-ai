@@ -10,8 +10,10 @@ h = client.get("/health")
 print("=== 1. HEALTH CHECK ===")
 print(f"HTTP Status: {h.status_code}")
 print(json.dumps(h.json(), indent=2))
-assert h.status_code == 200
-assert h.json()["execution_mode"] == "PAPER"
+if not (h.status_code == 200):
+    raise AssertionError('Verification failed')
+if not (h.json()["execution_mode"] == "PAPER"):
+    raise AssertionError('Verification failed')
 
 # 2. Check runner status and jobs
 r = client.get("/runner/status")
@@ -23,9 +25,12 @@ print(f"Active Jobs Count: {r_data.get('jobs_count')}")
 for j in r_data.get("jobs", []):
   print(f"  • [{j['id']}] {j['name']} (Trigger: {j['trigger']})")
 
-assert r.status_code == 200
-assert r_data["is_running"] is True
-assert r_data["jobs_count"] == 6
+if not (r.status_code == 200):
+    raise AssertionError('Verification failed')
+if not (r_data["is_running"] is True):
+    raise AssertionError('Verification failed')
+if not (r_data["jobs_count"] == 6):
+    raise AssertionError('Verification failed')
 
 expected_jobs = {
     "nse_pre_market_0900",
@@ -36,7 +41,8 @@ expected_jobs = {
     "nse_session_close_1535",
 }
 actual_jobs = {j["id"] for j in r_data["jobs"]}
-assert expected_jobs == actual_jobs, f"Job mismatch: {expected_jobs ^ actual_jobs}"
+if not (expected_jobs == actual_jobs):
+    raise AssertionError(f"Job mismatch: {expected_jobs ^ actual_jobs}")
 
 # 3. Check dashboard HTML endpoints
 d1 = client.get("/")
@@ -46,11 +52,16 @@ print("\n=== 3. DASHBOARD HTML ENDPOINTS ===")
 print(f"GET /           HTTP Status: {d1.status_code} ({len(d1.text)} bytes)")
 print(f"GET /dashboard  HTTP Status: {d2.status_code} ({len(d2.text)} bytes)")
 print(f"GET /dashboard/ HTTP Status: {d3.status_code} ({len(d3.text)} bytes)")
-assert d1.status_code == 200
-assert d2.status_code == 200
-assert d3.status_code == 200
-assert "AlphaTrade AI v2.0" in d3.text
-assert "setInterval" in d3.text
+if not (d1.status_code == 200):
+    raise AssertionError('Verification failed')
+if not (d2.status_code == 200):
+    raise AssertionError('Verification failed')
+if not (d3.status_code == 200):
+    raise AssertionError('Verification failed')
+if not ("AlphaTrade AI v2.0" in d3.text):
+    raise AssertionError('Verification failed')
+if not ("setInterval" in d3.text):
+    raise AssertionError('Verification failed')
 
 print("\n>>> ALL VERIFICATION CHECKS PASSED: RUNNER IS LIVE AND ARMED! <<<")
 

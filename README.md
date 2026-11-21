@@ -109,7 +109,11 @@ curl http://localhost:8000/health
 ---
 
 ## Version 2.0 Architectural Highlights
-- **Fail-Closed Safety Guard (`app/core/execution_guard.py`)**: Strictly enforces `PAPER` mode at startup and prior to every order placement. Any attempt to set `LIVE` raises `LiveTradingProhibitedError`.
+- **Fail-Closed Execution Guard (`app/core/execution_guard.py`)**: Two strictly isolated guards:
+  - `assert_paper_mode()` — **unconditionally** rejects any mode other than `PAPER`. Not affected by any other env var. Used by all paper-only components, paper broker, tests.
+  - `assert_live_mode_authorized()` — requires **both** `ALPHATRADE_EXECUTION_MODE=LIVE` **and** `ALPHATRADE_LIVE_CONFIRMATION=I_ACCEPT_FINANCIAL_RISK` simultaneously. Used exclusively inside `LiveAngelSmartAPIGateway`.
+  - `ALPHATRADE_LIVE_CONFIRMATION` has zero effect on `assert_paper_mode()`. Setting it alone does NOT enable LIVE execution anywhere.
+  - See `.env.example` for full configuration reference.
 - **Intraday Live Market Ingestion & Breakout Loop (`app/services/daily_runner.py`)**: Ingests real-time 1m candles via Angel One SmartAPI, computes 15m Opening Range (09:15–09:30 IST), evaluates breakouts on 5m candles, manages trailing stops (+2.50% activation, 0.75% trail, 1.25% stop-loss), and force-liquidates positions at 15:00 IST.
 - **Feed Watchdog & Dead-Man's Switch (`app/services/watchdog.py`)**: Real-time surveillance of tick arrivals during active market hours (09:15–15:30 IST). Tripping the 180s staleness threshold triggers emergency webhooks and activates the risk engine kill switch fail-closed.
 - **Regime & Volatility Adaptability (`app/strategy/orb/engine.py`, `app/risk/engine.py`)**: Enforces Relative Volume ($\text{RVOL} \ge 1.50\times$) breakout filter, Wilder's ATR(14) dynamic volatility sizing, and sector concentration limits ($\le 1$ position per sector).
@@ -128,3 +132,175 @@ curl http://localhost:8000/health
 - **M29 Regulatory Compliance, SEBI WORM Audit Logging & FIX Drop-Copy Feed (`app/compliance/`)**: SEBI-compliant WORM trade logging architecture featuring `SEBIWORMTradeLogger` with microsecond dual timestamps (UTC + IST), SEBI Annexure attributes, and cryptographic SHA-256 hash chaining; instantaneous full-chain tamper detection; simulated FIX 4.4 Drop-Copy engine (`FIXDropCopyFeed`) publishing standard ExecutionReport (`35=8`) messages with Tag 9 BodyLength and Tag 10 modulo-256 CheckSum. Results exposed via `GET /compliance/audit-trail` and `GET /compliance/drop-copy/status`. Report in `docs/M29_REGULATORY_COMPLIANCE_AND_AUDIT_TRAIL_REPORT.md`.
 - **M30 Live-Broker Sandbox Transition & Pre-Flight Go-Live Gate (`app/services/preflight.py`)**: 10-point automated Go/No-Go mission readiness audit engine validating fail-closed paper mode guard, SQLite WAL storage hygiene, broker credential authentication, 348,453 historical candle bars provenance, zero binary float drift standard, SEBI WORM cryptographic hash-chain integrity, intraday margin stress headroom (17.5% <= 85.0%), feed watchdog dead-man switch (180s), algorithmic slicer share conservation (100/100), and multi-strategy meta-ensemble weight normalization ($\sum w_i = 1.0000$). Results exposed via `GET /system/preflight/status` and `POST /system/preflight/run`. Report in `docs/M30_PREFLIGHT_READINESS_AND_SANDBOX_REPORT.md`.
 - **Verified Indian Statutory Cost Model (`app/execution/costs.py`)**: Models percentage-capped brokerage (`min(₹20, 0.03%)` per [Zerodha Charges](https://zerodha.com/charges/)), `0.025%` sell-side STT, `0.003%` buy-side stamp duty, NSE transaction charges, SEBI/IPFT turnover fees, and `18%` GST.
+
+
+API access requires `ALPHATRADE_API_KEY` for trading controls and sensitive reads.
+Send `X-API-Key: <key>` or `Authorization: Bearer <key>`; an unset key denies access.
+The dashboard sends the key from `window.ALPHATRADE_API_KEY`, which can be set in
+browser developer tools for the current page. Health and dashboard HTML stay public.
+Broker session tokens are kept in memory only. Set `ANGEL_CLIENT_PUBLIC_IP` and
+`ANGEL_MAC_ADDRESS` before using authenticated broker requests; neither has a fallback.
+
+
+Run `python -m app.main` to honor `PORT` (default `8000`) and `HOST`
+(default `127.0.0.1` locally; Docker sets `0.0.0.0`). `DEMO_MODE` defaults to
+`false`; sample orders and ticks require explicit opt-in. Application services,
+database initialization, and scheduler startup are owned by FastAPI lifespan.
+
+Live dispatch reservations persist in `ALPHATRADE_ORDER_JOURNAL_PATH` (default
+`data/order_dispatch.sqlite3`, inside the Docker data volume). Reusing a key with
+different order details is rejected. Unresolved dispatches return `UNKNOWN` and
+require broker reconciliation; they are never automatically sent again. Supply
+explicit broker symbol, token, and exchange mappings in
+`ALPHATRADE_INSTRUMENT_MASTER`; verify this configuration before live use.
+
+NANO_5K risks at most 2% of reference capital per trade, below its 5% daily loss
+cap, with a 20% maximum cost-to-risk ratio. F&O RMS checks contract lot multiples,
+expiry, total premium against the trade risk budget, and a 10% cash buffer.
+CI runs correctness-focused Ruff checks, Bandit, and pip-audit with pinned tools.
+
+
+## Phase 3: operator workflow (PAPER only)
+
+The order journal defaults to `./data/order_dispatch.sqlite3` locally (resolved
+against the repository when no override is set). Compose explicitly sets
+`/app/data/order_dispatch.sqlite3`, inside `./data:/app/data`. Do not delete
+this volume to clear an UNKNOWN dispatch; reconcile ambiguous broker outcomes.
+The nine app Bandit suppressions are individually documented in
+`docs/bandit-suppressions.txt`. Scans include both `app` and `scripts`.
+
+On Windows, activate the repaired Python 3.12 environment and set test defaults:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+$env:ALPHATRADE_EXECUTION_MODE = "PAPER"
+$env:ALPHATRADE_DATABASE_URL = "sqlite:///./test_alphatrade.db"
+$env:ALPHATRADE_DATA_PROVIDER = "LOCAL_CSV"
+python run_tests.py
+pytest -v
+ruff check app tests scripts
+bandit -r app scripts
+pip-audit -r requirements.txt
+docker compose config --quiet
+```
+
+The rebuilt `.venv` uses Python 3.12.14 with both application and security
+requirements freshly installed. The old Python 3.12.10 target is accessible
+under the current permissions; the earlier "No Python" error is not reproducible
+now and did not establish that the installation had been removed. The previous
+environment is preserved under ignored `scratch/venv-before-phase3`; no
+PYTHONPATH workaround is required.
+
+Verify the full public Angel One Scrip Master (no authentication or orders):
+
+```powershell
+python scripts/verify_instruments.py --snapshot C:\path\OpenAPIScripMaster.json
+# Alternatively, explicitly opt in to a public HTTPS GET:
+python scripts/verify_instruments.py --fetch
+```
+
+Every configured broker symbol, exchange, token and `lotsize` must match.
+NSE cash entries explicitly use lot size 1; NFO entries must specify their
+current master lot size. Explicit rename aliases remain in instrument config.
+A stale or ambiguous entry exits non-zero and prints a field-level diff.
+A master comparison has not been performed against a current public snapshot
+merely because the mocked verifier tests pass.
+
+### Historical CSV acquisition and OOS validation
+
+No historical CSVs are committed. The runner defaults to
+`./data/historical_1m` and writes `reports/phase3_oos_summary.json` and `.md`.
+No files means **PENDING_DATA**, exit code 2; no real 100-trade pass is claimed.
+Use one `SYMBOL_1m.csv` per symbol (for example `TATASTEEL_1m.csv`) with columns:
+
+```text
+symbol,timestamp_utc,open,high,low,close,volume
+TATASTEEL,2026-11-10T03:45:00+00:00,150.00,150.50,149.90,150.25,12000
+```
+
+`interval_minutes=1` and `source` are optional. Timestamps must be timezone-aware
+and minute-aligned. Duplicate, non-finite, invalid OHLC, incomplete regular
+sessions, and explicitly synthetic sources are rejected. Regular sessions must
+cover 09:15 through 15:29 IST. The downloader's CSV export excludes non-regular
+session bars (including evening special sessions) and reports exclusions.
+
+After configuring ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_PASSWORD and
+ANGEL_TOTP_SECRET in local `.env`, run this read-only adapter command yourself.
+It requests up to 12 months in daily API windows; actual access depends on the
+broker's retention and account permissions. It never places orders:
+
+```powershell
+$env:ALPHATRADE_EXECUTION_MODE = "PAPER"
+python scripts/download_historical_candles.py --symbols TATASTEEL,ITC,WIPRO,NTPC,POWERGRID,RELIANCE,TCS,SBIN --start-date 2025-11-21 --end-date 2026-11-20 --db-url sqlite:///./data/historical_download.db --csv-dir ./data/historical_1m
+# For six months, use --start-date 2026-05-21 with the same end date.
+python scripts/run_phase3_validation.py --data-dir ./data/historical_1m --train-sessions 20 --test-sessions 20
+# Optional adverse-friction check:
+python scripts/run_phase3_validation.py --data-dir ./data/historical_1m --slippage-multiplier 2 --output-dir ./reports/stress_2x
+```
+
+Both frozen NANO_5K and STANDARD_RESEARCH_100K profiles run. Each symbol is a
+separate account; results are not pooled into a fictitious multi-asset portfolio.
+Expanding training windows supply prior-session close and same-minute cumulative
+volume history. Disjoint OOS windows start on session boundaries. Equity carries
+between OOS folds. Source/config hashes, costs and slippage are recorded.
+PASS requires at least 100 OOS trades, positive net expectancy after modeled
+brokerage/statutory charges, spread and slippage, and maximum realized-equity
+drawdown no greater than the profile daily-loss percentage (a conservative
+whole-run threshold). This realized-trade measure does not establish an
+intraday mark-to-market drawdown bound or statistical proof of alpha.
+
+### Start unattended paper burn-in
+
+Set ALPHATRADE_EXECUTION_MODE=PAPER in `.env`. Put a strong ALPHATRADE_API_KEY and the desired read-only market-data provider
+credentials in `.env`. Set ALPHATRADE_DATA_PROVIDER=ANGEL_SMARTAPI (or another
+configured real data adapter); LOCAL_CSV without a configured replay is not a
+live feed. Select ALPHATRADE_CAPITAL_PROFILE=NANO_5K or the standard profile.
+Compose forces PAPER, FNO paper-only, DEMO_MODE=false and the intraday poller on.
+It never enables live execution. Its API key must match the probe's `.env` key.
+
+```powershell
+docker compose up -d --build
+python scripts/burnin_healthcheck.py --base-url http://localhost:8000
+```
+
+Each GET-only probe checks health, scheduler/poller, watchdog age <=180 seconds
+during regular market hours, zero UNKNOWN/stuck journal reservations, ledger
+and shadow reconciliation, the kill switch, and zero OPEN positions after
+15:15 IST. `/system/burnin/status` counts the full positions table, not a paged
+positions response. Legacy unresponded reservations without timestamps fail
+closed as stuck. A probe failure exits 1, history I/O/corruption exits 2.
+
+To sample unattended every five minutes for 30 calendar days on Windows:
+
+```powershell
+$repo = (Get-Location).Path
+$python = (Resolve-Path .venv\Scripts\python.exe).Path
+$probe = (Resolve-Path scripts\burnin_healthcheck.py).Path
+$action = New-ScheduledTaskAction -Execute $python -Argument ('"' + $probe + '" --base-url http://localhost:8000') -WorkingDirectory $repo
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 30)
+Register-ScheduledTask -TaskName "AlphaTradePaperBurnin" -Action $action -Trigger $trigger -Description "GET-only paper burn-in telemetry" -Force
+```
+
+Keep Docker and the task's Windows session available. Every observation appends
+to ignored `data/burnin_log.jsonl`. A clean session requires both a market-hours
+observation and an EOD observation; any failure that date remains disqualifying,
+even if a later probe passes. Missing trading dates break the streak; weekends
+and configured holidays do not count. Track **14 consecutive clean trading
+sessions**, not 14 calendar days. The flag never authorizes or enables live
+capital. Update the NSE calendar before using it beyond its maintained coverage.
+
+### Review and commit; push only after your own visibility/credential review
+
+No commit or push is performed by the tooling. Review the staged diff and keep
+`.env`, `data/`, `.cache/`, `.pytest_cache/` and `scratch/` out of the commit:
+
+```powershell
+git diff --check
+git add -- .gitignore .env.example .github Dockerfile README.md app config dashboard docker-compose.yml pyproject.toml requirements.txt requirements-security.txt run_tests.py scripts tests docs reports/phase3_oos_summary.json reports/phase3_oos_summary.md
+git diff --cached --check
+git diff --cached --stat
+git status --short
+git commit -F docs/phase3-commit-message.txt
+# Only after you verify repository visibility and credentials:
+git push origin main
+```

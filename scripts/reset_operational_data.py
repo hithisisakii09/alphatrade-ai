@@ -1,18 +1,12 @@
-"""Clean out all residual static test trades, orders, positions, signals, and ledger entries from alphatrade_v2.db, preserving authentic market_candles."""
-
+"""Explicit PAPER-only reset; importing table metadata never resets a database."""
 import shutil
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import sqlite3
-import os
 from datetime import datetime, timezone
-
-db_path = "alphatrade_v2.db"
-backup_path = f"alphatrade_v2_backup_before_reset_{int(datetime.now(timezone.utc).timestamp())}.db"
-
-print(f"[*] Creating pre-reset backup: {backup_path}")
-shutil.copy2(db_path, backup_path)
-
-conn = sqlite3.connect(db_path)
-cursor = conn.cursor()
+from app.core.execution_guard import assert_paper_mode
+from scripts.paper_maintenance import delete_operational_table, count_operational_rows
 
 tables_to_clear = [
     "trade_signals",
@@ -30,27 +24,45 @@ tables_to_clear = [
     "indicator_snapshots",
 ]
 
-print("\n[*] Clearing operational tables:")
-before_counts = {}
-after_counts = {}
 
-for tbl in tables_to_clear:
-    try:
-        cnt_before = cursor.execute(f"SELECT COUNT(*) FROM [{tbl}]").fetchone()[0]
-        before_counts[tbl] = cnt_before
-        cursor.execute(f"DELETE FROM [{tbl}]")
-        cnt_after = cursor.execute(f"SELECT COUNT(*) FROM [{tbl}]").fetchone()[0]
-        after_counts[tbl] = cnt_after
-        print(f"  - {tbl:20s}: {cnt_before:5d} -> {cnt_after:5d} (cleaned {cnt_before} rows)")
-    except Exception as e:
-        print(f"  - {tbl:20s}: error {e}")
+def main():
+    assert_paper_mode()
+    db_path = "alphatrade_v2.db"
+    backup_path = f"alphatrade_v2_backup_before_reset_{int(datetime.now(timezone.utc).timestamp())}.db"
 
-# Check market_candles preserved
-candles_count = cursor.execute("SELECT COUNT(*) FROM market_candles").fetchone()[0]
-print(f"\n[OK] Preserved authentic market_candles: {candles_count:,} rows")
+    print(f"[*] Creating pre-reset backup: {backup_path}")
+    shutil.copy2(db_path, backup_path)
 
-conn.commit()
-cursor.execute("VACUUM")
-conn.close()
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
 
-print("\n[SUCCESS] All static operational data removed. Database reset to clean initial state.")
+
+
+    print("\n[*] Clearing operational tables:")
+    before_counts = {}
+    after_counts = {}
+
+    for tbl in tables_to_clear:
+        try:
+            cnt_before = count_operational_rows(cursor, tbl)
+            before_counts[tbl] = cnt_before
+            delete_operational_table(cursor, tbl)
+            cnt_after = count_operational_rows(cursor, tbl)
+            after_counts[tbl] = cnt_after
+            print(f"  - {tbl:20s}: {cnt_before:5d} -> {cnt_after:5d} (cleaned {cnt_before} rows)")
+        except Exception as e:
+            print(f"  - {tbl:20s}: error {e}")
+
+    # Check market_candles preserved
+    candles_count = cursor.execute("SELECT COUNT(*) FROM market_candles").fetchone()[0]
+    print(f"\n[OK] Preserved authentic market_candles: {candles_count:,} rows")
+
+    conn.commit()
+    cursor.execute("VACUUM")
+    conn.close()
+
+    print("\n[SUCCESS] All static operational data removed. Database reset to clean initial state.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,152 @@
+{
+  "RELIANCE": {
+    "tradingsymbol": "RELIANCE-EQ",
+    "token": "2885",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "TCS": {
+    "tradingsymbol": "TCS-EQ",
+    "token": "11536",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "INFY": {
+    "tradingsymbol": "INFY-EQ",
+    "token": "1594",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "HDFCBANK": {
+    "tradingsymbol": "HDFCBANK-EQ",
+    "token": "1333",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "ICICIBANK": {
+    "tradingsymbol": "ICICIBANK-EQ",
+    "token": "4963",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "SBIN": {
+    "tradingsymbol": "SBIN-EQ",
+    "token": "3045",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "BHARTIARTL": {
+    "tradingsymbol": "BHARTIARTL-EQ",
+    "token": "10604",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "ITC": {
+    "tradingsymbol": "ITC-EQ",
+    "token": "1660",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "KOTAKBANK": {
+    "tradingsymbol": "KOTAKBANK-EQ",
+    "token": "1922",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "LT": {
+    "tradingsymbol": "LT-EQ",
+    "token": "11483",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "AXISBANK": {
+    "tradingsymbol": "AXISBANK-EQ",
+    "token": "5900",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "HINDUNILVR": {
+    "tradingsymbol": "HINDUNILVR-EQ",
+    "token": "1394",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "BAJFINANCE": {
+    "tradingsymbol": "BAJFINANCE-EQ",
+    "token": "317",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "MARUTI": {
+    "tradingsymbol": "MARUTI-EQ",
+    "token": "10999",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "TITAN": {
+    "tradingsymbol": "TITAN-EQ",
+    "token": "3506",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "SUNPHARMA": {
+    "tradingsymbol": "SUNPHARMA-EQ",
+    "token": "3351",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "TATAMOTORS": {
+    "tradingsymbol": "TMPV-EQ",
+    "token": "3456",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "NTPC": {
+    "tradingsymbol": "NTPC-EQ",
+    "token": "11630",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "POWERGRID": {
+    "tradingsymbol": "POWERGRID-EQ",
+    "token": "14977",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "TATASTEEL": {
+    "tradingsymbol": "TATASTEEL-EQ",
+    "token": "3499",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "WIPRO": {
+    "tradingsymbol": "WIPRO-EQ",
+    "token": "3787",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "HCLTECH": {
+    "tradingsymbol": "HCLTECH-EQ",
+    "token": "7229",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "ASIANPAINT": {
+    "tradingsymbol": "ASIANPAINT-EQ",
+    "token": "236",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "ULTRACEMCO": {
+    "tradingsymbol": "ULTRACEMCO-EQ",
+    "token": "11532",
+    "exchange": "NSE",
+    "lotsize": 1
+  },
+  "BEL": {
+    "tradingsymbol": "BEL-EQ",
+    "token": "383",
+    "exchange": "NSE",
+    "lotsize": 1
+  }
+}

@@ -7,6 +7,12 @@ from pydantic import BaseModel, Field
 from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 
 
+def get_order_journal_path() -> str:
+  """Shared journal location, independent of the caller's working directory."""
+  default = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data", "order_dispatch.sqlite3")
+  return os.environ.get("ALPHATRADE_ORDER_JOURNAL_PATH", default)
+
+
 class RiskProfileConfig(BaseModel):
   reference_capital: Decimal
   max_risk_per_trade_pct: Decimal
@@ -95,6 +101,7 @@ class AppConfig(BaseModel):
   strategy: StrategyConfigModel
   costs: dict[str, CostProfileConfig]
   cost_version: str
+  order_journal_path: str = Field(default_factory=get_order_journal_path)
 
 
 def _load_env_file() -> None:

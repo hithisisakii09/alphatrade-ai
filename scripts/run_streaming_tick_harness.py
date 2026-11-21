@@ -54,9 +54,9 @@ def run_streaming_harness(
 
   # Register symbols & tokens
   instruments = [
-      {"symbol": "RELIANCE", "token": "2885", "base_price": Decimal("2850.00"), "orh": Decimal("2855.00")},
-      {"symbol": "TCS", "token": "11536", "base_price": Decimal("3800.00"), "orh": Decimal("3810.00")},
-      {"symbol": "INFY", "token": "1594", "base_price": Decimal("1850.00"), "orh": Decimal("1858.00")},
+      {"symbol": "RELIANCE", "token": str(2885), "base_price": Decimal("2850.00"), "orh": Decimal("2855.00")},
+      {"symbol": "TCS", "token": str(11536), "base_price": Decimal("3800.00"), "orh": Decimal("3810.00")},
+      {"symbol": "INFY", "token": str(1594), "base_price": Decimal("1850.00"), "orh": Decimal("1858.00")},
   ]
 
   for inst in instruments:

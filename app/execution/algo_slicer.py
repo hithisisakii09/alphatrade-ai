@@ -257,7 +257,8 @@ class TWAPExecutionEngine(ExecutionAlgorithm):
       )
 
     # Safety invariant: Total scheduled quantity MUST equal parent quantity exactly
-    assert sum(s.quantity for s in self.slices) == total_qty, "TWAP slice quantity sum mismatch"
+    if sum(s.quantity for s in self.slices) != total_qty:
+      raise ValueError("TWAP slice quantity sum mismatch")
 
 
 class DynamicVWAPExecutionEngine(ExecutionAlgorithm):
@@ -320,7 +321,8 @@ class DynamicVWAPExecutionEngine(ExecutionAlgorithm):
       )
 
     # Safety invariant: Total scheduled quantity MUST equal parent quantity exactly
-    assert sum(s.quantity for s in self.slices) == total_qty, "VWAP slice quantity sum mismatch"
+    if sum(s.quantity for s in self.slices) != total_qty:
+      raise ValueError("VWAP slice quantity sum mismatch")
 
 
 class AlgoExecutionCoordinator:
@@ -379,7 +381,9 @@ class AlgoExecutionCoordinator:
         return None
 
     # 4. Route child order to BrokerGateway
-    slice_price = current_price or slice_item.target_price or Decimal("1000.00")
+    slice_price = current_price if current_price is not None else slice_item.target_price
+    if slice_price is None or not slice_price.is_finite() or slice_price <= 0:
+      raise ValueError("A valid quoted slice price is required")
     order_req = BrokerOrderRequest(
         symbol=algo.parent.symbol,
         side=algo.parent.side,

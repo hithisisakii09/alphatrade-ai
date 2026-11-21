@@ -1,9 +1,20 @@
 """Unified test runner executing all unit, integration, backtest, and safety test functions."""
 
 from pathlib import Path
+import os
+os.environ["ALPHATRADE_TESTING"] = "1"
+os.environ["DISCORD_WEBHOOK_URL"] = ""
+os.environ["TELEGRAM_BOT_TOKEN"] = ""
+os.environ["TELEGRAM_CHAT_ID"] = ""
+os.environ["ALPHATRADE_ORDER_JOURNAL_PATH"] = ":memory:"
+os.environ["DEMO_MODE"] = "true"
 import sys
 import tempfile
 import traceback
+
+# Reserved test identifiers; production must supply its own network identity.
+os.environ["ANGEL_CLIENT_PUBLIC_IP"] = "192.0.2.1"
+os.environ["ANGEL_MAC_ADDRESS"] = "02:00:00:00:00:01"
 
 from tests.unit import test_core_and_indicators as t_core
 from tests.unit import test_candle_cache as t_cache
@@ -64,6 +75,9 @@ class _MonkeyPatch:
 
 
 def run_all() -> int:
+  from app.main import app
+  from app.api.deps import require_api_key
+  app.dependency_overrides[require_api_key] = lambda: None
   suites = [
       ("unit/test_core_and_indicators.py", [
           t_core.test_decimal_rejects_binary_float,

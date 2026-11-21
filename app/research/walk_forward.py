@@ -155,6 +155,21 @@ def split_bars_chronologically(
   return sorted_bars[:split_idx], sorted_bars[split_idx:]
 
 
+def session_walk_forward_folds(bars: list[CandleBar], train_sessions: int = 20, test_sessions: int = 20):
+  """Expanding training windows and disjoint OOS windows, split on IST session dates."""
+  if train_sessions < 1 or test_sessions < 1:
+    raise ValueError("Training and test windows must contain positive session counts")
+  sessions = sorted({to_ist(bar.timestamp_utc).date() for bar in bars})
+  if len(sessions) <= train_sessions:
+    raise ValueError("Not enough sessions for an out-of-sample window")
+  ordered = sorted(bars, key=lambda bar: bar.timestamp_utc)
+  for start in range(train_sessions, len(sessions), test_sessions):
+    test_dates = set(sessions[start:start + test_sessions])
+    training = [bar for bar in ordered if to_ist(bar.timestamp_utc).date() < sessions[start]]
+    testing = [bar for bar in ordered if to_ist(bar.timestamp_utc).date() in test_dates]
+    yield training, testing
+
+
 def generate_multi_day_dataset(
     symbols: list[str],
     total_days: int = 65,
@@ -164,7 +179,7 @@ def generate_multi_day_dataset(
     seed: int = 42,
 ) -> tuple[dict[str, list[CandleBar]], dict[str, Decimal]]:
   """Generates a reproducible multi-symbol, multi-day dataset yielding >= 100 total breakout trades."""
-  rnd = random.Random(seed)
+  rnd = random.Random(seed)  # nosec B311
   bars_by_symbol: dict[str, list[CandleBar]] = {s: [] for s in symbols}
   prev_closes: dict[str, Decimal] = {}
 

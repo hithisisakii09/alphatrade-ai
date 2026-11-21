@@ -1,0 +1,429 @@
+"""Orders domain router: Orders, positions, exit endpoints, portfolio, and execution status."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+import logging
+import os
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from app.api.deps import (
+    _algo_coordinator,
+    _options_resolver,
+    _cfg,
+    _daily_runner,
+    _paper_gw,
+    _SessionLocal,
+    _shadow_reconciler,
+    _sor,
+    require_api_key,
+    is_live_mode_authorized,
+    round_paise,
+    to_decimal,
+    to_ist,
+    BrokerOrderRequest,
+    ExecutionAnalyticsEngine,
+    OrderRecord,
+    PaperBroker,
+    PortfolioLedger,
+    PortfolioSnapshotRecord,
+    PositionRecord,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["Orders & Execution"])
+
+
+@router.get("/orders")
+def get_orders():
+  with _SessionLocal() as db:
+    orders = db.query(OrderRecord).order_by(OrderRecord.id.desc()).limit(100).all()
+    return {
+        "orders": [
+            {
+                "order_id": o.order_id,
+                "idempotency_key": o.idempotency_key,
+                "symbol": o.symbol,
+                "side": o.side,
+                "requested_qty": o.requested_qty,
+                "filled_qty": o.filled_qty,
+                "reference_price": str(o.reference_price),
+                "status": o.status,
+                "reason": o.reason,
+            }
+            for o in orders
+        ]
+    }
+
+
+@router.get("/positions")
+def get_positions():
+  with _SessionLocal() as db:
+    positions = db.query(PositionRecord).order_by(PositionRecord.id.desc()).limit(100).all()
+    return {
+        "positions": [
+            {
+                "position_id": p.position_id,
+                "symbol": p.symbol,
+                "session_date": p.session_date,
+                "status": p.status,
+                "quantity": p.quantity,
+                "entry_price": str(p.entry_price),
+                "exit_price": str(p.exit_price) if p.exit_price is not None else None,
+                "initial_stop_price": str(p.initial_stop_price),
+                "current_stop_price": str(p.current_stop_price),
+                "trailing_activation_price": str(p.trailing_activation_price),
+                "trailing_activated": p.trailing_activated,
+                "highest_price_since_entry": str(p.highest_price_since_entry),
+                "realized_pnl_inr": str(p.realized_pnl_inr),
+                "exit_reason": p.exit_reason,
+            }
+            for p in positions
+        ]
+    }
+
+
+@router.post("/positions/{symbol}/exit", dependencies=[Depends(require_api_key)])
+def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_ASAP"):
+  """Autonomously closes an open position at latest market price, immediately credits wallet margin, and allows cycling to the next trade."""
+  sym_upper = symbol.strip().upper()
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  now_utc = datetime.now(timezone.utc)
+  dt_ist = to_ist(now_utc)
+  session_date = dt_ist.strftime("%Y-%m-%d")
+
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    broker = PaperBroker(
+        db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
+    )
+    broker.recover_state_after_restart()
+    pos = ledger.get_open_position_by_symbol(sym_upper)
+    if not pos:
+      return {"status": "NOT_FOUND", "message": f"No open position found for {sym_upper}"}
+
+    cached_bars = _daily_runner.candle_cache.get_bars(sym_upper)
+    if cached_bars:
+      ref_price = cached_bars[-1].close
+    else:
+      raise HTTPException(status_code=503, detail="Current market price unavailable; no exit submitted.")
+
+    order, _ = broker.submit_order(
+        idempotency_key=f"ASAP_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+        symbol=sym_upper,
+        session_date=session_date,
+        side="SELL",
+        quantity=pos.quantity,
+        reference_price=ref_price,
+        timestamp_utc=now_utc,
+    )
+    order.reason = reason
+    fill = broker.execute_fill_on_bar(
+        order,
+        bar_open_price=ref_price,
+        timestamp_utc=now_utc,
+    )
+
+    if is_live_mode_authorized() and _daily_runner.live_gateway:
+      try:
+        is_nfo = _options_resolver.get_contract_by_symbol(sym_upper) is not None
+        live_req = BrokerOrderRequest(
+            symbol=sym_upper,
+            side="SELL",
+            quantity=pos.quantity,
+            price=ref_price,
+            order_type="MARKET",
+            exchange="NFO" if is_nfo else "NSE",
+            product_type="INTRADAY" if is_nfo else "MIS",
+            idempotency_key=f"ASAP_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+        )
+        _daily_runner.live_gateway.place_order(live_req)
+      except Exception as e:
+        logger.warning(f"Error placing live exit order for {sym_upper}: {e}")
+
+    reconciled, msg = ledger.reconcile()
+    cash_bal = ledger.get_cash_balance()
+
+    return {
+        "status": "SUCCESS",
+        "symbol": sym_upper,
+        "quantity": pos.quantity,
+        "exit_price": str(fill.fill_price) if fill else str(ref_price),
+        "realized_pnl_inr": str(pos.realized_pnl_inr),
+        "new_cash_balance_inr": str(cash_bal),
+        "freed_for_next_trade": True,
+        "reconciled": reconciled,
+    }
+
+
+@router.post("/positions/exit-all", dependencies=[Depends(require_api_key)])
+def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
+  """Autonomously closes all open positions at market price to immediately free 100% of capital for new trades."""
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  now_utc = datetime.now(timezone.utc)
+  dt_ist = to_ist(now_utc)
+  session_date = dt_ist.strftime("%Y-%m-%d")
+  results = []
+
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    broker = PaperBroker(
+        db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
+    )
+    broker.recover_state_after_restart()
+    open_positions = ledger.get_open_positions()
+
+    for pos in open_positions:
+      cached_bars = _daily_runner.candle_cache.get_bars(pos.symbol)
+      if not cached_bars:
+        raise HTTPException(status_code=503, detail="Current market price unavailable; no exit submitted.")
+      ref_price = cached_bars[-1].close
+      order, _ = broker.submit_order(
+          idempotency_key=f"ASAP_EXIT_ALL_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+          symbol=pos.symbol,
+          session_date=session_date,
+          side="SELL",
+          quantity=pos.quantity,
+          reference_price=ref_price,
+          timestamp_utc=now_utc,
+      )
+      order.reason = reason
+      fill = broker.execute_fill_on_bar(order, bar_open_price=ref_price, timestamp_utc=now_utc)
+
+      if is_live_mode_authorized() and _daily_runner.live_gateway:
+        try:
+          is_nfo = _options_resolver.get_contract_by_symbol(pos.symbol) is not None
+          live_req = BrokerOrderRequest(
+              symbol=pos.symbol,
+              side="SELL",
+              quantity=pos.quantity,
+              price=ref_price,
+              order_type="MARKET",
+              exchange="NFO" if is_nfo else "NSE",
+              product_type="INTRADAY" if is_nfo else "MIS",
+              idempotency_key=f"ASAP_EXIT_ALL_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+          )
+          _daily_runner.live_gateway.place_order(live_req)
+        except Exception as e:
+          logger.warning(f"Error in live exit-all for {pos.symbol}: {e}")
+
+      results.append({
+          "symbol": pos.symbol,
+          "exit_price": str(fill.fill_price) if fill else str(ref_price),
+          "realized_pnl_inr": str(pos.realized_pnl_inr),
+      })
+
+    cash_bal = ledger.get_cash_balance()
+    return {
+        "status": "SUCCESS",
+        "positions_closed": results,
+        "total_closed": len(results),
+        "available_cash_inr": str(cash_bal),
+        "freed_for_next_trade": True,
+    }
+
+
+@router.get("/portfolio")
+def get_portfolio():
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    unrealized = ledger.get_daily_unrealized_pnl()
+
+    if is_live_mode_authorized():
+      if _daily_runner.live_gateway is None:
+        raise HTTPException(status_code=503, detail="Live broker gateway unavailable.")
+      try:
+        rms = _daily_runner.live_gateway.get_margins()
+      except Exception as exc:
+        raise HTTPException(status_code=503, detail="Live broker balance unavailable.") from exc
+      return {
+          "starting_capital_inr": str(prof.reference_capital),
+          "cash_balance_inr": str(rms.available_cash),
+          "deployed_exposure_inr": str(rms.used_margin),
+          "unrealized_pnl_inr": str(unrealized),
+          "net_equity_inr": str(rms.total_equity),
+          "reconciled": ledger.reconcile()[0],
+          "reconciliation_message": "Broker RMS balances; local ledger checked separately.",
+          "candle_cache": _daily_runner.candle_cache.get_cache_stats(),
+      }
+
+    reconciled, msg = ledger.reconcile()
+    cash_bal = ledger.get_cash_balance()
+    deployed = ledger.get_deployed_exposure()
+    net_equity = cash_bal + deployed + unrealized
+    return {
+        "starting_capital_inr": str(ledger.starting_capital_inr),
+        "cash_balance_inr": str(cash_bal),
+        "deployed_exposure_inr": str(deployed),
+        "unrealized_pnl_inr": str(unrealized),
+        "net_equity_inr": str(net_equity),
+        "reconciled": reconciled,
+        "reconciliation_message": msg,
+        "candle_cache": _daily_runner.candle_cache.get_cache_stats(),
+    }
+
+
+@router.get("/portfolio/summary")
+def get_portfolio_summary():
+  return get_portfolio()
+
+
+@router.get("/portfolio/snapshots")
+def get_portfolio_snapshots(limit: int = 150):
+  with _SessionLocal() as db:
+    snaps = (
+        db.query(PortfolioSnapshotRecord)
+        .order_by(PortfolioSnapshotRecord.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return {
+        "count": len(snaps),
+        "snapshots": [
+            {
+                "timestamp_utc": s.timestamp_utc.isoformat(),
+                "cash_balance_inr": str(s.cash_balance_inr),
+                "deployed_exposure_inr": str(s.deployed_exposure_inr),
+                "unrealized_pnl_inr": str(s.unrealized_pnl_inr),
+                "realized_pnl_today_inr": str(s.realized_pnl_today_inr),
+                "net_equity_inr": str(s.net_equity_inr),
+            }
+            for s in reversed(snaps)
+        ],
+    }
+
+
+@router.get("/execution/gateway/status")
+def get_execution_gateway_status_endpoint():
+  statuses = [gw.get_status() for gw in _sor.gateways.values()]
+  return {
+      "default_gateway": _sor.default_gateway,
+      "gateways_count": len(_sor.gateways),
+      "gateways": [
+          {
+              "name": s.gateway_name,
+              "protocol": s.protocol,
+              "connected": s.connected,
+              "latency_ms": s.latency_ms,
+              "last_heartbeat_utc": s.last_heartbeat_utc.isoformat(),
+          }
+          for s in statuses
+      ],
+  }
+
+
+@router.get("/execution/reconciliation/status")
+def get_execution_reconciliation_status_endpoint():
+  with _SessionLocal() as session:
+    open_positions = session.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+    internal_pos_map: dict[str, tuple[int, Decimal]] = {
+        p.symbol: (p.quantity, to_decimal(p.entry_price)) for p in open_positions
+    }
+    prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+    ledger = PortfolioLedger(session, prof.reference_capital)
+    internal_margin = round_paise(ledger.get_deployed_exposure() * Decimal("0.20"))
+
+  _shadow_reconciler.gateway = (
+      _daily_runner.live_gateway
+      if is_live_mode_authorized() and _daily_runner.live_gateway
+      else _paper_gw
+  )
+  report = _shadow_reconciler.reconcile(
+      explicit_internal_positions=internal_pos_map,
+      explicit_internal_margin=internal_margin,
+  )
+  return report.to_dict()
+
+
+@router.get("/execution/algo/status")
+def get_execution_algo_status_endpoint():
+  algos = [algo.to_dict() for algo in _algo_coordinator.active_algorithms.values()]
+  total_active = sum(1 for a in algos if a["status"] == "ACTIVE")
+  total_completed = sum(1 for a in algos if a["status"] == "COMPLETED")
+  return {
+      "active_algorithms_count": total_active,
+      "completed_algorithms_count": total_completed,
+      "algorithms": algos,
+      "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+  }
+
+
+@router.get("/execution/impact")
+def get_execution_impact_endpoint(
+    symbol: str | None = None,
+    side: str = "BUY",
+    quantity: int = 100,
+    price: Decimal | None = None,
+):
+  db_file = _cfg.database_url.replace("sqlite:///", "")
+  engine = ExecutionAnalyticsEngine(db_file)
+  summary = engine.analyze_historical_executions()
+
+  sim_breakdown = None
+  if symbol:
+    if price is None:
+      with _SessionLocal() as db:
+        row = db.conn.execute("SELECT close FROM market_candles WHERE symbol=? ORDER BY timestamp_utc DESC LIMIT 1", (symbol.upper(),)).fetchone()
+      if row is None:
+        raise HTTPException(status_code=503, detail="Market price unavailable.")
+      price = Decimal(str(row[0]))
+    if not price.is_finite() or price <= 0:
+      raise HTTPException(status_code=422, detail="Price must be finite and positive.")
+    ref_p = price
+    b = engine.compute_order_market_impact(
+        symbol=symbol.upper(),
+        side=side,
+        quantity=quantity,
+        raw_price=ref_p,
+    )
+    sim_breakdown = {
+        "symbol": b.symbol,
+        "side": b.side,
+        "quantity": b.quantity,
+        "raw_arrival_price": str(b.raw_arrival_price),
+        "reference_volume": b.reference_volume,
+        "participation_rate_pct": str(b.participation_rate_pct),
+        "daily_volatility_pct": str(b.daily_volatility_pct),
+        "temporary_impact_pct": str(b.temporary_impact_pct),
+        "temporary_impact_inr": str(b.temporary_impact_inr),
+        "permanent_impact_pct": str(b.permanent_impact_pct),
+        "permanent_impact_inr": str(b.permanent_impact_inr),
+        "total_impact_bps": str(b.total_impact_bps),
+        "effective_execution_price": str(b.effective_execution_price),
+        "implementation_shortfall_inr": str(b.implementation_shortfall_inr),
+        "is_participation_compliant": b.is_participation_compliant,
+        "max_allowed_participation_pct": str(b.max_allowed_participation_pct),
+    }
+
+  return {
+      "summary": {
+          "total_orders_analyzed": summary.total_orders_analyzed,
+          "avg_slippage_bps": str(summary.avg_slippage_bps),
+          "total_implementation_shortfall_inr": str(summary.total_implementation_shortfall_inr),
+          "avg_participation_rate_pct": str(summary.avg_participation_rate_pct),
+          "total_fees_and_impact_inr": str(summary.total_fees_and_impact_inr),
+      },
+      "by_symbol": summary.by_symbol,
+      "simulation": sim_breakdown,
+  }
+
+
+
+@router.get("/execution/tca/summary")
+def get_execution_tca_summary_endpoint():
+  tca_reports = []
+  for algo in _algo_coordinator.active_algorithms.values():
+    if algo.fills:
+      rep = algo.compute_tca(
+          final_market_price=algo.parent.arrival_price,
+          interval_vwap=algo.parent.arrival_price,
+          interval_twap=algo.parent.arrival_price,
+      )
+      tca_reports.append(rep.to_dict())
+
+  return {
+      "total_tca_reports": len(tca_reports),
+      "reports": tca_reports,
+      "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+  }

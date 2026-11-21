@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import os
 import sqlite3
+import re
 import threading
 from typing import Any, Type, TypeVar
 
@@ -409,6 +410,10 @@ class QueryProxy:
 
       tbl = self.model_cls.__tablename__
       schema = self.session.schema.get(tbl, {})
+      if not schema or any(col not in schema for col, _ in self.filters):
+        raise ValueError("Unknown query table or column")
+      if self.order and (self.order[0] not in schema or self.order[1] not in ("ASC", "DESC")):
+        raise ValueError("Invalid query ordering")
 
       clauses: list[str] = []
       params: list[Any] = []
@@ -423,7 +428,7 @@ class QueryProxy:
       order_sql = f" ORDER BY [{self.order[0]}] {self.order[1]}" if self.order else ""
       limit_sql = f" LIMIT {int(self._limit)}" if self._limit is not None else ""
 
-      sql = f"SELECT * FROM [{tbl}]{where_sql}{order_sql}{limit_sql}"
+      sql = f"SELECT * FROM [{tbl}]{where_sql}{order_sql}{limit_sql}"  # nosec B608
 
       cur = self.session.conn.cursor()
       rows = cur.execute(sql, params).fetchall()
@@ -472,13 +477,17 @@ class Session:
     self._snapshot: dict[tuple[Type[BaseRecord], Any], dict[str, Any]] = {}
 
   def __enter__(self) -> "Session":
+    _db_lock.acquire()
     return self
 
   def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-    if exc_type is None:
-      self.commit()
-    else:
-      self.rollback()
+    try:
+      if exc_type is None:
+        self.commit()
+      else:
+        self.rollback()
+    finally:
+      _db_lock.release()
 
   def add(self, obj: BaseRecord) -> None:
     if getattr(obj, "id", None) is not None:
@@ -517,7 +526,7 @@ class Session:
         if cols:
           col_str = ", ".join(cols)
           placeholder_str = ", ".join(["?"] * len(vals))
-          cur.execute(f"INSERT INTO [{tbl}] ({col_str}) VALUES ({placeholder_str})", vals)
+          cur.execute(f"INSERT INTO [{tbl}] ({col_str}) VALUES ({placeholder_str})", vals)  # nosec B608
           if getattr(obj, "id", None) is None:
             obj.id = cur.lastrowid
 
@@ -556,7 +565,7 @@ class Session:
 
           if update_cols:
             update_vals.append(obj.id)
-            sql = f"UPDATE [{tbl}] SET {', '.join(update_cols)} WHERE [id] = ?"
+            sql = f"UPDATE [{tbl}] SET {', '.join(update_cols)} WHERE [id] = ?"  # nosec B608
             cur.execute(sql, update_vals)
             self._snapshot[(model_cls, obj_id)] = {
                 col: getattr(obj, col, None) for col in table_schema.keys() if hasattr(obj, col)
@@ -583,8 +592,9 @@ def init_db(database_url: str = "sqlite:///:memory:"):
     if parent_dir and not os.path.exists(parent_dir):
       os.makedirs(parent_dir, exist_ok=True)
 
-  conn = sqlite3.connect(path, check_same_thread=False)
+  conn = sqlite3.connect(path, check_same_thread=False, timeout=10.0)
   conn.row_factory = sqlite3.Row
+  conn.execute("PRAGMA busy_timeout=10000;")
   if path != ":memory:":
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
@@ -600,7 +610,13 @@ def init_db(database_url: str = "sqlite:///:memory:"):
   ]
   schema: dict[str, dict[str, str]] = {}
   for t in tables:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", t) is None:
+      conn.close()
+      raise ValueError("Unsafe SQLite table identifier")
     cols = cur.execute(f"PRAGMA table_info([{t}])").fetchall()
+    if any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", c[1]) is None for c in cols):
+      conn.close()
+      raise ValueError("Unsafe SQLite column identifier")
     schema[t] = {c[1]: c[2].upper() for c in cols}
 
   def SessionLocal() -> Session:

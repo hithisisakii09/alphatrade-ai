@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 import threading
+import logging
 from typing import Any, Callable
 
 from app.core.execution_guard import assert_paper_mode
@@ -183,7 +184,7 @@ class FIXDropCopyFeed:
       try:
         sub(msg)
       except Exception:
-        pass
+        logging.getLogger(__name__).warning("Drop-copy subscriber failed")
 
     return msg
 

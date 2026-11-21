@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from scripts.paper_maintenance import delete_operational_table
 from app.core.config import load_app_config
 from app.core.clock import IST, to_ist, ist_datetime
 from app.core.database import init_db
@@ -67,7 +68,7 @@ def run_full_session():
     conn = sqlite3.connect(cfg.database_url.replace("sqlite:///", ""))
     cur = conn.cursor()
     for t in tables_to_clear:
-        cur.execute(f"DELETE FROM [{t}]")
+        delete_operational_table(cur, t)
     conn.commit()
     conn.close()
     

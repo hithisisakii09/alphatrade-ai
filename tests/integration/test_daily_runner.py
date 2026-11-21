@@ -9,7 +9,7 @@ from app.services.daily_runner import ScheduledDailyRunner, generate_realistic_s
 
 
 def test_scheduled_daily_runner_jobs_and_lifecycle():
-  runner = ScheduledDailyRunner()
+  runner = ScheduledDailyRunner(enable_intraday_poll=False)
   jobs = runner.get_jobs_summary()
   assert len(jobs) == 8
   job_ids = {j["id"] for j in jobs}

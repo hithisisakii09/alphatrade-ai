@@ -23,3 +23,10 @@ dependencies = [
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
+
+# Enforce syntax and correctness defects without rewriting legacy formatting.
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]

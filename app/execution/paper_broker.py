@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 import uuid
+import logging
 from app.core.database import Session
 from app.core.database import FillRecord, OrderRecord, PositionRecord
 from app.core.execution_guard import assert_paper_mode
@@ -212,7 +213,7 @@ class PaperBroker:
             symbol=order.symbol,
             side=order.side,
             quantity=exec_qty,
-            fill_price=fill_price,
+            fill_price=cost_bd.effective_fill_price,
             total_fees=cost_bd.total_fees_inr,
             reason=order.reason,
         )
@@ -221,7 +222,7 @@ class PaperBroker:
         else:
           self.notification_service.send_message_sync(fill_msg)
       except Exception:
-        pass
+        logging.getLogger(__name__).warning("Order fill notification failed")
 
     return fill
 

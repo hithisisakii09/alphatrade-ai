@@ -6,6 +6,7 @@ from decimal import Decimal
 import hashlib
 import hmac
 import json
+import logging
 import os
 import struct
 import time
@@ -15,6 +16,8 @@ import httpx
 from app.core.clock import IST, to_ist
 from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.data.models import CandleBar
+
+logger = logging.getLogger(__name__)
 
 
 class ProviderAuthenticationError(RuntimeError):
@@ -130,8 +133,6 @@ class AngelSmartAPIDataProvider:
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         ".cache",
     )
-    if not self.jwt_token:
-      self._load_cached_session()
 
   def _get_client(self) -> httpx.Client:
     if not hasattr(self, "_client") or self._client is None or self._client.is_closed:
@@ -146,36 +147,12 @@ class AngelSmartAPIDataProvider:
     self.close()
 
   def _load_cached_session(self) -> None:
-    session_file = os.path.join(self.cache_dir, "angel_session.json")
-    if os.path.exists(session_file):
-      try:
-        with open(session_file, "r") as f:
-          data = json.load(f)
-        today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
-        if data.get("session_date") == today_ist and data.get("client_code") == self.client_code:
-          self.jwt_token = data.get("jwt_token")
-          self.feed_token = data.get("feed_token")
-          self.refresh_token = data.get("refresh_token")
-      except Exception:
-        pass
+    """Legacy caches are ignored; broker credentials stay in memory."""
+    return
 
   def _save_cached_session(self) -> None:
-    os.makedirs(self.cache_dir, exist_ok=True)
-    session_file = os.path.join(self.cache_dir, "angel_session.json")
-    today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
-    payload = {
-        "session_date": today_ist,
-        "client_code": self.client_code,
-        "jwt_token": self.jwt_token,
-        "feed_token": self.feed_token,
-        "refresh_token": self.refresh_token,
-        "saved_at_utc": datetime.now(timezone.utc).isoformat(),
-    }
-    try:
-      with open(session_file, "w") as f:
-        json.dump(payload, f, indent=2)
-    except Exception:
-      pass
+    """Never write broker session credentials to disk."""
+    return
 
   def resolve_symbol_token(self, symbol: str) -> str | None:
     return ANGEL_SYMBOL_TOKENS.get(symbol.upper())
@@ -208,8 +185,8 @@ class AngelSmartAPIDataProvider:
         "X-UserType": "USER",
         "X-SourceID": "WEB",
         "X-ClientLocalIP": "127.0.0.1",
-        "X-ClientPublicIP": os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "49.37.153.251"),
-        "X-MACAddress": "fe80::216e:6507:4b83:30c6",
+        "X-ClientPublicIP": os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "127.0.0.1"),
+        "X-MACAddress": os.environ.get("ANGEL_MAC_ADDRESS", "02:00:00:00:00:00"),
         "X-PrivateKey": self.api_key,
     }
 
@@ -294,8 +271,8 @@ class AngelSmartAPIDataProvider:
         "X-UserType": "USER",
         "X-SourceID": "WEB",
         "X-ClientLocalIP": "127.0.0.1",
-        "X-ClientPublicIP": os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "49.37.153.251"),
-        "X-MACAddress": "fe80::216e:6507:4b83:30c6",
+        "X-ClientPublicIP": os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "127.0.0.1"),
+        "X-MACAddress": os.environ.get("ANGEL_MAC_ADDRESS", "02:00:00:00:00:00"),
         "X-PrivateKey": self.api_key or "",
         "Authorization": auth_header,
     }

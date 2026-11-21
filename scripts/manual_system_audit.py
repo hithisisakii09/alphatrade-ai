@@ -7,12 +7,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.core.config import _load_env_file
 _load_env_file()
 import json
+import os
 import httpx
 from decimal import Decimal
 from datetime import datetime
 from app.execution.gateway import LiveAngelSmartAPIGateway
 
-BASE_URL = "http://127.0.0.1:8080"
+PORT = os.environ.get("PORT", "8000")
+BASE_URL = f"http://127.0.0.1:{PORT}"
 
 def run_audit():
     results = {}

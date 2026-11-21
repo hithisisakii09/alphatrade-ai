@@ -1,0 +1,38 @@
+You are a senior quantitative systems engineer continuing work on `hithisisakii09/alphatrade-ai` after completing the Phases 0–2 remediation (183/183 `run_tests.py`, 223/223 `pytest`, 0 Bandit/pip-audit findings). Do NOT place any live broker orders and do NOT run `git push` automatically—leave final push to me after I verify repo visibility and credentials.
+
+### Part A: Pre-Commit & Operational Verification
+1. **Verify `order_journal.py` Docker persistence**:
+   - Inspect `app/execution/order_journal.py`, `app/core/config.py`, `docker-compose.yml`, and `.env.example` to confirm the order journal SQLite database defaults to a path inside the mounted `/app/data` volume (e.g., `/app/data/order_journal.db` in Docker, `./data/order_journal.db` locally) so pre-dispatch reservations survive container restarts. Fix if it currently writes to an ephemeral path, and add a regression test.
+2. **Audit the 9 Bandit `# nosec` suppressions**:
+   - List every `# nosec` line across `app/` with its file, line number, and justification. Verify none of them hide a real injection, credential, or subprocess risk.
+3. **Repair local `.venv` (if broken)**:
+   - Check why `.venv`'s interpreter target was missing, recreate `.venv` cleanly with Python 3.12 if needed, and install `requirements.txt` and `requirements-security.txt` so `python run_tests.py && pytest -v` runs without `PYTHONPATH` workarounds.
+4. **Prepare a clean commit**:
+   - Verify `git status` has no leftover temp files (`test_alphatrade.db`, `.pytest_cache`, `.cache/`), run `git diff --check`, and draft a clear conventional commit message summarizing Phases 0–2 (do not push).
+
+### Part B: Phase 3 — Read-Only Validation & Paper Burn-In Tooling
+1. **Read-Only Angel One Scrip Master Verifier (`scripts/verify_instruments.py`)**:
+   - Create a read-only CLI script that validates `config/instruments.json` against either a local Angel One Scrip Master JSON snapshot or the public OpenAPI Scrip Master JSON endpoint (opt-in flag `--fetch`, never placing orders).
+   - Check every configured symbol, token, exchange (`NSE`/`NFO`), and lot size; exit non-zero on any stale/mismatched token and print a concise diff table. Add unit tests using mocked Scrip Master data.
+2. **100+ Trade Out-of-Sample Walk-Forward Validation Runner (`scripts/run_phase3_validation.py`)**:
+   - Build a reproducible CLI runner that executes walk-forward OOS validation using `app/research/walk_forward.py` + `app/backtest/` under the tightened `NANO_5K` (2% risk, 5% daily cap, 20% cost-to-risk) and `STANDARD_RESEARCH_100K` profiles on historical 1-minute NSE CSV data.
+   - Output a structured JSON + Markdown summary report (`reports/phase3_oos_summary.md`) with total trades, win rate, profit factor, max drawdown, net expectancy after realistic statutory costs/slippage, and an explicit PASS/FAIL gate (minimum 100 OOS trades, positive net expectancy, max drawdown within profile limit). Add a unit test verifying the gate logic on synthetic/fixture data.
+3. **14-Day Paper Burn-In Readiness & Telemetry Check (`scripts/burnin_healthcheck.py`)**:
+   - Add a lightweight daily healthcheck script for unattended Docker paper-trading burn-in (`ALPHATRADE_EXECUTION_MODE=PAPER`) that authenticates with `ALPHATRADE_API_KEY` against `http://localhost:8000` and verifies:
+     - `/health` and APScheduler runner status are healthy
+     - Watchdog staleness is within 180s during market hours
+     - Zero `UNKNOWN` or stuck reservations in `order_journal.py`
+     - Zero shadow-reconciler / ledger drift and clean EOD flat positions after 15:15 IST
+   - Append a daily pass/fail row to `./data/burnin_log.jsonl` so I can track 14 consecutive clean sessions before authorizing live capital.
+
+### Final Verification
+Run `python run_tests.py`, `pytest -v`, `ruff check app tests scripts`, `bandit -r app scripts`, `pip-audit -r requirements.txt`, and `docker compose config`. Report:
+1. Confirmation of `order_journal.py` Docker persistence and the 9 `# nosec` audit.
+2. Every newly added/modified file and test result.
+3. Exact commands for me to run to commit, push, execute the Scrip Master check, and start the 14-day Docker paper burn-in.
+PHASE 3 ENVIRONMENT RECHECK
+The earlier launcher error did not establish that the original Python installation
+had been removed. Under current permissions the original Python 3.12.10 target
+and preserved old venv both run. A clean Python 3.12.14 environment with app and
+security dependencies has been validated without PYTHONPATH workarounds.
+See docs/phase3-verification.txt for the latest results and inventory.

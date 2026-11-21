@@ -1,9 +1,11 @@
 """Quick live status snapshot."""
+import os
 import httpx
 import json
 from datetime import datetime
 
-BASE = "http://127.0.0.1:8080"
+PORT = os.environ.get("PORT", "8000")
+BASE = f"http://127.0.0.1:{PORT}"
 
 def main():
     now = datetime.now().strftime("%H:%M:%S IST")

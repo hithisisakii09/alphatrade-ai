@@ -1,0 +1,7 @@
+{
+  "drawdown_basis": "REALIZED_CLOSED_TRADE_EQUITY",
+  "error": "PENDING_DATA: no historical CSV files present; no 100-trade evidence exists.",
+  "inputs": [],
+  "results": [],
+  "status": "PENDING_DATA"
+}

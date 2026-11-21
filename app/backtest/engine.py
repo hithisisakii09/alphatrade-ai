@@ -108,6 +108,7 @@ class EventDrivenBacktester:
       historical_minute_volumes: dict[str, list[int]] | None = None,
       dataset_id: str = "SYNTHETIC_VERIFY_V2",
       custom_slippage_pct: Decimal | None = None,
+      historical_volumes_by_minute: dict[str, dict[str, list[int]]] | None = None,
   ) -> BacktestMetricsSummary:
     run_id = f"BTR_{uuid.uuid4().hex[:10]}"
     pending_orders_by_symbol: dict[str, tuple] = {}
@@ -276,7 +277,10 @@ class EventDrivenBacktester:
               else None
           )
           cum_vol = sum(b.volume for b in session_bars)
-          hist_vols = (historical_minute_volumes or {}).get(sym, [max(1, cum_vol // 2)])
+          if historical_volumes_by_minute is not None:
+            hist_vols = historical_volumes_by_minute.get(sym, {}).get(to_ist(bar.timestamp_utc).strftime("%H:%M"), [])
+          else:
+            hist_vols = (historical_minute_volumes or {}).get(sym, [max(1, cum_vol // 2)])
           rvol = compute_time_of_day_rvol(cum_vol, hist_vols)
 
           htf_ema = (

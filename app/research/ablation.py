@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 import math
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.backtest.engine import EventDrivenBacktester, BacktestMetricsSummary
@@ -471,6 +472,13 @@ def run_augmented_factor_ablation_from_db(
         if valid_bars:
           bars_by_symbol[sym] = valid_bars
           prev_closes[sym] = valid_bars[0].open
+
+  if not bars_by_symbol and os.path.exists("./alphatrade_v2.db") and db_url != "sqlite:///./alphatrade_v2.db":
+    return run_augmented_factor_ablation_from_db(
+        db_url="sqlite:///./alphatrade_v2.db",
+        symbols=symbols,
+        max_bars_per_symbol=max_bars_per_symbol,
+    )
 
   if not bars_by_symbol:
     raise ValueError(f"No authentic historical candles found in {db_url} for symbols {target_symbols}")

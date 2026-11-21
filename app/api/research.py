@@ -1,0 +1,188 @@
+"""Research domain router: Signals, trade reports, journals, backtests, Monte Carlo, and factor ablation."""
+
+from datetime import datetime, date, timezone
+from decimal import Decimal
+from fastapi import APIRouter, Depends, Response
+
+from app.api.deps import (
+    _cfg,
+    _SessionLocal,
+    require_api_key,
+    is_live_mode_authorized,
+    to_decimal,
+    to_ist,
+    BacktestTradeRecord,
+    compute_trade_analytics,
+    generate_daily_report,
+    generate_trade_journal_csv,
+    list_backtest_summaries,
+    PortfolioLedger,
+    PositionRecord,
+    run_augmented_factor_ablation_from_db,
+    run_hyperparameter_optimization,
+    run_monte_carlo_resampling,
+    TradeSignalRecord,
+)
+
+router = APIRouter(tags=["Research & Reports"])
+
+
+@router.get("/signals")
+def get_signals():
+  with _SessionLocal() as db:
+    sigs = db.query(TradeSignalRecord).order_by(TradeSignalRecord.id.desc()).limit(100).all()
+    return {
+        "signals": [
+            {
+                "signal_id": s.signal_id,
+                "symbol": s.symbol,
+                "session_date": s.session_date,
+                "signal_price": str(s.signal_price),
+                "orb_high": str(s.orb_high),
+                "orb_low": str(s.orb_low),
+                "vwap": str(s.vwap),
+                "rvol": str(s.rvol),
+                "status": s.status,
+            }
+            for s in sigs
+        ]
+    }
+
+
+@router.get("/reports/analytics")
+def get_trade_analytics_endpoint(session_date: str | None = None):
+  with _SessionLocal() as db:
+    return compute_trade_analytics(db, session_date=session_date)
+
+
+@router.get("/reports/journal")
+def get_trade_journal_endpoint(session_date: str | None = None):
+  with _SessionLocal() as db:
+    analytics = compute_trade_analytics(db, session_date=session_date)
+    return {
+        "summary": {
+            "total_trades": analytics["total_trades"],
+            "win_rate_pct": analytics["win_rate_pct"],
+            "profit_factor": analytics["profit_factor"],
+            "payoff_ratio": analytics["payoff_ratio"],
+            "avg_mfe_r": analytics["avg_mfe_r"],
+            "avg_mae_r": analytics["avg_mae_r"],
+            "capture_efficiency_pct": analytics["capture_efficiency_pct"],
+        },
+        "journal": analytics["trades"],
+    }
+
+
+@router.get("/reports/journal.csv")
+def get_trade_journal_csv_endpoint(session_date: date | None = None):
+  sd_str = session_date.isoformat() if session_date else None
+  with _SessionLocal() as db:
+    csv_data = generate_trade_journal_csv(db, session_date=sd_str)
+  fn = f"alphatrade_journal_{sd_str}.csv" if sd_str else "alphatrade_journal_all.csv"
+  return Response(
+      content=csv_data,
+      media_type="text/csv",
+      headers={"Content-Disposition": f'attachment; filename="{fn}"'},
+  )
+
+
+@router.get("/reports/daily")
+def get_daily_report_endpoint(session_date: str | None = None):
+  if not session_date:
+    session_date = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    rep = generate_daily_report(db, ledger, session_date)
+    if is_live_mode_authorized():
+      rep["execution_mode"] = "LIVE"
+    return rep
+
+
+@router.get("/backtests")
+def get_backtests():
+  with _SessionLocal() as db:
+    return {"backtest_runs": list_backtest_summaries(db)}
+
+
+@router.post("/backtest/run", dependencies=[Depends(require_api_key)])
+def trigger_backtest_run(symbols: str | None = None, dataset_id: str = "WEB_DASHBOARD_RUN"):
+  from scripts.run_live_backtest import run_backtest_from_db
+  sym_list = (
+      [s.strip().upper() for s in symbols.split(",") if s.strip()]
+      if symbols
+      else ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK"]
+  )
+  summary = run_backtest_from_db(symbols=sym_list, dataset_id=dataset_id, db_url=_cfg.database_url)
+  if not summary:
+    return {"status": "NO_DATA", "message": "No historical candle bars found in database."}
+  return {
+      "status": "SUCCESS",
+      "run_id": summary.run_id,
+      "total_trades": summary.total_trades,
+      "win_rate_pct": str(summary.win_rate_pct),
+      "profit_factor": str(summary.profit_factor),
+      "net_expectancy_inr": str(summary.net_expectancy_inr),
+      "net_expectancy_r": str(summary.net_expectancy_r),
+      "max_drawdown_pct": str(summary.max_drawdown_pct),
+      "evidence_classification": summary.evidence_classification,
+  }
+
+
+@router.get("/research/monte-carlo")
+def get_monte_carlo_endpoint(
+    source: str = "ALL",
+    iterations: int = 2000,
+    ruin_drawdown_pct: float = 0.10,
+    seed: int = 42,
+):
+  with _SessionLocal() as db:
+    pnls: list[Decimal] = []
+    if source.upper() in ("LIVE", "ALL"):
+      positions = db.query(PositionRecord).filter(PositionRecord.status == "CLOSED").all()
+      pnls.extend(to_decimal(p.realized_pnl_inr) for p in positions)
+    if source.upper() in ("BACKTEST", "ALL"):
+      bt_trades = db.query(BacktestTradeRecord).all()
+      pnls.extend(to_decimal(t.net_pnl_inr) for t in bt_trades)
+
+    prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+    res = run_monte_carlo_resampling(
+        trade_pnls=pnls,
+        starting_capital_inr=prof.reference_capital,
+        iterations=iterations,
+        ruin_drawdown_pct=Decimal(str(ruin_drawdown_pct)),
+        seed=seed,
+    )
+    return res.to_dict()
+
+
+@router.get("/research/augmented-study")
+def get_augmented_study_endpoint(
+    symbols: str = "RELIANCE,SBIN,TCS",
+    bars_limit: int | None = 500,
+):
+  target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+  res = run_augmented_factor_ablation_from_db(
+      db_url=_cfg.database_url,
+      symbols=target_syms,
+      max_bars_per_symbol=bars_limit,
+  )
+  return res.to_dict()
+
+
+@router.get("/research/hyperparameter-optimization")
+def get_hyperparameter_optimization_endpoint(
+    symbols: str = "RELIANCE,SBIN,TCS",
+    bars_limit: int | None = 300,
+    coarse_evals: int = 20,
+    bayes_iters: int = 6,
+):
+  target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+  res = run_hyperparameter_optimization(
+      db_url=_cfg.database_url,
+      symbols=target_syms,
+      bars_limit=bars_limit,
+      max_coarse_evals=coarse_evals,
+      bayesian_iterations=bayes_iters,
+  )
+  return res.to_dict()

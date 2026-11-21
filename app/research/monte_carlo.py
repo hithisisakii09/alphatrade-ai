@@ -89,7 +89,7 @@ def run_monte_carlo_resampling(
         sample_paths={},
     )
 
-  rng = random.Random(seed)
+  rng = random.Random(seed)  # nosec B311
   pnls = [to_decimal(p) for p in trade_pnls]
   n_trades = len(pnls)
 

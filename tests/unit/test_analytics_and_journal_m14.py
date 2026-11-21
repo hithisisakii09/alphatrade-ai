@@ -190,6 +190,8 @@ def test_generate_trade_journal_csv():
 def test_m14_api_routes_integration():
   from fastapi import FastAPI
   app = FastAPI()
+  from app.api.deps import require_api_key
+  app.dependency_overrides[require_api_key] = lambda: None
   app.include_router(router)
   client = TestClient(app)
 

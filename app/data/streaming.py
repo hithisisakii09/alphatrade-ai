@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
 import struct
 import threading
+import logging
 import time
 from typing import Any, Callable
 
@@ -347,7 +348,7 @@ class StreamingFeedHandler:
       try:
         cb(packet, depth_snapshot)
       except Exception:
-        pass
+        logging.getLogger(__name__).warning("Streaming callback failed")
 
     return packet
 

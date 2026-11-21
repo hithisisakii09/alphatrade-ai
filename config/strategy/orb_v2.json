@@ -21,7 +21,10 @@
   "max_vwap_std_multiplier": "2.5",
   "require_regime_filter": false,
   "regime_min_bars": 30,
-  "allowed_regimes": ["BULL", "NEUTRAL"],
+  "allowed_regimes": [
+    "BULL",
+    "NEUTRAL"
+  ],
   "risk_profiles": {
     "STANDARD_RESEARCH_100K": {
       "reference_capital": "100000.00",
@@ -44,7 +47,10 @@
       "require_participation_rate_cap": false,
       "max_participation_rate_pct": "0.05",
       "require_regime_filter": false,
-      "allowed_regimes": ["BULL", "NEUTRAL"]
+      "allowed_regimes": [
+        "BULL",
+        "NEUTRAL"
+      ]
     },
     "MICRO_CAPITAL_10K": {
       "reference_capital": "10000.00",
@@ -65,7 +71,10 @@
       "require_participation_rate_cap": false,
       "max_participation_rate_pct": "0.05",
       "require_regime_filter": false,
-      "allowed_regimes": ["BULL", "NEUTRAL"]
+      "allowed_regimes": [
+        "BULL",
+        "NEUTRAL"
+      ]
     },
     "LEGACY_SWING_8_20_10": {
       "reference_capital": "100000.00",
@@ -86,7 +95,10 @@
       "require_participation_rate_cap": false,
       "max_participation_rate_pct": "0.05",
       "require_regime_filter": false,
-      "allowed_regimes": ["BULL", "NEUTRAL"]
+      "allowed_regimes": [
+        "BULL",
+        "NEUTRAL"
+      ]
     },
     "CALIBRATED_RESEARCH_M21": {
       "reference_capital": "100000.00",
@@ -109,11 +121,14 @@
       "require_vwap_volatility_cap": true,
       "max_vwap_std_multiplier": "3.0",
       "require_regime_filter": true,
-      "allowed_regimes": ["BULL", "NEUTRAL"]
+      "allowed_regimes": [
+        "BULL",
+        "NEUTRAL"
+      ]
     },
     "NANO_5K": {
       "reference_capital": "5000.00",
-      "max_risk_per_trade_pct": "0.05",
+      "max_risk_per_trade_pct": "0.02",
       "max_daily_loss_pct": "0.05",
       "max_capital_deployed_pct": "0.80",
       "max_single_position_pct": "0.80",
@@ -124,13 +139,21 @@
       "max_stop_pct": "0.0500",
       "trailing_activation_pct": "0.0300",
       "trailing_drop_pct": "0.0150",
-      "max_cost_to_risk_ratio": "0.50",
+      "max_cost_to_risk_ratio": "0.20",
       "require_portfolio_var_cap": false,
       "max_portfolio_var_95_pct": "0.025",
       "require_participation_rate_cap": false,
       "max_participation_rate_pct": "0.05",
       "require_regime_filter": false,
-      "allowed_regimes": ["BULL", "NEUTRAL"]
+      "allowed_regimes": [
+        "BULL",
+        "NEUTRAL"
+      ],
+      "fno_lot_size": 65,
+      "fno_max_premium_cap": "50.00",
+      "fno_target_premium": "9.50",
+      "fno_max_dte": 7,
+      "fno_margin_buffer_pct": "0.10"
     },
     "ASYMMETRIC_25PCT_MOMENTUM": {
       "reference_capital": "5000.00",
@@ -153,7 +176,10 @@
       "require_vwap_volatility_cap": false,
       "max_vwap_std_multiplier": "2.5",
       "require_regime_filter": true,
-      "allowed_regimes": ["BULL", "NEUTRAL"]
+      "allowed_regimes": [
+        "BULL",
+        "NEUTRAL"
+      ]
     }
   }
 }

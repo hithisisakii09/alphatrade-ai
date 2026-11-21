@@ -1,10 +1,11 @@
-# AlphaTrade AI v2.0 Production Dependencies
-fastapi>=0.100.0
-uvicorn[standard]>=0.20.0
-pydantic>=2.0.0
-sqlalchemy>=2.0.0
-pytest>=7.0.0
-httpx>=0.24.0
-apscheduler>=3.11.0
-tzdata>=2024.1
-
+# AlphaTrade AI v2.0 Production Dependencies (Strictly Pinned)
+fastapi==0.162.2
+uvicorn[standard]==0.54.0
+pydantic==2.14.3
+sqlalchemy==2.1.8
+pytest==9.2.0
+httpx==0.28.1
+apscheduler==3.11.3
+tzdata==2026.6
+pyjwt==2.15.1
+cryptography==50.0.2

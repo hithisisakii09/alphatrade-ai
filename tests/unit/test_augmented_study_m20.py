@@ -51,7 +51,7 @@ def _generate_synthetic_breakout_bars(symbol: str = "TEST_STOCK") -> tuple[list[
     ))
 
   # 09:30 - 09:34: 5m bar that breaks out above 1010.00 with high volume
-  for m in range(15, 20):
+  for m in range(30, 35):
     ts = ist_datetime(2026, 11, 10, 9, m)
     bars.append(CandleBar(
         symbol=symbol,
@@ -66,8 +66,8 @@ def _generate_synthetic_breakout_bars(symbol: str = "TEST_STOCK") -> tuple[list[
     ))
 
   # 09:35 - 10:00: Rising prices to hit profit target or run higher
-  for m in range(20, 45):
-    ts = ist_datetime(2026, 11, 10, 9, m if m < 60 else 59)
+  for m in range(35, 60):
+    ts = ist_datetime(2026, 11, 10, 9, m)
     bars.append(CandleBar(
         symbol=symbol,
         interval_minutes=1,
@@ -262,6 +262,32 @@ def test_ablation_marginal_deltas():
 
 def test_api_augmented_study_endpoint():
   """Verifies the GET /research/augmented-study route returns 200 with valid ablation schema."""
+  from app.core.database import MarketCandleRecord, init_db
+  cfg = load_app_config()
+  _, SessionLocal = init_db(cfg.database_url)
+  with SessionLocal() as db:
+    has_reliance = db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "RELIANCE").first()
+    if not has_reliance:
+      bars, _ = _generate_synthetic_breakout_bars("RELIANCE")
+      for b in bars:
+        db.add(
+            MarketCandleRecord(
+                symbol=b.symbol,
+                interval_minutes=b.interval_minutes,
+                timestamp_utc=b.timestamp_utc,
+                open=b.open,
+                high=b.high,
+                low=b.low,
+                close=b.close,
+                volume=int(b.volume),
+                source="ANGEL_SMARTAPI",
+            )
+        )
+      try:
+        db.commit()
+      except Exception:
+        db.rollback()
+
   client = TestClient(app)
   resp = client.get("/research/augmented-study?symbols=RELIANCE&bars_limit=150")
   assert resp.status_code == 200

@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 # Ensure workspace root in path
 sys.path.insert(0, os.getcwd())
 
+from scripts.paper_maintenance import delete_operational_table
 from app.core.config import load_app_config
 from app.core.clock import to_ist, ist_datetime
 from app.core.database import init_db, PositionRecord, OrderRecord, FillRecord, PortfolioSnapshotRecord, LedgerEntryRecord
@@ -35,13 +36,17 @@ market_open_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
 
 candidate_symbols = ["TATASTEEL", "ITC", "WIPRO", "TATAMOTORS", "NTPC", "SBIN"]
 bars_by_symbol = {}
-import pickle
-cache_file = "scratch/today_bars_17nov.pkl"
+import json
+from dataclasses import asdict
+from app.data.models import CandleBar
+cache_file = f"scratch/bars_{session_date}.json"
 os.makedirs("scratch", exist_ok=True)
 
 if os.path.exists(cache_file):
-    with open(cache_file, "rb") as f:
-        bars_by_symbol = pickle.load(f)
+    with open(cache_file, "r", encoding="utf-8") as f:
+        raw_cache = json.load(f)
+    for symbol, rows in raw_cache.items():
+        bars_by_symbol[symbol] = [CandleBar(**{**row, "timestamp_utc": datetime.fromisoformat(row["timestamp_utc"]), **{key: Decimal(row[key]) for key in ("open", "high", "low", "close")}}) for row in rows]
     print(f"[*] Loaded {len(bars_by_symbol)} symbols from cache file: {cache_file}", flush=True)
 else:
     for sym in candidate_symbols:
@@ -55,8 +60,8 @@ else:
                     break
             except Exception:
                 time.sleep(2.0)
-    with open(cache_file, "wb") as f:
-        pickle.dump(bars_by_symbol, f)
+    with open(cache_file, "w", encoding="utf-8") as f:
+        json.dump({symbol: [asdict(bar) for bar in bars] for symbol, bars in bars_by_symbol.items()}, f, default=str)
 
 if len(bars_by_symbol) < 3:
     print("[ERROR] Insufficient market data fetched.", flush=True)
@@ -66,7 +71,7 @@ if len(bars_by_symbol) < 3:
 with SessionLocal() as db:
     cur = db.conn.cursor()
     for tbl in ["positions", "orders", "fills", "ledger_entries", "portfolio_snapshots"]:
-        cur.execute(f"DELETE FROM {tbl}")
+        delete_operational_table(cur, tbl)
     db.conn.commit()
     print("[*] Cleared operational tables for fresh 6-trade paper session.", flush=True)
 
