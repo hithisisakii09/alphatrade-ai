@@ -1,0 +1,29 @@
+{
+  "common_sessions": 1235,
+  "created": "2026-11-22T16:23:43.878866+00:00",
+  "holdout_sessions": 495,
+  "input_manifest_sha256": "320bccf6a557ee3ce29bbb3babe2867f83b5006e1b5118e28a84b61d145b0955",
+  "nifty50_exception": {
+    "path": "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_daily\\NIFTY50_1d.csv",
+    "reason": "User-authorized previously validated regime/benchmark source. New manifest NIFTY50 was also CLEAN (1242 rows, no errors); no manifest index failure existed.",
+    "sha256": "b77d0a0c71e05f9a6b1482085c374ccd94d627a7fbf0d9d6ad47c439b7d03b9a"
+  },
+  "rules": {
+    "V1": [
+      10,
+      20,
+      false
+    ],
+    "V2": [
+      10,
+      20,
+      true
+    ],
+    "V3": [
+      5,
+      15,
+      true
+    ]
+  },
+  "train_sessions": 740
+}
