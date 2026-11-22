@@ -187,7 +187,10 @@ def test_generate_trade_journal_csv():
   assert win_row["mfe_r"] == "2.4000"
 
 
-def test_m14_api_routes_integration():
+def test_m14_api_routes_integration(monkeypatch):
+  from app.api import orders
+  snapshot_db = _setup_test_db()
+  monkeypatch.setattr(orders, "_SessionLocal", lambda: snapshot_db)
   from fastapi import FastAPI
   app = FastAPI()
   from app.api.deps import require_api_key
@@ -201,6 +204,7 @@ def test_m14_api_routes_integration():
   data_snap = resp_snap.json()
   assert "snapshots" in data_snap
   assert isinstance(data_snap["snapshots"], list)
+  assert Decimal(data_snap["snapshots"][0]["realized_pnl_today_inr"]) == Decimal("-120.00")
 
   # 2. Analytics endpoint
   resp_ana = client.get("/reports/analytics")

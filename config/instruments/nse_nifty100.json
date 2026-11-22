@@ -1,5 +1,5 @@
 {
-  "version": "2026.11.1",
+  "version": "2026.11.22",
   "universe": "NIFTY_100_LIQUID",
   "instruments": [
     {
@@ -232,6 +232,30 @@
       "median_daily_turnover_cr": "4.5",
       "eligible": false,
       "sector": "GENERAL"
+    },
+    {
+      "symbol": "WIPRO",
+      "exchange": "NSE",
+      "isin": "INE075A01022",
+      "tick_size": "0.01",
+      "price_band_pct": "10.0",
+      "is_fno": true,
+      "median_daily_turnover_cr": "201.141743081",
+      "eligible": true,
+      "sector": "IT",
+      "metadata_provenance": {
+        "isin": "https://www.wipro.com/investors/faqs/",
+        "tick_size": "https://www.nseindia.in/get-quote/equity/WIPRO/Wipro-Limited",
+        "operating_range": "https://www.nseindia.in/static/products-services/equity-market-price-bands",
+        "fno": "https://nsearchives.nseindia.com/content/circulars/CMPT72401.pdf",
+        "liquidity_baseline": {
+          "method": "median of daily close-times-volume notional, first 20 pre-OOS complete training sessions",
+          "sessions": 20,
+          "start": "2025-11-21",
+          "end": "2025-12-18",
+          "median_daily_turnover_cr": "201.141743081"
+        }
+      }
     }
   ]
 }

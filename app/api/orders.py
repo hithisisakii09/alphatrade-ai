@@ -286,7 +286,7 @@ def get_portfolio_snapshots(limit: int = 150):
                 "cash_balance_inr": str(s.cash_balance_inr),
                 "deployed_exposure_inr": str(s.deployed_exposure_inr),
                 "unrealized_pnl_inr": str(s.unrealized_pnl_inr),
-                "realized_pnl_today_inr": str(s.realized_pnl_today_inr),
+                "realized_pnl_today_inr": str(s.realized_pnl_inr),
                 "net_equity_inr": str(s.net_equity_inr),
             }
             for s in reversed(snaps)

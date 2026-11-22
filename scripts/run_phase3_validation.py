@@ -32,7 +32,7 @@ def validation_gate(trades, expectancy, drawdown_pct, limit_pct, historical=True
   return {"status": "PASS" if all(checks.values()) else "FAIL", "checks": checks}
 
 
-def load_csvs(paths):
+def load_csvs(paths, skip_incomplete_sessions=False, data_quality=None):
   by_symbol = defaultdict(list)
   seen = set()
   registry = InstrumentRegistry()
@@ -74,8 +74,22 @@ def load_csvs(paths):
       local = to_ist(bar.timestamp_utc)
       sessions[local.date()].add(local.hour * 60 + local.minute)
     required_minutes = set(range(9 * 60 + 15, 15 * 60 + 30))
-    if any(not required_minutes <= minutes for minutes in sessions.values()):
+    missing = {day.isoformat(): [f"{minute // 60:02d}:{minute % 60:02d}" for minute in sorted(required_minutes - minutes)]
+               for day, minutes in sorted(sessions.items()) if not required_minutes <= minutes}
+    if data_quality is not None:
+      data_quality[symbol] = {"input_sessions": len(sessions), "complete_sessions": len(sessions) - len(missing),
+                              "incomplete_sessions": len(missing), "excluded_dates": list(missing) if skip_incomplete_sessions else [],
+                              "missing_minutes_ist": missing}
+    if missing and not skip_incomplete_sessions:
       raise ValueError(f"{symbol}: incomplete regular session (09:15 through 15:29 required)")
+    if missing:
+      # Exclude whole sessions only. Never create or change a source candle.
+      by_symbol[symbol] = [bar for bar in bars if to_ist(bar.timestamp_utc).date().isoformat() not in missing]
+    if not by_symbol[symbol]:
+      raise ValueError(f"{symbol}: no complete regular sessions remain")
+    if data_quality is not None:
+      data_quality[symbol]["retained_start"] = to_ist(by_symbol[symbol][0].timestamp_utc).date().isoformat()
+      data_quality[symbol]["retained_end"] = to_ist(by_symbol[symbol][-1].timestamp_utc).date().isoformat()
   if not by_symbol:
     raise ValueError("No historical candles supplied")
   return by_symbol
@@ -164,7 +178,26 @@ def write_report(report, output):
            "| Profile | Symbol | OOS trades | Win % | Profit factor | Max DD % | Net expectancy INR | Gate |",
            "|---|---|---:|---:|---:|---:|---:|---|"]
   for result in report["results"]:
-    lines.append("| " + " | ".join(str(result[key]) for key in ("profile", "symbol", "total_oos_trades", "win_rate_pct", "profit_factor", "max_drawdown_pct", "net_expectancy_inr")) + f" | {result['gate']['status']} |")
+    cells = [result["profile"], result["symbol"], str(result["total_oos_trades"]),
+             f"{Decimal(result['win_rate_pct']):.2f}", f"{Decimal(result['profit_factor']):.4f}",
+             f"{Decimal(result['max_drawdown_pct']):.4f}", f"{Decimal(result['net_expectancy_inr']):.2f}"]
+    lines.append("| " + " | ".join(cells) + f" | {result['gate']['status']} |")
+  quality = report.get("data_quality", {})
+  if quality:
+    lines += ["", "## Session completeness", "",
+              f"Policy: **{report.get('session_policy', 'STRICT')}**. No OHLCV values were filled, interpolated, or changed.", "",
+              "| Symbol | Input sessions | Complete sessions | Excluded sessions | Retained dates |",
+              "|---|---:|---:|---:|---|"]
+    for symbol, audit in sorted(quality.items()):
+      lines.append(f"| {symbol} | {audit['input_sessions']} | {audit['complete_sessions']} | {len(audit['excluded_dates'])} | {audit.get('retained_start', 'N/A')} to {audit.get('retained_end', 'N/A')} |")
+    groups = {}
+    for symbol, audit in sorted(quality.items()):
+      if audit["excluded_dates"]:
+        groups.setdefault(tuple(audit["excluded_dates"]), []).append(symbol)
+    for dates, symbols in groups.items():
+      lines += ["", f"Exact excluded dates ({len(dates)} per symbol) for {', '.join(symbols)}:", "", ", ".join(dates)]
+    if groups:
+      lines += ["", "Results are conditional on complete-session selection. Missing recent sessions are not evidence of current-regime performance. Exact missing IST minutes for every date are recorded in the JSON report."]
   if report.get("error"):
     lines += ["", report["error"]]
   lines += ["", "PASS requires at least 100 disjoint OOS trades, positive expectancy after configured fees/spread/slippage, and drawdown within the stated limit for every profile/symbol. CSV hashes establish reproducibility, not independent proof of exchange provenance."]
@@ -179,8 +212,11 @@ def main(argv=None):
   parser.add_argument("--test-sessions", type=int, default=20)
   parser.add_argument("--slippage-multiplier", type=Decimal, default=Decimal("1"))
   parser.add_argument("--output-dir", type=Path, default=ROOT / "reports")
+  parser.add_argument("--skip-incomplete-sessions", action="store_true",
+                      help="Explicitly exclude whole incomplete sessions and report their dates; never fill missing candles")
   args = parser.parse_args(argv)
-  report = {"status": "FAIL", "results": [], "inputs": [], "drawdown_basis": "REALIZED_CLOSED_TRADE_EQUITY"}
+  report = {"status": "FAIL", "results": [], "inputs": [], "drawdown_basis": "REALIZED_CLOSED_TRADE_EQUITY",
+            "session_policy": "SKIP_INCOMPLETE_SESSIONS" if args.skip_incomplete_sessions else "STRICT", "data_quality": {}}
   try:
     assert_paper_mode()
     if not args.slippage_multiplier.is_finite() or args.slippage_multiplier < 1:
@@ -190,9 +226,9 @@ def main(argv=None):
     if not args.csv:
       report["status"] = "PENDING_DATA"
       raise ValueError("PENDING_DATA: no historical CSV files present; no 100-trade evidence exists.")
-    bars_by_symbol = load_csvs(args.csv)
     report["inputs"] = [{"file": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in sorted(args.csv)]
-    report["configuration_sha256"] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in (ROOT / "config/strategy/orb_v2.json", ROOT / "config/costs/nse_intraday_costs.json")}
+    bars_by_symbol = load_csvs(args.csv, args.skip_incomplete_sessions, report["data_quality"])
+    report["configuration_sha256"] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in (ROOT / "config/strategy/orb_v2.json", ROOT / "config/costs/nse_intraday_costs.json", ROOT / "config/instruments/nse_nifty100.json", ROOT / "config/instruments.json")}
     for profile in PROFILES:
       for symbol, bars in sorted(bars_by_symbol.items()):
         report["results"].append(evaluate_symbol(symbol, bars, profile, args.train_sessions, args.test_sessions, args.slippage_multiplier))
