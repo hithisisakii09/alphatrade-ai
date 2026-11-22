@@ -1,0 +1,17 @@
+{
+  "common_sessions": 1242,
+  "holdout_sessions": 497,
+  "inputs_sha256": {
+    "GOLDBEES": "608ff79e5e662a6dc7a5dbaaebab572a04be3dde952c88a03eba927510c90bb8",
+    "JUNIORBEES": "0e783d18ece776587d6537c2e9d2031c7c255c1d53fd8a9b5e8f66213b962fb3",
+    "MID150BEES": "c428b8f98b3aa36560aef50315ab4e527875854ab086211663896cd0b1294ec7",
+    "NIFTYBEES": "b76831e61ac29afe3e201f7f080bf9fe3881e456f0bf521904d8f7e7b3dbc467"
+  },
+  "ranges": [
+    "2021-11-22",
+    "2024-11-19",
+    "2024-11-21",
+    "2026-11-20"
+  ],
+  "train_sessions": 745
+}
