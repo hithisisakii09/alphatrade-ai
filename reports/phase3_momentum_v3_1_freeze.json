@@ -1,0 +1,12 @@
+{
+  "common_sessions": 1235,
+  "created": "2026-11-22T17:04:27.602957+00:00",
+  "manifest_sha256": "320bccf6a557ee3ce29bbb3babe2867f83b5006e1b5118e28a84b61d145b0955",
+  "nifty50_sha256": "b77d0a0c71e05f9a6b1482085c374ccd94d627a7fbf0d9d6ad47c439b7d03b9a",
+  "rules": [
+    "V2_BASE",
+    "V4_SMA50_STOP",
+    "V5_ATR3_TRAIL",
+    "V6_SMA50_CASH_YIELD"
+  ]
+}

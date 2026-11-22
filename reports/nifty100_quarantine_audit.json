@@ -1,0 +1,230 @@
+{
+  "quarantined": {
+    "BANKBARODA": {
+      "anomalies": [],
+      "errors": [
+        {
+          "date": "2023-03-03",
+          "issue": "INVALID_OHLC"
+        }
+      ],
+      "reason": "INVALID_OHLC"
+    },
+    "HDFCBANK": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "HDFCLIFE": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "HINDALCO": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "HINDUNILVR": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "HINDZINC": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "HYUNDAI": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "ICICIBANK": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "IDEA": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "INDIGO": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "INFY": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "MAZDOCK": {
+      "anomalies": [],
+      "errors": [
+        {
+          "date": "2023-03-03",
+          "issue": "INVALID_OHLC"
+        }
+      ],
+      "reason": "INVALID_OHLC"
+    },
+    "PNB": {
+      "anomalies": [],
+      "errors": [
+        {
+          "date": "2023-03-03",
+          "issue": "INVALID_OHLC"
+        }
+      ],
+      "reason": "INVALID_OHLC"
+    },
+    "SBILIFE": {
+      "anomalies": [],
+      "errors": [
+        {
+          "date": "2023-03-03",
+          "issue": "INVALID_OHLC"
+        }
+      ],
+      "reason": "INVALID_OHLC"
+    },
+    "TORNTPHARM": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "TRENT": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "TVSMOTOR": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "ULTRACEMCO": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "UNIONBANK": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "VAML": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "VBL": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "VEDL": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "WIPRO": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    },
+    "ZYDUSLIFE": {
+      "anomalies": [],
+      "errors": [
+        {
+          "issue": "NO_DATA"
+        }
+      ],
+      "reason": "NO_DATA_FROM_PROVIDER"
+    }
+  },
+  "truncated": [
+    "ENRIN",
+    "JIOFIN",
+    "TATACAP",
+    "TMCV"
+  ]
+}
