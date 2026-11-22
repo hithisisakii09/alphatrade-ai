@@ -1,0 +1,561 @@
+{
+  "NANO_5K": {
+    "primary": "combined_top_filters",
+    "variants": [
+      {
+        "name": "baseline",
+        "risk": {},
+        "strategy": {}
+      },
+      {
+        "name": "vwap_cap",
+        "risk": {},
+        "strategy": {
+          "require_vwap_volatility_cap": true
+        }
+      },
+      {
+        "name": "two_day_high",
+        "risk": {},
+        "strategy": {
+          "require_two_day_high_breakout": true
+        }
+      },
+      {
+        "name": "regime",
+        "risk": {},
+        "strategy": {
+          "require_regime_filter": true
+        }
+      },
+      {
+        "name": "macro",
+        "risk": {},
+        "strategy": {
+          "require_macro_trend_alignment": true
+        }
+      },
+      {
+        "name": "trail_1R_halfR",
+        "risk": {
+          "activation_R": "1",
+          "drop_R": "0.5"
+        },
+        "strategy": {}
+      },
+      {
+        "name": "trail_2R_1R",
+        "risk": {
+          "activation_R": "2",
+          "drop_R": "1"
+        },
+        "strategy": {}
+      },
+      {
+        "name": "combined_top_filters",
+        "risk": {},
+        "strategy": {
+          "require_regime_filter": true,
+          "require_vwap_volatility_cap": true
+        }
+      }
+    ]
+  },
+  "STANDARD_RESEARCH_100K": {
+    "primary": "regime",
+    "variants": [
+      {
+        "name": "baseline",
+        "risk": {},
+        "strategy": {}
+      },
+      {
+        "name": "vwap_cap",
+        "risk": {},
+        "strategy": {
+          "require_vwap_volatility_cap": true
+        }
+      },
+      {
+        "name": "two_day_high",
+        "risk": {},
+        "strategy": {
+          "require_two_day_high_breakout": true
+        }
+      },
+      {
+        "name": "regime",
+        "risk": {},
+        "strategy": {
+          "require_regime_filter": true
+        }
+      },
+      {
+        "name": "macro",
+        "risk": {},
+        "strategy": {
+          "require_macro_trend_alignment": true
+        }
+      },
+      {
+        "name": "trail_1R_halfR",
+        "risk": {
+          "activation_R": "1",
+          "drop_R": "0.5"
+        },
+        "strategy": {}
+      },
+      {
+        "name": "trail_2R_1R",
+        "risk": {
+          "activation_R": "2",
+          "drop_R": "1"
+        },
+        "strategy": {}
+      }
+    ]
+  },
+  "configuration_sha256": {
+    "config\\costs\\nse_intraday_costs.json": "41d69d87b9c88aad5b2a749d6b2fbbb0070d948a80b4042275fb1c20ff5968e1",
+    "config\\instruments\\nse_nifty100.json": "592ab50df8c282a35679fea2ba2db43bc5694da97ef2ab346bbecb52443af538",
+    "config\\strategy\\orb_v2.json": "c4b552793aac5f575452603773dc4723b313e5da5ea032e528354c4054195ce8"
+  },
+  "inputs_sha256": {
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\ITC_1m.csv": "a03920ae090fa2dd4e4b00feb12dcdc090240ea0e7c1296de098f6b7f2f862df",
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\NTPC_1m.csv": "47c092b47f5f4bfaf3da944fc90ee88b15176eccede2c958899edd9d3640c989",
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\POWERGRID_1m.csv": "d8bd3286de7b8d260fb1c7ba569fe93b04e9c74d5b1fbd04e0486bde037dcbab",
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\RELIANCE_1m.csv": "cb2cd7534cfdbd63aa8a163ff7ffbfe799725fa8d292c829d7dd092040a094be",
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\SBIN_1m.csv": "35da9285830739534701ff2c1c331ccc2115e8eaf11a05953dc4f6e9e4aa539c",
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\TATASTEEL_1m.csv": "28d22924cc563046401ec48180f17d054499604f91053991f526f355722d456f",
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\TCS_1m.csv": "6b749d36df367d5053923870ad56120093eab6f6edfae3960411b5ad566595d9",
+    "C:\\Users\\akhil\\Desktop\\Workspace\\alphatrade-ai\\data\\historical_1m\\WIPRO_1m.csv": "ee7a4ebd66a2a59ac7766f449b5fa1fe3f34c333adaf485092d5dc7af801f255"
+  },
+  "research_source_sha256": "aa7019e97a1fe62b05e3ceee0b5e566c65b0bd47898db914af8e74de83005490",
+  "timestamp_utc": "2026-11-22T11:32:46.896765+00:00",
+  "train_metrics": {
+    "NANO_5K": {
+      "baseline": {
+        "brokerage": "74.64",
+        "flat_symbols": 1,
+        "gross_expectancy": "3.976",
+        "losers": 4,
+        "max_dd_pct": "3.416213647030864747645783204",
+        "net": "42.08",
+        "net_expectancy": "0.5610666666666666666666666667",
+        "profit_factor": "1.082193921400109383545589499",
+        "raw_gross": "298.20",
+        "rounding": "0.06",
+        "slippage": "62.21",
+        "spread": "62.21",
+        "statutory": "57.00",
+        "symbol_net": {
+          "ITC": "-5.11",
+          "NTPC": "21.79",
+          "POWERGRID": "129.45",
+          "RELIANCE": "-51.65",
+          "SBIN": "-26.58",
+          "TATASTEEL": "40.01",
+          "TCS": "0",
+          "WIPRO": "-65.83"
+        },
+        "trades": 75,
+        "win_pct": "40",
+        "winners": 3
+      },
+      "combined_top_filters": {
+        "brokerage": "72.21",
+        "flat_symbols": 1,
+        "gross_expectancy": "5.153287671232876712328767123",
+        "losers": 3,
+        "max_dd_pct": "2.880075727646458285253840166",
+        "net": "128.37",
+        "net_expectancy": "1.758493150684931506849315068",
+        "profit_factor": "1.275265358636217433258282406",
+        "raw_gross": "376.19",
+        "rounding": "0.02",
+        "slippage": "60.20",
+        "spread": "60.20",
+        "statutory": "55.19",
+        "symbol_net": {
+          "ITC": "7.32",
+          "NTPC": "58.18",
+          "POWERGRID": "152.37",
+          "RELIANCE": "-35.96",
+          "SBIN": "-17.34",
+          "TATASTEEL": "27.42",
+          "TCS": "0",
+          "WIPRO": "-63.62"
+        },
+        "trades": 73,
+        "win_pct": "46.57534246575342465753424658",
+        "winners": 4
+      },
+      "macro": {
+        "brokerage": "74.64",
+        "flat_symbols": 1,
+        "gross_expectancy": "3.976",
+        "losers": 4,
+        "max_dd_pct": "3.416213647030864747645783204",
+        "net": "42.08",
+        "net_expectancy": "0.5610666666666666666666666667",
+        "profit_factor": "1.082193921400109383545589499",
+        "raw_gross": "298.20",
+        "rounding": "0.06",
+        "slippage": "62.21",
+        "spread": "62.21",
+        "statutory": "57.00",
+        "symbol_net": {
+          "ITC": "-5.11",
+          "NTPC": "21.79",
+          "POWERGRID": "129.45",
+          "RELIANCE": "-51.65",
+          "SBIN": "-26.58",
+          "TATASTEEL": "40.01",
+          "TCS": "0",
+          "WIPRO": "-65.83"
+        },
+        "trades": 75,
+        "win_pct": "40",
+        "winners": 3
+      },
+      "regime": {
+        "brokerage": "73.55",
+        "flat_symbols": 1,
+        "gross_expectancy": "4.740405405405405405405405405",
+        "losers": 3,
+        "max_dd_pct": "3.479563675624081944800311381",
+        "net": "98.39",
+        "net_expectancy": "1.329594594594594594594594595",
+        "profit_factor": "1.191584235532362333515071267",
+        "raw_gross": "350.79",
+        "rounding": "0.02",
+        "slippage": "61.32",
+        "spread": "61.32",
+        "statutory": "56.19",
+        "symbol_net": {
+          "ITC": "3.42",
+          "NTPC": "53.43",
+          "POWERGRID": "145.28",
+          "RELIANCE": "-45.00",
+          "SBIN": "-22.54",
+          "TATASTEEL": "27.42",
+          "TCS": "0",
+          "WIPRO": "-63.62"
+        },
+        "trades": 74,
+        "win_pct": "44.59459459459459459459459459",
+        "winners": 4
+      },
+      "trail_1R_halfR": {
+        "brokerage": "73.52",
+        "flat_symbols": 1,
+        "gross_expectancy": "4.086486486486486486486486486",
+        "losers": 4,
+        "max_dd_pct": "3.416213647030864747645783204",
+        "net": "50.11",
+        "net_expectancy": "0.6771621621621621621621621622",
+        "profit_factor": "1.099039449758874219305873982",
+        "raw_gross": "302.40",
+        "rounding": "0.05",
+        "slippage": "61.29",
+        "spread": "61.29",
+        "statutory": "56.14",
+        "symbol_net": {
+          "ITC": "-5.11",
+          "NTPC": "21.79",
+          "POWERGRID": "129.45",
+          "RELIANCE": "-51.65",
+          "SBIN": "-26.58",
+          "TATASTEEL": "42.04",
+          "TCS": "0",
+          "WIPRO": "-59.83"
+        },
+        "trades": 74,
+        "win_pct": "40.54054054054054054054054054",
+        "winners": 3
+      },
+      "trail_2R_1R": {
+        "brokerage": "73.52",
+        "flat_symbols": 1,
+        "gross_expectancy": "4.086486486486486486486486486",
+        "losers": 4,
+        "max_dd_pct": "3.416213647030864747645783204",
+        "net": "50.11",
+        "net_expectancy": "0.6771621621621621621621621622",
+        "profit_factor": "1.099039449758874219305873982",
+        "raw_gross": "302.40",
+        "rounding": "0.05",
+        "slippage": "61.29",
+        "spread": "61.29",
+        "statutory": "56.14",
+        "symbol_net": {
+          "ITC": "-5.11",
+          "NTPC": "21.79",
+          "POWERGRID": "129.45",
+          "RELIANCE": "-51.65",
+          "SBIN": "-26.58",
+          "TATASTEEL": "42.04",
+          "TCS": "0",
+          "WIPRO": "-59.83"
+        },
+        "trades": 74,
+        "win_pct": "40.54054054054054054054054054",
+        "winners": 3
+      },
+      "two_day_high": {
+        "brokerage": "61.28",
+        "flat_symbols": 1,
+        "gross_expectancy": "3.103",
+        "losers": 4,
+        "max_dd_pct": "3.900625310327706057596822244",
+        "net": "-24.21",
+        "net_expectancy": "-0.4035",
+        "profit_factor": "0.9433114009412976795373123844",
+        "raw_gross": "186.18",
+        "rounding": "0.02",
+        "slippage": "51.08",
+        "spread": "51.08",
+        "statutory": "46.93",
+        "symbol_net": {
+          "ITC": "18.63",
+          "NTPC": "-11.33",
+          "POWERGRID": "54.96",
+          "RELIANCE": "-27.60",
+          "SBIN": "-30.05",
+          "TATASTEEL": "12.13",
+          "TCS": "0",
+          "WIPRO": "-40.95"
+        },
+        "trades": 60,
+        "win_pct": "45",
+        "winners": 3
+      },
+      "vwap_cap": {
+        "brokerage": "74.33",
+        "flat_symbols": 1,
+        "gross_expectancy": "4.280666666666666666666666667",
+        "losers": 4,
+        "max_dd_pct": "2.939702946639843996886103853",
+        "net": "65.94",
+        "net_expectancy": "0.8792",
+        "profit_factor": "1.139199088049650630132359460",
+        "raw_gross": "321.05",
+        "rounding": "0.06",
+        "slippage": "61.96",
+        "spread": "61.96",
+        "statutory": "56.80",
+        "symbol_net": {
+          "ITC": "-1.21",
+          "NTPC": "19.79",
+          "POWERGRID": "150.97",
+          "RELIANCE": "-56.41",
+          "SBIN": "-21.38",
+          "TATASTEEL": "40.01",
+          "TCS": "0",
+          "WIPRO": "-65.83"
+        },
+        "trades": 75,
+        "win_pct": "41.33333333333333333333333333",
+        "winners": 3
+      }
+    },
+    "STANDARD_RESEARCH_100K": {
+      "baseline": {
+        "brokerage": "3155.81",
+        "flat_symbols": 0,
+        "gross_expectancy": "57.44533834586466165413533835",
+        "losers": 5,
+        "max_dd_pct": "9.458717010366346932790760736",
+        "net": "-3210.18",
+        "net_expectancy": "-24.13669172932330827067669173",
+        "profit_factor": "0.8707239616011288668885848007",
+        "raw_gross": "7640.23",
+        "rounding": "-0.06",
+        "slippage": "2629.88",
+        "spread": "2629.88",
+        "statutory": "2434.90",
+        "symbol_net": {
+          "ITC": "1384.23",
+          "NTPC": "1636.99",
+          "POWERGRID": "2184.03",
+          "RELIANCE": "-1919.13",
+          "SBIN": "-3179.71",
+          "TATASTEEL": "-729.90",
+          "TCS": "-1467.92",
+          "WIPRO": "-1118.77"
+        },
+        "trades": 133,
+        "win_pct": "42.10526315789473684210526316",
+        "winners": 3
+      },
+      "macro": {
+        "brokerage": "3155.81",
+        "flat_symbols": 0,
+        "gross_expectancy": "57.44533834586466165413533835",
+        "losers": 5,
+        "max_dd_pct": "9.458717010366346932790760736",
+        "net": "-3210.18",
+        "net_expectancy": "-24.13669172932330827067669173",
+        "profit_factor": "0.8707239616011288668885848007",
+        "raw_gross": "7640.23",
+        "rounding": "-0.06",
+        "slippage": "2629.88",
+        "spread": "2629.88",
+        "statutory": "2434.90",
+        "symbol_net": {
+          "ITC": "1384.23",
+          "NTPC": "1636.99",
+          "POWERGRID": "2184.03",
+          "RELIANCE": "-1919.13",
+          "SBIN": "-3179.71",
+          "TATASTEEL": "-729.90",
+          "TCS": "-1467.92",
+          "WIPRO": "-1118.77"
+        },
+        "trades": 133,
+        "win_pct": "42.10526315789473684210526316",
+        "winners": 3
+      },
+      "regime": {
+        "brokerage": "3060.75",
+        "flat_symbols": 0,
+        "gross_expectancy": "59.46844961240310077519379845",
+        "losers": 5,
+        "max_dd_pct": "9.390165565986333357737827600",
+        "net": "-2852.12",
+        "net_expectancy": "-22.10945736434108527131782946",
+        "profit_factor": "0.8834999203486685973604774178",
+        "raw_gross": "7671.43",
+        "rounding": "-0.12",
+        "slippage": "2550.67",
+        "spread": "2550.67",
+        "statutory": "2361.58",
+        "symbol_net": {
+          "ITC": "1420.68",
+          "NTPC": "835.75",
+          "POWERGRID": "2540.63",
+          "RELIANCE": "-1585.69",
+          "SBIN": "-3057.61",
+          "TATASTEEL": "-365.25",
+          "TCS": "-1496.89",
+          "WIPRO": "-1143.74"
+        },
+        "trades": 129,
+        "win_pct": "42.63565891472868217054263566",
+        "winners": 3
+      },
+      "trail_1R_halfR": {
+        "brokerage": "3345.00",
+        "flat_symbols": 0,
+        "gross_expectancy": "27.93872340425531914893617021",
+        "losers": 5,
+        "max_dd_pct": "10.54487013222171435059259484",
+        "net": "-7561.20",
+        "net_expectancy": "-53.62553191489361702127659574",
+        "profit_factor": "0.7034407183439871166226474148",
+        "raw_gross": "3939.36",
+        "rounding": "-0.17",
+        "slippage": "2787.62",
+        "spread": "2787.62",
+        "statutory": "2580.49",
+        "symbol_net": {
+          "ITC": "1184.08",
+          "NTPC": "281.19",
+          "POWERGRID": "932.31",
+          "RELIANCE": "-1919.13",
+          "SBIN": "-3092.03",
+          "TATASTEEL": "-1851.34",
+          "TCS": "-1555.66",
+          "WIPRO": "-1540.62"
+        },
+        "trades": 141,
+        "win_pct": "41.84397163120567375886524823",
+        "winners": 3
+      },
+      "trail_2R_1R": {
+        "brokerage": "3132.11",
+        "flat_symbols": 0,
+        "gross_expectancy": "53.93704545454545454545454545",
+        "losers": 5,
+        "max_dd_pct": "9.498068488088543891462669015",
+        "net": "-3649.14",
+        "net_expectancy": "-27.645",
+        "profit_factor": "0.8527179339810966341547286264",
+        "raw_gross": "7119.69",
+        "rounding": "-0.11",
+        "slippage": "2610.14",
+        "spread": "2610.14",
+        "statutory": "2416.55",
+        "symbol_net": {
+          "ITC": "1174.74",
+          "NTPC": "1405.56",
+          "POWERGRID": "2739.11",
+          "RELIANCE": "-1919.13",
+          "SBIN": "-3179.71",
+          "TATASTEEL": "-1135.22",
+          "TCS": "-1671.16",
+          "WIPRO": "-1063.33"
+        },
+        "trades": 132,
+        "win_pct": "41.66666666666666666666666667",
+        "winners": 3
+      },
+      "two_day_high": {
+        "brokerage": "2066.56",
+        "flat_symbols": 0,
+        "gross_expectancy": "52.79540229885057471264367816",
+        "losers": 3,
+        "max_dd_pct": "6.116865293966044564872990606",
+        "net": "-2512.14",
+        "net_expectancy": "-28.87517241379310344827586207",
+        "profit_factor": "0.8417432969862975727974912167",
+        "raw_gross": "4593.20",
+        "rounding": "0.09",
+        "slippage": "1722.14",
+        "spread": "1722.14",
+        "statutory": "1594.41",
+        "symbol_net": {
+          "ITC": "859.34",
+          "NTPC": "627.44",
+          "POWERGRID": "848.78",
+          "RELIANCE": "-783.58",
+          "SBIN": "-2118.42",
+          "TATASTEEL": "324.74",
+          "TCS": "-2360.78",
+          "WIPRO": "90.34"
+        },
+        "trades": 87,
+        "win_pct": "43.67816091954022988505747126",
+        "winners": 5
+      },
+      "vwap_cap": {
+        "brokerage": "3060.03",
+        "flat_symbols": 0,
+        "gross_expectancy": "55.59651162790697674418604651",
+        "losers": 5,
+        "max_dd_pct": "9.036843005401333852837844036",
+        "net": "-3349.10",
+        "net_expectancy": "-25.96201550387596899224806202",
+        "profit_factor": "0.8605663526554259885067472796",
+        "raw_gross": "7171.95",
+        "rounding": "-0.11",
+        "slippage": "2550.06",
+        "spread": "2550.06",
+        "statutory": "2361.01",
+        "symbol_net": {
+          "ITC": "1311.77",
+          "NTPC": "1613.59",
+          "POWERGRID": "2200.95",
+          "RELIANCE": "-1919.11",
+          "SBIN": "-2622.73",
+          "TATASTEEL": "-717.97",
+          "TCS": "-2428.95",
+          "WIPRO": "-786.65"
+        },
+        "trades": 129,
+        "win_pct": "42.63565891472868217054263566",
+        "winners": 3
+      }
+    }
+  }
+}
