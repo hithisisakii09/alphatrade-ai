@@ -11,7 +11,7 @@ from app.services.daily_runner import ScheduledDailyRunner, generate_realistic_s
 def test_scheduled_daily_runner_jobs_and_lifecycle():
   runner = ScheduledDailyRunner(enable_intraday_poll=False)
   jobs = runner.get_jobs_summary()
-  assert len(jobs) == 8
+  assert len(jobs) == 10
   job_ids = {j["id"] for j in jobs}
   assert "nse_pre_market_0900" in job_ids
   assert "nse_market_open_0915" in job_ids
@@ -21,6 +21,8 @@ def test_scheduled_daily_runner_jobs_and_lifecycle():
   assert "nse_session_close_1535" in job_ids
   assert "feed_watchdog_30s" in job_ids
   assert "nse_wal_checkpoint_1540" in job_ids
+  assert "nse_etf_trailing_stop_1525" in job_ids
+  assert "nse_etf_monthly_rebalance_0910" in job_ids
 
   # Test pre-market check execution
   res = runner.job_pre_market_check()
@@ -29,10 +31,10 @@ def test_scheduled_daily_runner_jobs_and_lifecycle():
 
   # Test dynamic enabling/disabling of 1-minute intraday tick job
   runner.enable_intraday_tick_job()
-  assert len(runner.get_jobs_summary()) == 9
+  assert len(runner.get_jobs_summary()) == 11
   assert "nse_intraday_tick" in {j["id"] for j in runner.get_jobs_summary()}
   runner.disable_intraday_tick_job()
-  assert len(runner.get_jobs_summary()) == 8
+  assert len(runner.get_jobs_summary()) == 10
 
   # Test lifecycle start/stop
   runner.start()
@@ -48,8 +50,8 @@ def test_runner_status_fastapi_endpoint(monkeypatch=None):
   assert resp.status_code == 200
   data = resp.json()
   assert "is_running" in data
-  assert data["jobs_count"] in (8, 9)
-  assert len(data["jobs"]) in (8, 9)
+  assert data["jobs_count"] in (10, 11)
+  assert len(data["jobs"]) in (10, 11)
   assert "watchdog" in data
 
   # Test trigger tick endpoint (mock tick to avoid live network delay during test run)
@@ -62,7 +64,7 @@ def test_runner_status_fastapi_endpoint(monkeypatch=None):
   resp_en = client.post("/runner/poller/enable")
   assert resp_en.status_code == 200
   assert resp_en.json()["status"] == "POLLER_ENABLED"
-  assert resp_en.json()["jobs_count"] == 9
+  assert resp_en.json()["jobs_count"] == 11
 
   status_en = client.get("/runner/status").json()
   assert status_en["poller_enabled"] is True
@@ -70,7 +72,7 @@ def test_runner_status_fastapi_endpoint(monkeypatch=None):
   resp_dis = client.post("/runner/poller/disable")
   assert resp_dis.status_code == 200
   assert resp_dis.json()["status"] == "POLLER_DISABLED"
-  assert resp_dis.json()["jobs_count"] == 8
+  assert resp_dis.json()["jobs_count"] == 10
 
   status_dis = client.get("/runner/status").json()
   assert status_dis["poller_enabled"] is False

@@ -318,11 +318,15 @@ def simulate(
 
   m = performance(trades, curve, days)
   n = sum((x["raw_entry_notional_inr"] for x in trades), D(0))
+  total_net = curve[-1] - capital
+  avg_trade_net = sum((x["net_inr"] for x in trades), D(0)) / len(trades) if trades else D(0)
   m.update({
       "full_exits": len(trades),
       "partial_trims": 0,
       "weighted_friction_bps": sum((x["friction_inr"] for x in trades), D(0)) / n * 10000 if n else D(0),
       "pct_time_in_cash": sum(cash_fractions, D(0)) / len(cash_fractions) * 100,
+      "total_net_inr": total_net,
+      "avg_trade_inr": avg_trade_net,
   })
   return {
       "metrics": m,
@@ -362,7 +366,7 @@ def calculate_attribution(trades: list[dict]) -> dict[str, Any]:
 
 def evaluate_gates(variant_metrics: dict, nifty_metrics: dict, static_metrics: dict) -> dict[str, Any]:
   checks = {
-      "positive_net": variant_metrics["net_inr"] > 0,
+      "positive_net": variant_metrics["total_net_inr"] > 0,
       "profit_factor_ge_1_25": variant_metrics["profit_factor"] >= D("1.25"),
       "dd_lower_than_nifty_bh": variant_metrics["max_dd_pct"] < nifty_metrics["max_dd_pct"],
       "dd_lower_than_static_60_40": variant_metrics["max_dd_pct"] < static_metrics["max_dd_pct"],
@@ -440,22 +444,22 @@ def main():
       "",
       "## 2. Core Results Table (Train vs Holdout)",
       "",
-      "| Strategy Variant | Split | Return % | CAGR % | Sharpe | Max DD % | Profit Factor | Win % | Full Exits | Cash % | Net INR |",
-      "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+      "| Strategy Variant | Split | Return % | CAGR % | Sharpe | Max DD % | Profit Factor | Win % | Full Exits | Cash % | Total Net INR | Avg Trade INR |",
+      "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
   ]
 
   for b_name in ("NIFTYBEES_BH", "STATIC_60_40_BH"):
     for split_name in ("train", "holdout"):
       m = results["benchmarks"][b_name][split_name]
       md_lines.append(
-          f"| **{b_name}** | {split_name} | {m['total_return_pct']:.2f}% | {m['cagr_pct']:.2f}% | {m['sharpe']:.3f} | {m['max_dd_pct']:.2f}% | {m['profit_factor']:.2f} | {m['win_pct']:.1f}% | {m['full_exits']} | {m['pct_time_in_cash']:.1f}% | ₹{m['net_inr']:,.2f} |"
+          f"| **{b_name}** | {split_name} | {m['total_return_pct']:.2f}% | {m['cagr_pct']:.2f}% | {m['sharpe']:.3f} | {m['max_dd_pct']:.2f}% | {m['profit_factor']:.2f} | {m['win_pct']:.1f}% | {m['full_exits']} | {m['pct_time_in_cash']:.1f}% | ₹{m['total_net_inr']:,.2f} | ₹{m['avg_trade_inr']:,.2f} |"
       )
 
   for v_name, v_data in results["variants"].items():
     for split_name in ("train", "holdout"):
       m = v_data[split_name]
       md_lines.append(
-          f"| **{v_name}** | {split_name} | {m['total_return_pct']:.2f}% | {m['cagr_pct']:.2f}% | {m['sharpe']:.3f} | {m['max_dd_pct']:.2f}% | {m['profit_factor']:.2f} | {m['win_pct']:.1f}% | {m['full_exits']} | {m['pct_time_in_cash']:.1f}% | ₹{m['net_inr']:,.2f} |"
+          f"| **{v_name}** | {split_name} | {m['total_return_pct']:.2f}% | {m['cagr_pct']:.2f}% | {m['sharpe']:.3f} | {m['max_dd_pct']:.2f}% | {m['profit_factor']:.2f} | {m['win_pct']:.1f}% | {m['full_exits']} | {m['pct_time_in_cash']:.1f}% | ₹{m['total_net_inr']:,.2f} | ₹{m['avg_trade_inr']:,.2f} |"
       )
 
   md_lines.extend([

@@ -37,7 +37,9 @@
         "full_exits": 1,
         "partial_trims": 0,
         "weighted_friction_bps": "38.27035523453089005583911749",
-        "pct_time_in_cash": "33.97033041791791183046317628"
+        "pct_time_in_cash": "33.97033041791791183046317628",
+        "total_net_inr": "152511.0592768789568",
+        "avg_trade_inr": "152511.0592768789568"
       },
       "holdout": {
         "trades": 1,
@@ -57,7 +59,9 @@
         "full_exits": 1,
         "partial_trims": 0,
         "weighted_friction_bps": "35.02448097638631804295382539",
-        "pct_time_in_cash": "0.2463012274654105044096598022"
+        "pct_time_in_cash": "0.2463012274654105044096598022",
+        "total_net_inr": "47285.9456670072036",
+        "avg_trade_inr": "47285.9456670072036"
       }
     },
     "STATIC_60_40_BH": {
@@ -79,7 +83,9 @@
         "full_exits": 2,
         "partial_trims": 0,
         "weighted_friction_bps": "40.26416103072276772801665345",
-        "pct_time_in_cash": "33.96136591951267624490038330"
+        "pct_time_in_cash": "33.96136591951267624490038330",
+        "total_net_inr": "176095.0700569979536",
+        "avg_trade_inr": "88047.5350284989768"
       },
       "holdout": {
         "trades": 2,
@@ -99,7 +105,9 @@
         "full_exits": 2,
         "partial_trims": 0,
         "weighted_friction_bps": "39.27614987516972255324946864",
-        "pct_time_in_cash": "0.2065824312868192856161907286"
+        "pct_time_in_cash": "0.2065824312868192856161907286",
+        "total_net_inr": "144061.5447491637514",
+        "avg_trade_inr": "72030.7723745818757"
       }
     }
   },
@@ -125,7 +133,9 @@
         "full_exits": 5,
         "partial_trims": 0,
         "weighted_friction_bps": "35.22498911864196022534446481",
-        "pct_time_in_cash": "42.49147925193611962817038765"
+        "pct_time_in_cash": "42.49147925193611962817038765",
+        "total_net_inr": "233022.4631826805012",
+        "avg_trade_inr": "46604.49263653610024"
       },
       "holdout": {
         "trades": 8,
@@ -145,7 +155,9 @@
         "full_exits": 8,
         "partial_trims": 0,
         "weighted_friction_bps": "34.94751632138549735942222132",
-        "pct_time_in_cash": "37.66152374079236991308781398"
+        "pct_time_in_cash": "37.66152374079236991308781398",
+        "total_net_inr": "204662.9580919503832",
+        "avg_trade_inr": "25582.8697614937979"
       },
       "attribution_holdout": {
         "gold": {
@@ -195,7 +207,9 @@
         "full_exits": 5,
         "partial_trims": 0,
         "weighted_friction_bps": "34.98782698816539782990447882",
-        "pct_time_in_cash": "38.61200016698941603660254336"
+        "pct_time_in_cash": "38.61200016698941603660254336",
+        "total_net_inr": "241718.7983657668146",
+        "avg_trade_inr": "48343.75967315336292"
       },
       "holdout": {
         "trades": 8,
@@ -215,7 +229,9 @@
         "full_exits": 8,
         "partial_trims": 0,
         "weighted_friction_bps": "34.65776883737767992149516493",
-        "pct_time_in_cash": "34.32596511502542447355263243"
+        "pct_time_in_cash": "34.32596511502542447355263243",
+        "total_net_inr": "206087.3069013148222",
+        "avg_trade_inr": "25760.913362664352775"
       },
       "attribution_holdout": {
         "gold": {

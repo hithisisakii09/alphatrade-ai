@@ -50,7 +50,7 @@ class ETFDualMomentumStrategy:
 
   def __init__(
       self,
-      target_vol: Decimal = Decimal("0.12"),
+      target_vol: Decimal = Decimal("0.10"),
       trailing_stop_pct: Decimal = Decimal("0.08"),
   ):
     assert_safe_execution_mode()

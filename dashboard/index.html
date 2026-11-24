@@ -323,6 +323,22 @@
         <button id="btn-toggle-poller" class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);" onclick="toggleAutoPoller(event)">&#x25b6; Enable 1m Auto-Poller</button>
         <button class="refresh-btn" style="background:var(--teal); color:#fff; border-color:var(--teal);" onclick="triggerLiveTick(event)">&#x26a1; Run 1m Market Tick</button>
       </div>
+
+      <!-- Compact ETF Dual Momentum Status Strip -->
+      <div class="etf-status-strip" id="etf-status-strip" style="background:var(--card-bg, #1a2234); border:1px solid var(--border-color, #2a3b5c); border-radius:6px; padding:0.6rem 1rem; margin-bottom:1rem; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.75rem; font-size:0.85rem;" aria-live="polite">
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+          <span style="font-weight:700; color:var(--accent, #38bdf8);">&#x1F4CA; ETF Dual Momentum</span>
+          <span class="pill" id="etf-variant-pill" style="background:rgba(56,189,248,0.15); color:#38bdf8; border:1px solid #38bdf8; padding:2px 6px; border-radius:4px; font-weight:600;">DM1_VOL10_TRAIL8</span>
+          <span class="pill" id="etf-runner-pill" style="padding:2px 6px; border-radius:4px; font-weight:600; background:rgba(16,185,129,0.15); color:var(--green, #10b981);">Paper Runner: Active</span>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:1.25rem;">
+          <div>Holding: <strong id="etf-holding" style="color:var(--text, #fff);">-</strong></div>
+          <div>Target Weight: <strong id="etf-target-weight" style="color:var(--text, #fff);">-</strong></div>
+          <div>Trailing Stop: <strong id="etf-trailing-stop" style="color:var(--amber, #f59e0b);">-</strong></div>
+          <div>Pending Action: <strong id="etf-pending-action" style="color:var(--text, #fff);">None</strong></div>
+          <div style="font-size:0.78rem; opacity:0.8;">Evaluated: <span id="etf-last-date">-</span></div>
+        </div>
+      </div>
     </div>
 
     <!-- 1. Market Overview -->
@@ -1956,6 +1972,35 @@
             </tr>
           `).join('');
         }
+      }
+
+      // ETF Dual Momentum Status Strip Update
+      try {
+        const etfStatus = await fetchJson('/strategy/etf-momentum/status');
+        if (etfStatus) {
+          setElText('etf-variant-pill', etfStatus.active_variant || 'DM1_VOL10_TRAIL8');
+          const isRunnerActive = Boolean(etfStatus.runner_enabled);
+          const runnerPill = document.getElementById('etf-runner-pill');
+          if (runnerPill) {
+            runnerPill.textContent = isRunnerActive ? 'Paper Runner: Active' : 'Paper Runner: Standby';
+            runnerPill.style.background = isRunnerActive ? 'rgba(16,185,129,0.15)' : 'rgba(245,158,11,0.15)';
+            runnerPill.style.color = isRunnerActive ? 'var(--green, #10b981)' : 'var(--amber, #f59e0b)';
+          }
+          setElText('etf-holding', etfStatus.current_holding || '100% CASH');
+          setElText('etf-target-weight', etfStatus.target_weight_pct ? `${etfStatus.target_weight_pct}%` : '0%');
+          setElText('etf-trailing-stop', etfStatus.trailing_stop_price ? `₹${etfStatus.trailing_stop_price}` : '—');
+          const pendingAction = etfStatus.pending_next_open_action;
+          if (pendingAction) {
+            setElText('etf-pending-action', `${pendingAction.action} (${pendingAction.symbol || pendingAction.buy_symbol || ''})`);
+            setElStyle('etf-pending-action', 'color', 'var(--amber, #f59e0b)');
+          } else {
+            setElText('etf-pending-action', 'None');
+            setElStyle('etf-pending-action', 'color', 'var(--text, #fff)');
+          }
+          setElText('etf-last-date', etfStatus.last_evaluated_date || 'Awaiting session');
+        }
+      } catch (err) {
+        console.warn('Could not fetch ETF momentum status:', err);
       }
 
       // 8. Snapshots & Equity Curve

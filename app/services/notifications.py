@@ -141,6 +141,23 @@ class WebhookNotificationService:
         f"• **Accounting:** Double-entry ledger balanced & reconciled against SQLite.\n"
     )
 
+  def send_alert(
+      self,
+      title: str,
+      message: str,
+      severity: str = "INFO",
+      details: dict[str, Any] | None = None,
+      timeout: float = 3.0,
+  ) -> dict[str, bool]:
+    """Formats and dispatches structured alerts to configured webhooks."""
+    emoji = "ℹ️" if severity == "INFO" else ("⚠️" if severity == "WARNING" else "🚨")
+    content = f"{emoji} **[{severity}] {title}**\n{message}"
+    if details:
+      details_str = "\n".join(f"• **{k}:** `{v}`" for k, v in details.items() if not isinstance(v, dict))
+      if details_str:
+        content += f"\n\n**Details:**\n{details_str}"
+    return self.send_message_sync(content, timeout=timeout)
+
   def send_message_sync(self, content: str, timeout: float = 3.0) -> dict[str, bool]:
     """Synchronously sends message to configured webhooks without raising exceptions."""
     results = {"discord": False, "telegram": False}

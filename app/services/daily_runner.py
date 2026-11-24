@@ -32,7 +32,7 @@ from app.data.models import CandleBar
 from app.data.providers import MarketDataProvider, get_data_provider
 from app.data.validator import CandleIngestionValidator, aggregate_1m_to_nm
 from app.execution.costs import NSECostEngine
-from app.execution.gateway import BrokerOrderRequest, LiveAngelSmartAPIGateway
+from app.execution.gateway import BrokerOrderRequest, LiveAngelSmartAPIGateway, PaperBrokerGateway
 from app.execution.paper_broker import PaperBroker
 from app.market.indicators import (
     compute_atr_series,
@@ -49,6 +49,7 @@ from app.risk.engine import RiskEngine
 from app.risk.var import PortfolioVaREngine
 from app.services.notifications import WebhookNotificationService
 from app.services.watchdog import FeedWatchdog
+from app.strategy.etf_dual_momentum import ETFDualMomentumStrategy, ETFS
 from app.strategy.orb.engine import ORBStrategyEngine
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,15 @@ class ScheduledDailyRunner:
         calendar=self.calendar,
     )
 
+    # Phase 4.1/4.2 ETF Dual Momentum Strategy Runner Hook (Strictly PAPER Mode)
+    self.etf_strategy = ETFDualMomentumStrategy(
+        target_vol=Decimal("0.10"),
+        trailing_stop_pct=Decimal("0.08"),
+    )
+    self.pending_etf_action: dict[str, Any] | None = None
+    self.last_etf_evaluation_date: str | None = None
+    self.etf_paper_gateway = PaperBrokerGateway(name="PAPER_ETF")
+
     self._register_jobs()
     if auto_start:
       self.start()
@@ -332,6 +342,22 @@ class ScheduledDailyRunner:
         CronTrigger(day_of_week="mon-fri", hour=15, minute=40, timezone=IST),
         id="nse_wal_checkpoint_1540",
         name="Post-Market SQLite WAL Checkpoint",
+        replace_existing=True,
+    )
+    # 9. 15:25 IST: ETF Dual Momentum Daily Post-Close Trailing Stop Check
+    self.scheduler.add_job(
+        self.job_etf_trailing_stop_check,
+        CronTrigger(day_of_week="mon-fri", hour=15, minute=25, timezone=IST),
+        id="nse_etf_trailing_stop_1525",
+        name="ETF Dual Momentum 15:25 Post-Close Trailing Stop Check",
+        replace_existing=True,
+    )
+    # 10. 09:10 IST: ETF Dual Momentum Monthly Rebalance Check
+    self.scheduler.add_job(
+        self.job_etf_monthly_rebalance,
+        CronTrigger(day_of_week="mon-fri", hour=9, minute=10, timezone=IST),
+        id="nse_etf_monthly_rebalance_0910",
+        name="ETF Dual Momentum Monthly Rebalance Evaluation",
         replace_existing=True,
     )
 
@@ -450,6 +476,13 @@ class ScheduledDailyRunner:
               logger.info(f"Synchronized PortfolioLedger cash with Angel One RMS: Rs. {margins.available_cash:,.2f}")
         except Exception as e:
           logger.warning(f"Could not sync RMS margin at market open: {e}")
+
+      # Execute pending zero-lookahead next-open ETF actions (trailing stop exits / rebalances)
+      if self.pending_etf_action:
+        try:
+          self.execute_pending_etf_action(now_utc=ts)
+        except Exception as e:
+          logger.error("Failed to execute pending ETF action at market open: %s", e)
 
     return f"Market open & live candle ingestion initiated at {ts.isoformat()}"
 
@@ -1012,6 +1045,391 @@ class ScheduledDailyRunner:
           "message": msg,
           "daily_report": daily_rep,
       }
+
+  # -------------------------------------------------------------------------
+  # Phase 4.1/4.2 ETF Dual Momentum Paper Execution Engine
+  # -------------------------------------------------------------------------
+  def is_first_trading_day_of_month(self, ts: datetime) -> bool:
+    """Returns True if ts is the first trading session of the calendar month."""
+    dt = to_ist(ts)
+    if not self.calendar.is_trading_day(ts):
+      return False
+    for day in range(1, dt.day):
+      prior_ts = dt.replace(day=day, hour=10, minute=0, second=0, microsecond=0)
+      if self.calendar.is_trading_day(prior_ts):
+        return False
+    return True
+
+  def load_etf_daily_closes(self, up_to_date: str | None = None) -> dict[str, list[Decimal]]:
+    """Loads historical daily closes for ETFS universe up to up_to_date."""
+    import csv
+    from pathlib import Path
+    history: dict[str, list[Decimal]] = {s: [] for s in ETFS}
+    data_dir = Path("data/historical_daily_etf")
+    if data_dir.exists():
+      for s in ETFS:
+        csv_p = data_dir / f"{s}_1d.csv"
+        if csv_p.exists():
+          with csv_p.open(encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+              if up_to_date is None or r["date"] <= up_to_date:
+                history[s].append(to_decimal(r["close"]))
+    return history
+
+  def job_etf_trailing_stop_check(
+      self,
+      now_utc: datetime | None = None,
+      session_date: str | None = None,
+      etf_closes: dict[str, Decimal] | None = None,
+  ) -> dict[str, Any]:
+    """Daily 15:25 IST risk check: check open ETF position against 8% trailing stop."""
+    assert_safe_execution_mode()
+    ts = now_utc or datetime.now(timezone.utc)
+    dt_ist = to_ist(ts)
+    s_date = session_date or dt_ist.strftime("%Y-%m-%d")
+    self.last_etf_evaluation_date = s_date
+
+    if not self.calendar.is_trading_day(ts):
+      return {"status": "NON_TRADING_DAY", "session_date": s_date}
+
+    with self.SessionLocal() as db:
+      ledger = PortfolioLedger(db, self.risk_profile.reference_capital)
+      open_positions = {p.symbol: p for p in ledger.get_open_positions() if p.symbol in ETFS}
+
+    symbol = self.etf_strategy.current_symbol
+    if not symbol and open_positions:
+      symbol = next(iter(open_positions.keys()))
+      self.etf_strategy.current_symbol = symbol
+
+    if not symbol:
+      return {
+          "status": "NO_OPEN_ETF_POSITION",
+          "session_date": s_date,
+          "trailing_stop_breached": False,
+      }
+
+    # Obtain current close price
+    current_close = None
+    if etf_closes and symbol in etf_closes:
+      current_close = to_decimal(etf_closes[symbol])
+    else:
+      cached = self.candle_cache.get_bars(symbol)
+      if cached:
+        current_close = cached[-1].close
+      else:
+        history = self.load_etf_daily_closes(up_to_date=s_date)
+        if history.get(symbol):
+          current_close = history[symbol][-1]
+
+    if current_close is None:
+      logger.warning("No close price available for ETF %s on %s", symbol, s_date)
+      return {
+          "status": "MISSING_PRICE",
+          "symbol": symbol,
+          "session_date": s_date,
+      }
+
+    if self.etf_strategy.peak_price <= Decimal("0.00"):
+      pos = open_positions.get(symbol)
+      init_price = to_decimal(pos.entry_price) if pos else current_close
+      self.etf_strategy.peak_price = init_price
+      self.etf_strategy.active_stop_level = init_price * (Decimal("1.00") - self.etf_strategy.trailing_stop_pct)
+
+    stop_breached = self.etf_strategy.check_trailing_stop(current_close)
+    if stop_breached:
+      self.pending_etf_action = {
+          "action": "EXIT",
+          "symbol": symbol,
+          "reason": "TRAILING_STOP_8PCT_BREACH",
+          "stop_price": str(round(self.etf_strategy.active_stop_level, 2)),
+          "breach_close": str(round(current_close, 2)),
+          "queued_at": ts.isoformat(),
+          "session_date": s_date,
+      }
+      self.notification_service.send_alert(
+          title="ETF Dual Momentum Trailing Stop Breached",
+          message=(
+              f"8% trailing stop breached for {symbol} at close ₹{current_close:.2f} "
+              f"(stop was ₹{self.etf_strategy.active_stop_level:.2f}). Queued NEXT-OPEN exit."
+          ),
+          severity="WARNING",
+          details=self.pending_etf_action,
+      )
+      return {
+          "status": "TRAILING_STOP_BREACHED",
+          "symbol": symbol,
+          "stop_price": str(self.etf_strategy.active_stop_level),
+          "breach_close": str(current_close),
+          "pending_action": self.pending_etf_action,
+      }
+
+    return {
+        "status": "STOP_ACTIVE_IN_TACT",
+        "symbol": symbol,
+        "peak_price": str(self.etf_strategy.peak_price),
+        "stop_price": str(self.etf_strategy.active_stop_level),
+        "current_close": str(current_close),
+        "trailing_stop_breached": False,
+    }
+
+  def job_etf_monthly_rebalance(
+      self,
+      now_utc: datetime | None = None,
+      force: bool = False,
+      custom_history: dict[str, list[Decimal]] | None = None,
+      open_prices: dict[str, Decimal] | None = None,
+      execute_now: bool = False,
+  ) -> dict[str, Any]:
+    """Monthly rebalance check (first session of month) evaluated on t-1 close, executed next open."""
+    assert_safe_execution_mode()
+    ts = now_utc or datetime.now(timezone.utc)
+    dt_ist = to_ist(ts)
+    s_date = dt_ist.strftime("%Y-%m-%d")
+
+    if not force and not self.is_first_trading_day_of_month(ts):
+      return {"status": "NOT_FIRST_TRADING_DAY_OF_MONTH", "session_date": s_date}
+
+    self.last_etf_evaluation_date = s_date
+
+    with self.SessionLocal() as db:
+      ledger = PortfolioLedger(db, self.risk_profile.reference_capital)
+      open_etfs = {p.symbol: p for p in ledger.get_open_positions() if p.symbol in ETFS}
+
+    curr_sym = next(iter(open_etfs.keys())) if open_etfs else None
+
+    history = custom_history or self.load_etf_daily_closes(up_to_date=s_date)
+    signal = self.etf_strategy.evaluate_rebalance_signal(history, signal_date=s_date)
+    new_sym = signal.selected_symbol
+
+    if curr_sym != new_sym:
+      if curr_sym and new_sym:
+        self.pending_etf_action = {
+            "action": "REBALANCE_SWITCH",
+            "exit_symbol": curr_sym,
+            "buy_symbol": new_sym,
+            "target_weight": str(signal.target_weight),
+            "reason": f"MONTHLY_REBALANCE_{new_sym}",
+            "session_date": s_date,
+        }
+      elif curr_sym and not new_sym:
+        self.pending_etf_action = {
+            "action": "EXIT",
+            "symbol": curr_sym,
+            "reason": "MONTHLY_REBALANCE_TO_CASH",
+            "session_date": s_date,
+        }
+      elif not curr_sym and new_sym:
+        self.pending_etf_action = {
+            "action": "BUY",
+            "symbol": new_sym,
+            "target_weight": str(signal.target_weight),
+            "reason": f"MONTHLY_REBALANCE_BUY_{new_sym}",
+            "session_date": s_date,
+        }
+    elif new_sym:
+      self.pending_etf_action = {
+          "action": "REBALANCE_WEIGHT",
+          "symbol": new_sym,
+          "target_weight": str(signal.target_weight),
+          "reason": "MONTHLY_REBALANCE_WEIGHT_UPDATE",
+          "session_date": s_date,
+      }
+    else:
+      self.pending_etf_action = None
+
+    self.notification_service.send_alert(
+        title="ETF Dual Momentum Monthly Rebalance Evaluated",
+        message=f"Rebalance signal for {s_date}: Selected {new_sym or 'CASH'} with target weight {signal.target_weight * 100:.1f}%.",
+        severity="INFO",
+        details={"signal": signal.__dict__, "pending_action": self.pending_etf_action},
+    )
+
+    if execute_now or dt_ist.time() >= time(9, 15):
+      exec_res = self.execute_pending_etf_action(now_utc=ts, open_prices=open_prices)
+      return {
+          "status": "REBALANCED_AND_EXECUTED",
+          "signal": signal,
+          "execution": exec_res,
+          "session_date": s_date,
+      }
+
+    return {
+        "status": "REBALANCE_SIGNAL_QUEUED",
+        "signal": signal,
+        "pending_action": self.pending_etf_action,
+        "session_date": s_date,
+    }
+
+  def execute_pending_etf_action(
+      self,
+      now_utc: datetime | None = None,
+      open_prices: dict[str, Decimal] | None = None,
+  ) -> dict[str, Any]:
+    """Executes queued ETF action at market open with zero lookahead."""
+    assert_safe_execution_mode()
+
+    if not self.pending_etf_action:
+      return {"status": "NO_PENDING_ACTION"}
+
+    if self.risk_engine.kill_switch_active:
+      logger.warning("ETF execution blocked by kill switch: %s", self.risk_engine.kill_switch_reason)
+      return {
+          "status": "BLOCKED_BY_KILL_SWITCH",
+          "reason": self.risk_engine.kill_switch_reason,
+      }
+
+    ts = now_utc or datetime.now(timezone.utc)
+    dt_ist = to_ist(ts)
+    s_date = self.pending_etf_action.get("session_date") or dt_ist.strftime("%Y-%m-%d")
+    action_type = self.pending_etf_action.get("action")
+    executed_fills = []
+
+    with self.SessionLocal() as db:
+      ledger = PortfolioLedger(db, self.risk_profile.reference_capital)
+      broker = PaperBroker(
+          db, ledger, self.cost_engine, self.risk_engine, notification_service=self.notification_service
+      )
+      broker.recover_state_after_restart()
+
+      # Helper for exit execution
+      def _execute_exit(sym: str, reason_str: str) -> dict[str, Any] | None:
+        pos = ledger.get_open_position_by_symbol(sym)
+        if not pos or pos.quantity <= 0:
+          return None
+        exit_p = (open_prices.get(sym) if open_prices and sym in open_prices else None) or to_decimal(pos.current_stop_price or pos.entry_price)
+        order, _ = broker.submit_order(
+            idempotency_key=f"ETF_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+            symbol=sym,
+            session_date=s_date,
+            side="SELL",
+            quantity=pos.quantity,
+            reference_price=exit_p,
+            timestamp_utc=ts,
+        )
+        order.reason = reason_str
+        fill = broker.execute_fill_on_bar(order, bar_open_price=exit_p, timestamp_utc=ts)
+        gw_req = BrokerOrderRequest(
+            symbol=sym,
+            side="SELL",
+            quantity=pos.quantity,
+            price=exit_p,
+            order_type="MARKET",
+            product_type="CNC",
+            idempotency_key=order.idempotency_key,
+        )
+        gw_resp = self.etf_paper_gateway.place_order(gw_req)
+        fill_res = {
+            "order_id": order.order_id,
+            "broker_order_id": gw_resp.broker_order_id,
+            "symbol": sym,
+            "side": "SELL",
+            "quantity": pos.quantity,
+            "fill_price": str(fill.fill_price) if fill else str(exit_p),
+            "reason": reason_str,
+        }
+        self.notification_service.send_alert(
+            title="ETF Dual Momentum Position Closed",
+            message=f"Filled NEXT-OPEN exit for {sym}: {pos.quantity} shares @ ₹{fill_res['fill_price']}",
+            severity="INFO",
+            details=fill_res,
+        )
+        return fill_res
+
+      # Helper for buy execution
+      def _execute_buy(sym: str, weight: Decimal, reason_str: str) -> dict[str, Any] | None:
+        buy_p = (open_prices.get(sym) if open_prices and sym in open_prices else None)
+        if buy_p is None:
+          h = self.load_etf_daily_closes(up_to_date=s_date)
+          if h.get(sym):
+            buy_p = h[sym][-1]
+          else:
+            buy_p = Decimal("200.00")
+        cash_avail = ledger.get_cash_balance()
+        target_allocation = (cash_avail * weight).quantize(Decimal("0.01"))
+        qty = int(target_allocation // buy_p)
+        if qty <= 0:
+          return None
+        order, _ = broker.submit_order(
+            idempotency_key=f"ETF_BUY_{sym}_{dt_ist.strftime('%H%M%S')}",
+            symbol=sym,
+            session_date=s_date,
+            side="BUY",
+            quantity=qty,
+            reference_price=buy_p,
+            timestamp_utc=ts,
+        )
+        order.reason = reason_str
+        fill = broker.execute_fill_on_bar(order, bar_open_price=buy_p, timestamp_utc=ts)
+        gw_req = BrokerOrderRequest(
+            symbol=sym,
+            side="BUY",
+            quantity=qty,
+            price=buy_p,
+            order_type="MARKET",
+            product_type="CNC",
+            idempotency_key=order.idempotency_key,
+        )
+        gw_resp = self.etf_paper_gateway.place_order(gw_req)
+        fill_p = fill.fill_price if fill else buy_p
+        self.etf_strategy.current_symbol = sym
+        self.etf_strategy.peak_price = fill_p
+        self.etf_strategy.active_stop_level = fill_p * (Decimal("1.00") - self.etf_strategy.trailing_stop_pct)
+        self.etf_strategy.current_weight = weight
+        self.etf_strategy.cash_weight = Decimal("1.00") - weight
+        fill_res = {
+            "order_id": order.order_id,
+            "broker_order_id": gw_resp.broker_order_id,
+            "symbol": sym,
+            "side": "BUY",
+            "quantity": qty,
+            "fill_price": str(fill_p),
+            "reason": reason_str,
+        }
+        self.notification_service.send_alert(
+            title="ETF Dual Momentum Position Opened",
+            message=f"Filled NEXT-OPEN buy for {sym}: {qty} shares @ ₹{fill_res['fill_price']} (weight: {weight * 100:.1f}%)",
+            severity="INFO",
+            details=fill_res,
+        )
+        return fill_res
+
+      if action_type == "EXIT":
+        res = _execute_exit(self.pending_etf_action["symbol"], self.pending_etf_action.get("reason", "ETF_EXIT"))
+        if res:
+          executed_fills.append(res)
+        self.etf_strategy.current_symbol = None
+        self.etf_strategy.current_weight = Decimal("0.00")
+        self.etf_strategy.cash_weight = Decimal("1.00")
+        self.etf_strategy.active_stop_level = Decimal("0.00")
+
+      elif action_type == "BUY":
+        tgt_weight = to_decimal(self.pending_etf_action["target_weight"])
+        res = _execute_buy(self.pending_etf_action["symbol"], tgt_weight, self.pending_etf_action.get("reason", "ETF_BUY"))
+        if res:
+          executed_fills.append(res)
+
+      elif action_type == "REBALANCE_SWITCH":
+        exit_res = _execute_exit(self.pending_etf_action["exit_symbol"], self.pending_etf_action.get("reason", "ETF_SWITCH_EXIT"))
+        if exit_res:
+          executed_fills.append(exit_res)
+        tgt_weight = to_decimal(self.pending_etf_action["target_weight"])
+        buy_res = _execute_buy(self.pending_etf_action["buy_symbol"], tgt_weight, self.pending_etf_action.get("reason", "ETF_SWITCH_BUY"))
+        if buy_res:
+          executed_fills.append(buy_res)
+
+      elif action_type == "REBALANCE_WEIGHT":
+        tgt_weight = to_decimal(self.pending_etf_action["target_weight"])
+        self.etf_strategy.current_weight = tgt_weight
+        self.etf_strategy.cash_weight = Decimal("1.00") - tgt_weight
+
+      self.pending_etf_action = None
+
+    return {
+        "status": "EXECUTED",
+        "action": action_type,
+        "fills": executed_fills,
+        "session_date": s_date,
+    }
 
 
 if __name__ == "__main__":

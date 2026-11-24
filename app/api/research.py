@@ -203,4 +203,38 @@ def _get_etf_strategy():
 def get_etf_momentum_status():
   """Returns real-time status, target weights, volatility, and trailing-stop levels for Phase 4.1 ETF Dual Momentum."""
   strat = _get_etf_strategy()
-  return strat.get_current_status()
+  base = strat.get_current_status()
+
+  runner_enabled = False
+  pending_action = None
+  last_evaluated = None
+  active_variant = "DM1_VOL10_TRAIL8"
+
+  try:
+    from app.api.deps import _daily_runner
+    if _daily_runner:
+      runner_enabled = bool(getattr(_daily_runner, "is_running", False))
+      pending_action = getattr(_daily_runner, "pending_etf_action", None)
+      last_evaluated = getattr(_daily_runner, "last_etf_evaluation_date", None)
+      if getattr(_daily_runner, "etf_strategy", None):
+        strat = _daily_runner.etf_strategy
+        base = strat.get_current_status()
+  except Exception:
+    pass
+
+  curr_holding = base.get("active_symbol")
+  weights = base.get("target_weights", {})
+  curr_weight = weights.get(curr_holding, "0.00") if curr_holding else "0.00"
+  target_weight_pct = str(round(Decimal(curr_weight) * Decimal("100"), 2))
+  trailing_stop = base.get("trailing_stop_level")
+
+  return {
+      **base,
+      "runner_enabled": runner_enabled,
+      "active_variant": active_variant,
+      "current_holding": curr_holding,
+      "target_weight_pct": target_weight_pct,
+      "trailing_stop_price": trailing_stop,
+      "pending_next_open_action": pending_action,
+      "last_evaluated_date": last_evaluated,
+  }
