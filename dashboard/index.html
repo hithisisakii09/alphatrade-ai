@@ -67,28 +67,39 @@
       justify-content: space-between;
       align-items: center;
       margin-bottom: 1rem;
+      gap: 1rem;
+      flex-wrap: wrap;
     }
     .tabs {
       display: flex;
       gap: 0.5rem;
       border-bottom: 2px solid var(--border);
       padding-bottom: 0.5rem;
+      flex-wrap: wrap;
     }
     .tab-btn {
       padding: 0.55rem 1.1rem;
       border: 1px solid var(--border);
       background: var(--card);
-      color: var(--navy);
+      color: var(--text);
       font-weight: 600;
       font-size: 0.9rem;
       border-radius: 6px;
       cursor: pointer;
       transition: all 0.2s;
     }
+    .tab-btn:hover {
+      border-color: var(--teal);
+    }
     .tab-btn.active {
       background: var(--navy);
-      color: #fff;
-      border-color: var(--navy);
+      color: #FFFFFF;
+      border-color: var(--teal);
+    }
+    body.dark-high-contrast .tab-btn.active {
+      background: #00FFCC;
+      color: #000000;
+      border-color: #00FFCC;
     }
     .sync-bar {
       display: flex;
@@ -96,6 +107,7 @@
       gap: 0.6rem;
       font-size: 0.82rem;
       color: var(--muted);
+      flex-wrap: wrap;
     }
     .refresh-btn {
       padding: 0.4rem 0.8rem;
@@ -105,9 +117,113 @@
       cursor: pointer;
       font-weight: 600;
       font-size: 0.82rem;
-      color: var(--navy);
+      color: var(--text);
+      transition: background 0.15s, border-color 0.15s;
     }
-    .refresh-btn:hover { background: #F1F5F9; }
+    .refresh-btn:hover { background: var(--border); }
+    body.dark-high-contrast .refresh-btn:hover { background: #333333; }
+
+    /* Full-Width Horizontal ETF Dual Momentum Status Strip */
+    .etf-status-strip {
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem 1.25rem;
+      margin-bottom: 1.25rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      font-size: 0.88rem;
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+      transition: background 0.2s, border-color 0.2s, color 0.2s;
+    }
+    .etf-strip-left {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+    .etf-strip-title {
+      font-weight: 700;
+      color: var(--teal);
+      letter-spacing: 0.01em;
+      font-size: 0.95rem;
+    }
+    body.dark-high-contrast .etf-strip-title {
+      color: #00FFCC;
+    }
+    .etf-pill-variant {
+      background: rgba(40,114,113,0.12);
+      color: var(--teal);
+      border: 1px solid var(--teal);
+      padding: 0.2rem 0.55rem;
+      border-radius: 4px;
+      font-weight: 600;
+      font-size: 0.78rem;
+    }
+    body.dark-high-contrast .etf-pill-variant {
+      background: #003322;
+      color: #00FFCC;
+      border: 1px solid #00FFCC;
+    }
+    .etf-pill-runner {
+      padding: 0.2rem 0.55rem;
+      border-radius: 4px;
+      font-weight: 600;
+      font-size: 0.78rem;
+      background: var(--green-bg);
+      color: var(--green);
+      border: 1px solid var(--green);
+    }
+    body.dark-high-contrast .etf-pill-runner {
+      background: #065F46;
+      color: #ECFDF5;
+      border: 1px solid #10B981;
+    }
+    .etf-pill-runner.standby {
+      background: var(--amber-bg);
+      color: var(--amber);
+      border: 1px solid var(--amber);
+    }
+    body.dark-high-contrast .etf-pill-runner.standby {
+      background: #332600;
+      color: #FFCC00;
+      border: 1px solid #FFCC00;
+    }
+    .etf-strip-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 1.5rem;
+    }
+    .etf-metric-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    .etf-label {
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 0.85rem;
+    }
+    .etf-val {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .etf-val.stop {
+      color: var(--amber);
+    }
+    .etf-val.pending {
+      color: var(--amber);
+    }
+    .etf-sub {
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
     .view-panel { display: none; }
     .view-panel.active { display: block; }
     .kpi-grid {
@@ -133,7 +249,7 @@
     .card .val {
       font-size: 1.45rem;
       font-weight: 700;
-      color: var(--navy);
+      color: var(--text);
     }
     .card .sub {
       font-size: 0.8rem;
@@ -149,7 +265,7 @@
     }
     .section-card h2 {
       font-size: 1.05rem;
-      color: var(--navy);
+      color: var(--text);
       margin-bottom: 0.85rem;
       padding-bottom: 0.45rem;
       border-bottom: 1px solid var(--border);
@@ -194,7 +310,7 @@
       --muted: #475569;
     }
     body.dark-high-contrast {
-      --navy: #000000;
+      --navy: #1E293B;
       --teal: #00FFCC;
       --bg: #0A0A0A;
       --card: #141414;
@@ -208,6 +324,8 @@
       --red: #FF3333;
       --red-bg: #330000;
     }
+    body.dark-high-contrast header { background: #000000; }
+    body.dark-high-contrast tr:nth-child(even) td { background: rgba(255, 255, 255, 0.04); }
 
     /* Responsive mobile layout */
     @media (max-width: 900px) {
@@ -323,21 +441,21 @@
         <button id="btn-toggle-poller" class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);" onclick="toggleAutoPoller(event)">&#x25b6; Enable 1m Auto-Poller</button>
         <button class="refresh-btn" style="background:var(--teal); color:#fff; border-color:var(--teal);" onclick="triggerLiveTick(event)">&#x26a1; Run 1m Market Tick</button>
       </div>
+    </div>
 
-      <!-- Compact ETF Dual Momentum Status Strip -->
-      <div class="etf-status-strip" id="etf-status-strip" style="background:var(--card-bg, #1a2234); border:1px solid var(--border-color, #2a3b5c); border-radius:6px; padding:0.6rem 1rem; margin-bottom:1rem; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.75rem; font-size:0.85rem;" aria-live="polite">
-        <div style="display:flex; align-items:center; gap:0.5rem;">
-          <span style="font-weight:700; color:var(--accent, #38bdf8);">&#x1F4CA; ETF Dual Momentum</span>
-          <span class="pill" id="etf-variant-pill" style="background:rgba(56,189,248,0.15); color:#38bdf8; border:1px solid #38bdf8; padding:2px 6px; border-radius:4px; font-weight:600;">DM1_VOL10_TRAIL8</span>
-          <span class="pill" id="etf-runner-pill" style="padding:2px 6px; border-radius:4px; font-weight:600; background:rgba(16,185,129,0.15); color:var(--green, #10b981);">Paper Runner: Active</span>
-        </div>
-        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:1.25rem;">
-          <div>Holding: <strong id="etf-holding" style="color:var(--text, #fff);">-</strong></div>
-          <div>Target Weight: <strong id="etf-target-weight" style="color:var(--text, #fff);">-</strong></div>
-          <div>Trailing Stop: <strong id="etf-trailing-stop" style="color:var(--amber, #f59e0b);">-</strong></div>
-          <div>Pending Action: <strong id="etf-pending-action" style="color:var(--text, #fff);">None</strong></div>
-          <div style="font-size:0.78rem; opacity:0.8;">Evaluated: <span id="etf-last-date">-</span></div>
-        </div>
+    <!-- Full-Width Horizontal ETF Dual Momentum Status Strip -->
+    <div class="etf-status-strip" id="etf-momentum-strip" aria-live="polite">
+      <div class="etf-strip-left">
+        <span class="etf-strip-title">&#x1F4CA; ETF Dual Momentum</span>
+        <span class="pill etf-pill-variant" id="etf-variant-pill">DM1_VOL10_TRAIL8</span>
+        <span class="pill etf-pill-runner" id="etf-runner-pill">Paper Runner: Active</span>
+      </div>
+      <div class="etf-strip-metrics">
+        <div class="etf-metric-item"><span class="etf-label">Holding:</span> <strong id="etf-holding" class="etf-val">—</strong></div>
+        <div class="etf-metric-item"><span class="etf-label">Target Weight:</span> <strong id="etf-target-weight" class="etf-val">—</strong></div>
+        <div class="etf-metric-item"><span class="etf-label">Trailing Stop:</span> <strong id="etf-trailing-stop" class="etf-val stop">—</strong></div>
+        <div class="etf-metric-item"><span class="etf-label">Pending Action:</span> <strong id="etf-pending-action" class="etf-val">None</strong></div>
+        <div class="etf-metric-item"><span class="etf-label">Evaluated:</span> <span id="etf-last-date" class="etf-sub">—</span></div>
       </div>
     </div>
 
@@ -387,7 +505,7 @@
         <div class="kpi-grid">
           <div class="card">
             <h3>Current Regime</h3>
-            <div id="regime-current-state" class="val" style="color:var(--navy); font-size:1.4rem;">NEUTRAL</div>
+            <div id="regime-current-state" class="val" style="color:var(--text); font-size:1.4rem;">NEUTRAL</div>
             <div id="regime-confidence-sub" class="sub">Confidence: 0.0%</div>
           </div>
           <div class="card">
@@ -397,7 +515,7 @@
           </div>
           <div class="card">
             <h3>Neutral Probability</h3>
-            <div id="regime-prob-neutral" class="val" style="color:var(--navy); font-size:1.4rem;">0.0%</div>
+            <div id="regime-prob-neutral" class="val" style="color:var(--text); font-size:1.4rem;">0.0%</div>
             <div class="sub">Normal drift, moderate vol</div>
           </div>
           <div class="card">
@@ -441,7 +559,7 @@
           </div>
           <div class="card">
             <h3>Feed Throughput</h3>
-            <div id="streaming-kpi-fps" class="val" style="color:var(--navy);">— fps</div>
+            <div id="streaming-kpi-fps" class="val" style="color:var(--text);">— fps</div>
             <div id="streaming-sub-packets" class="sub">0 packets processed</div>
           </div>
           <div class="card">
@@ -497,7 +615,7 @@
         <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 1.5rem;">
           <div class="card">
             <h3>Trend-Following Weight</h3>
-            <div id="ensemble-kpi-trend" class="val" style="color:var(--navy);">--%</div>
+            <div id="ensemble-kpi-trend" class="val" style="color:var(--text);">--%</div>
             <div class="sub">ORB v2 • Bull Dominant</div>
           </div>
           <div class="card">
@@ -555,7 +673,7 @@
         <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 1.5rem;">
           <div class="card">
             <h3>Snapshot Status</h3>
-            <div id="recovery-kpi-exists" class="val" style="color:var(--navy);">--</div>
+            <div id="recovery-kpi-exists" class="val" style="color:var(--text);">--</div>
             <div class="sub">SHA-256 Cryptographic Manifest</div>
           </div>
           <div class="card">
@@ -613,7 +731,7 @@
         <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 1.5rem;">
           <div class="card">
             <h3>Audit Chain Height</h3>
-            <div id="compliance-kpi-height" class="val" style="color:var(--navy);">-- Blocks</div>
+            <div id="compliance-kpi-height" class="val" style="color:var(--text);">-- Blocks</div>
             <div class="sub">WORM Immutable Log</div>
           </div>
           <div class="card">
@@ -676,7 +794,7 @@
           </div>
           <div class="card">
             <h3>Passed Operational Gates</h3>
-            <div id="preflight-kpi-passed" class="val" style="color:var(--navy);">-- / 10</div>
+            <div id="preflight-kpi-passed" class="val" style="color:var(--text);">-- / 10</div>
             <div class="sub">Zero Critical Failures Allowed</div>
           </div>
           <div class="card">
@@ -748,7 +866,7 @@
         </div>
         <div class="card">
           <h3>Live Cash Balance</h3>
-          <div id="kpi-cash-balance" class="val" style="color: var(--navy);">₹1,000.00</div>
+          <div id="kpi-cash-balance" class="val" style="color: var(--text);">₹1,000.00</div>
           <div id="sub-cash-power" class="sub">Angel One available unallocated cash</div>
         </div>
         <div class="card">
@@ -811,7 +929,7 @@
           <h2 style="margin:0;">Real-Time Intraday Net Equity Curve (MTM)</h2>
           <span id="equity-curve-summary" style="font-size:0.85rem; color:var(--muted);">Tracking minute-by-minute MTM equity progression</span>
         </div>
-        <div id="equity-chart-container" style="width:100%; height:180px; background:#fff; border-radius:6px; border:1px solid var(--border); padding:10px; position:relative; box-sizing:border-box;">
+        <div id="equity-chart-container" style="width:100%; height:180px; background:var(--card); border-radius:6px; border:1px solid var(--border); padding:10px; position:relative; box-sizing:border-box;">
           <svg id="equity-svg" width="100%" height="100%" style="overflow:visible;"></svg>
         </div>
       </div>
@@ -881,7 +999,7 @@
         <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 1.5rem;">
           <div class="card">
             <h3>Average Fill Slippage</h3>
-            <div id="impact-kpi-slippage" class="val" style="color:var(--navy);">—</div>
+            <div id="impact-kpi-slippage" class="val" style="color:var(--text);">—</div>
             <div class="sub">Basis Points (bps) vs Ref Price</div>
           </div>
           <div class="card">
@@ -1097,7 +1215,7 @@
           </div>
           <div class="card">
             <h3>99% Tail VaR / CVaR</h3>
-            <div id="var-kpi-99-inr" class="val" style="color:var(--navy);">—</div>
+            <div id="var-kpi-99-inr" class="val" style="color:var(--text);">—</div>
             <div id="var-sub-99-cvar" class="sub">Extreme Loss Horizon</div>
           </div>
           <div class="card">
@@ -1140,7 +1258,7 @@
           </div>
           <div class="card">
             <h3>Base Margin (20% MIS)</h3>
-            <div id="alloc-kpi-base-margin" class="val" style="color:var(--navy);">—</div>
+            <div id="alloc-kpi-base-margin" class="val" style="color:var(--text);">—</div>
             <div id="alloc-sub-base-util" class="sub">Nominal Utilization</div>
           </div>
           <div class="card">
@@ -1182,7 +1300,7 @@
         </div>
         <div class="card">
           <h3>Disaster Recovery Checkpoint</h3>
-          <div class="val" style="color:var(--navy);">15:40 IST</div>
+          <div class="val" style="color:var(--text);">15:40 IST</div>
           <div class="sub">Automated SQLite WAL TRUNCATE &amp; Checkpoint</div>
         </div>
         <div class="card">
@@ -1254,7 +1372,7 @@
           </div>
           <div class="card" style="background:var(--bg);">
             <h3>Median Max Drawdown</h3>
-            <div id="mc-med-dd" class="val" style="color:var(--navy);">--</div>
+            <div id="mc-med-dd" class="val" style="color:var(--text);">--</div>
             <div class="sub">50th percentile across paths</div>
           </div>
           <div class="card" style="background:var(--bg);">
@@ -1279,7 +1397,7 @@
           </div>
           <button class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);" onclick="refreshAblationData(event)">🔬 Run Factor Ablation</button>
         </div>
-        <div id="ablation-summary-banner" style="background:var(--bg); padding:0.6rem 1rem; border-radius:4px; font-size:0.85rem; color:var(--navy); margin-bottom:0.75rem; border-left:4px solid var(--teal);">
+        <div id="ablation-summary-banner" style="background:var(--bg); padding:0.6rem 1rem; border-radius:4px; font-size:0.85rem; color:var(--text); margin-bottom:0.75rem; border-left:4px solid var(--teal);">
           Click 'Run Factor Ablation' to evaluate all 5 models across authentic historical sessions...
         </div>
         <table>
@@ -1313,7 +1431,7 @@
           </div>
           <button class="refresh-btn" style="background:var(--teal); color:#fff; border-color:var(--teal);" onclick="refreshHyperparamData(event)">🔭 Run HP Optimizer</button>
         </div>
-        <div id="hyperparam-summary-banner" style="background:var(--bg); padding:0.6rem 1rem; border-radius:4px; font-size:0.85rem; color:var(--navy); margin-bottom:0.75rem; border-left:4px solid var(--teal);">
+        <div id="hyperparam-summary-banner" style="background:var(--bg); padding:0.6rem 1rem; border-radius:4px; font-size:0.85rem; color:var(--text); margin-bottom:0.75rem; border-left:4px solid var(--teal);">
           Click 'Run HP Optimizer' to execute Bayesian hyperparameter search across authentic historical candles...
         </div>
         <table>
@@ -1355,7 +1473,7 @@
           </div>
           <div class="card" style="background:var(--bg);">
             <h3>Two-Sample KS Test</h3>
-            <div id="drift-ks-d" class="val" style="color:var(--navy);">D = --</div>
+            <div id="drift-ks-d" class="val" style="color:var(--text);">D = --</div>
             <div class="sub">p-value: <span id="drift-ks-p">--</span> (<span id="drift-ks-sig">--</span>)</div>
           </div>
           <div class="card" style="background:var(--bg);">
@@ -1365,7 +1483,7 @@
           </div>
           <div class="card" style="background:var(--bg);">
             <h3>Exp / Win Rate Drift</h3>
-            <div id="drift-exp-comp" class="val" style="color:var(--navy);">--</div>
+            <div id="drift-exp-comp" class="val" style="color:var(--text);">--</div>
             <div class="sub">Monitored: <span id="drift-trades-count">-- trades</span></div>
           </div>
         </div>
@@ -1441,7 +1559,7 @@
       <div class="kpi-grid">
         <div class="card">
           <h3>F&amp;O STRATEGY <span id="opt-mode-badge" class="pill danger" style="font-size:0.65rem; background:#B91C1C; color:#fff; border:1px solid #EF4444; padding:0.15rem 0.4rem;">⚡ LIVE REAL MONEY</span></h3>
-          <div id="opt-strategy-name" class="val" style="font-size:1.1rem; color:var(--navy);">NIFTY ORB MOMENTUM</div>
+          <div id="opt-strategy-name" class="val" style="font-size:1.1rem; color:var(--text);">NIFTY ORB MOMENTUM</div>
           <div id="opt-mode-sub" class="sub">Angel One Live Wallet Active • Real F&amp;O Execution</div>
         </div>
         <div class="card">
@@ -1983,8 +2101,9 @@
           const runnerPill = document.getElementById('etf-runner-pill');
           if (runnerPill) {
             runnerPill.textContent = isRunnerActive ? 'Paper Runner: Active' : 'Paper Runner: Standby';
-            runnerPill.style.background = isRunnerActive ? 'rgba(16,185,129,0.15)' : 'rgba(245,158,11,0.15)';
-            runnerPill.style.color = isRunnerActive ? 'var(--green, #10b981)' : 'var(--amber, #f59e0b)';
+            runnerPill.classList.toggle('standby', !isRunnerActive);
+            runnerPill.style.background = '';
+            runnerPill.style.color = '';
           }
           setElText('etf-holding', etfStatus.current_holding || '100% CASH');
           setElText('etf-target-weight', etfStatus.target_weight_pct ? `${etfStatus.target_weight_pct}%` : '0%');
@@ -1992,10 +2111,10 @@
           const pendingAction = etfStatus.pending_next_open_action;
           if (pendingAction) {
             setElText('etf-pending-action', `${pendingAction.action} (${pendingAction.symbol || pendingAction.buy_symbol || ''})`);
-            setElStyle('etf-pending-action', 'color', 'var(--amber, #f59e0b)');
+            setElStyle('etf-pending-action', 'color', 'var(--amber)');
           } else {
             setElText('etf-pending-action', 'None');
-            setElStyle('etf-pending-action', 'color', 'var(--text, #fff)');
+            setElStyle('etf-pending-action', 'color', 'var(--text)');
           }
           setElText('etf-last-date', etfStatus.last_evaluated_date || 'Awaiting session');
         }
@@ -2122,10 +2241,10 @@
           if (opt.active_position) {
             const p = opt.active_position;
             container.safeContent = `
-              <div style="background:#F8FAFC; border:1px solid var(--border); border-radius:8px; padding:1.2rem; display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:1rem;">
+              <div style="background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1.2rem; display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:1rem;">
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Contract</div>
-                  <div style="font-size:1.1rem; font-weight:700; color:var(--navy);">${p.symbol}</div>
+                  <div style="font-size:1.1rem; font-weight:700; color:var(--text);">${p.symbol}</div>
                   <span class="pill ${p.option_type === 'CE' ? 'ok' : 'danger'}">${p.option_type === 'CE' ? 'CALL (BULLISH)' : 'PUT (BEARISH)'}</span>
                 </div>
                 <div>
@@ -2208,7 +2327,7 @@
                 html += `<tr><td><strong>${s1}</strong></td><td>${wt}</td><td>${vol}</td>`;
                 symbols.forEach(s2 => {
                   const corr = Number(v.correlation_matrix[s1][s2]);
-                  const color = corr === 1.0 ? 'var(--navy)' : (corr > 0.6 ? 'var(--red)' : (corr < 0.3 ? 'var(--green)' : 'var(--amber)'));
+                  const color = corr === 1.0 ? 'var(--text)' : (corr > 0.6 ? 'var(--red)' : (corr < 0.3 ? 'var(--green)' : 'var(--amber)'));
                   html += `<td style="color:${color}; font-weight:600;">${corr >= 0 ? '+' : ''}${corr.toFixed(4)}</td>`;
                 });
                 html += '</tr>';
@@ -2289,7 +2408,7 @@
           const stateEl = document.getElementById('regime-current-state');
           if (stateEl) {
             stateEl.textContent = data.regime;
-            stateEl.style.color = data.regime === 'BULL' ? 'var(--green)' : (data.regime === 'BEAR' ? 'var(--red)' : 'var(--navy)');
+            stateEl.style.color = data.regime === 'BULL' ? 'var(--green)' : (data.regime === 'BEAR' ? 'var(--red)' : 'var(--text)');
           }
           setElText('regime-confidence-sub', `Confidence: ${(Number(data.confidence) * 100).toFixed(1)}% (${data.n_bars_used} bars)`);
           setElText('regime-prob-bull', `${(Number(data.bull_prob) * 100).toFixed(1)}%`);
@@ -2421,7 +2540,7 @@
               const scoreColor = Number(r.composite_score) >= 0 ? 'var(--green)' : 'var(--red)';
               return `<tr>
                 <td><strong>#${idx + 1}</strong></td>
-                <td style="font-size:0.75rem; font-family:monospace; color:var(--navy);">${r.label}</td>
+                <td style="font-size:0.75rem; font-family:monospace; color:var(--text);">${r.label}</td>
                 <td>${r.total_trades}</td>
                 <td>${Number(r.win_rate_pct).toFixed(1)}%</td>
                 <td><strong>${Number(r.profit_factor).toFixed(3)}</strong></td>
