@@ -15,7 +15,7 @@ import threading
 import logging
 from typing import Any, Callable
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import to_decimal
 
 
@@ -116,7 +116,7 @@ class FIXDropCopyFeed:
   """Thread-safe simulated FIX 4.4 Drop-Copy compliance feed with broadcast dispatch."""
 
   def __init__(self, buffer_capacity: int = 1000):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self._capacity = buffer_capacity
     self._buffer: deque[FIXDropCopyMessage] = deque(maxlen=self._capacity)
     self._subscribers: list[Callable[[FIXDropCopyMessage], None]] = []
@@ -125,7 +125,7 @@ class FIXDropCopyFeed:
 
   def subscribe(self, callback: Callable[[FIXDropCopyMessage], None]) -> None:
     """Registers a compliance callback receiver for live FIX drop-copy feeds."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     with self._lock:
       self._subscribers.append(callback)
 
@@ -147,7 +147,7 @@ class FIXDropCopyFeed:
       custom_time: datetime | None = None,
   ) -> FIXDropCopyMessage:
     """Constructs, serializes, buffers, and broadcasts a FIX ExecutionReport."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     with self._lock:
       self._seq_counter += 1
       seq = self._seq_counter
@@ -190,14 +190,14 @@ class FIXDropCopyFeed:
 
   def get_recent_messages(self, limit: int = 20) -> list[dict[str, Any]]:
     """Returns the most recent N FIX drop-copy messages."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     with self._lock:
       msgs = list(self._buffer)
       return [m.to_dict() for m in msgs[-limit:]]
 
   def get_stats(self) -> dict[str, Any]:
     """Returns telemetry of the drop-copy compliance feed."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     with self._lock:
       return {
           "total_messages_broadcast": self._seq_counter,

@@ -13,7 +13,7 @@ from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 from app.execution.gateway import BrokerGateway, BrokerPosition, BrokerMarginInfo
 
@@ -81,7 +81,7 @@ class RealTimeShadowReconciler:
       price_tolerance_pct: Decimal = Decimal("0.0005"),  # 0.05%
       margin_tolerance_pct: Decimal = Decimal("0.10"),   # 10.0%
   ):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.gateway = gateway
     self.ledger = ledger
     self.risk_engine = risk_engine
@@ -96,7 +96,7 @@ class RealTimeShadowReconciler:
       explicit_internal_margin: Decimal | None = None,
   ) -> ShadowReconciliationReport:
     """Executes state reconciliation between local ledger and external broker gateway."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.run_count += 1
     now = datetime.now(timezone.utc)
     audit_id = f"AUD_{uuid.uuid4().hex[:10]}"

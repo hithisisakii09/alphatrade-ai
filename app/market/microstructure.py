@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
 from typing import Any
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 
 
@@ -150,7 +150,7 @@ def compute_micro_price(
 
 def analyze_order_book(book: OrderBookDepth) -> MicrostructureSnapshot:
   """Analyzes an order book snapshot and produces structured microstructure diagnostics."""
-  assert_paper_mode()
+  assert_safe_execution_mode()
   best_b = book.best_bid
   best_a = book.best_ask
   mid = book.mid_price
@@ -195,7 +195,7 @@ class MicrostructureLiquidityGate:
       max_spread_multiplier: Decimal = Decimal("3.00"),  # Defer if spread > 3x (15 bps)
       min_top_depth_shares: int = 25,
   ):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.baseline_spread_bps = to_decimal(baseline_spread_bps)
     self.max_spread_multiplier = to_decimal(max_spread_multiplier)
     self.max_allowed_spread_bps = (
@@ -214,7 +214,7 @@ class MicrostructureLiquidityGate:
     Returns:
       (is_approved, reason_code, details)
     """
-    assert_paper_mode()
+    assert_safe_execution_mode()
     details: dict[str, Any] = {
         "symbol": snapshot.symbol,
         "spread_bps": str(snapshot.spread_bps),

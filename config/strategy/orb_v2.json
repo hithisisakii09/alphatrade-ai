@@ -128,7 +128,7 @@
     },
     "NANO_5K": {
       "reference_capital": "5000.00",
-      "max_risk_per_trade_pct": "0.02",
+      "max_risk_per_trade_pct": "0.05",
       "max_daily_loss_pct": "0.05",
       "max_capital_deployed_pct": "0.80",
       "max_single_position_pct": "0.80",
@@ -139,7 +139,7 @@
       "max_stop_pct": "0.0500",
       "trailing_activation_pct": "0.0300",
       "trailing_drop_pct": "0.0150",
-      "max_cost_to_risk_ratio": "0.20",
+      "max_cost_to_risk_ratio": "0.50",
       "require_portfolio_var_cap": false,
       "max_portfolio_var_95_pct": "0.025",
       "require_participation_rate_cap": false,

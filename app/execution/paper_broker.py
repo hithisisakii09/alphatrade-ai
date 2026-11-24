@@ -7,7 +7,7 @@ import uuid
 import logging
 from app.core.database import Session
 from app.core.database import FillRecord, OrderRecord, PositionRecord
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, to_decimal
 from app.execution.costs import NSECostEngine
 from app.portfolio.ledger import PortfolioLedger
@@ -40,7 +40,7 @@ class PaperBroker:
       risk_engine: RiskEngine,
       notification_service: Any = None,
   ):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.db = db
     self.ledger = ledger
     self.cost_engine = cost_engine

@@ -14,7 +14,7 @@ from enum import Enum
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_price, to_decimal
 from app.data.models import CandleBar
 from app.market.regime import RegimeState
@@ -42,7 +42,7 @@ class EnsembleSignal:
   metadata: dict[str, Any] = field(default_factory=dict)
 
   def __post_init__(self):
-    assert_paper_mode()
+    assert_safe_execution_mode()
 
   def to_dict(self) -> dict[str, Any]:
     return {
@@ -64,7 +64,7 @@ class AbstractAlphaStrategy(ABC):
   """Abstract base class for all institutional alpha sub-strategies."""
 
   def __init__(self, strategy_id: str, strategy_type: StrategyType):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.strategy_id = strategy_id
     self.strategy_type = strategy_type
 

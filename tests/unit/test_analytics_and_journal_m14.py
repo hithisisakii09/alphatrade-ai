@@ -187,42 +187,52 @@ def test_generate_trade_journal_csv():
   assert win_row["mfe_r"] == "2.4000"
 
 
-def test_m14_api_routes_integration(monkeypatch):
+def test_m14_api_routes_integration(monkeypatch=None):
   from app.api import orders
   snapshot_db = _setup_test_db()
-  monkeypatch.setattr(orders, "_SessionLocal", lambda: snapshot_db)
-  from fastapi import FastAPI
-  app = FastAPI()
-  from app.api.deps import require_api_key
-  app.dependency_overrides[require_api_key] = lambda: None
-  app.include_router(router)
-  client = TestClient(app)
+  orig_session = getattr(orders, "_SessionLocal")
+  if monkeypatch is not None:
+    monkeypatch.setattr(orders, "_SessionLocal", lambda: snapshot_db)
+  else:
+    setattr(orders, "_SessionLocal", lambda: snapshot_db)
 
-  # 1. Snapshots endpoint
-  resp_snap = client.get("/portfolio/snapshots?limit=5")
-  assert resp_snap.status_code == 200
-  data_snap = resp_snap.json()
-  assert "snapshots" in data_snap
-  assert isinstance(data_snap["snapshots"], list)
-  assert Decimal(data_snap["snapshots"][0]["realized_pnl_today_inr"]) == Decimal("-120.00")
+  try:
+    from fastapi import FastAPI
+    app = FastAPI()
+    from app.api.deps import require_api_key
+    app.dependency_overrides[require_api_key] = lambda: None
+    app.include_router(router)
+    client = TestClient(app)
 
-  # 2. Analytics endpoint
-  resp_ana = client.get("/reports/analytics")
-  assert resp_ana.status_code == 200
-  data_ana = resp_ana.json()
-  assert "total_trades" in data_ana
-  assert "win_rate_pct" in data_ana
-  assert "sector_breakdown" in data_ana
+    # 1. Snapshots endpoint
+    resp_snap = client.get("/portfolio/snapshots?limit=5")
+    assert resp_snap.status_code == 200
+    data_snap = resp_snap.json()
+    assert "snapshots" in data_snap
+    assert isinstance(data_snap["snapshots"], list)
+    assert Decimal(data_snap["snapshots"][0]["realized_pnl_today_inr"]) == Decimal("-120.00")
 
-  # 3. Journal JSON endpoint
-  resp_jnl = client.get("/reports/journal")
-  assert resp_jnl.status_code == 200
-  data_jnl = resp_jnl.json()
-  assert "journal" in data_jnl
-  assert "summary" in data_jnl
+    # 2. Analytics endpoint
+    resp_ana = client.get("/reports/analytics")
+    assert resp_ana.status_code == 200
+    data_ana = resp_ana.json()
+    assert "total_trades" in data_ana
+    assert "win_rate_pct" in data_ana
+    assert "sector_breakdown" in data_ana
 
-  # 4. Journal CSV endpoint
-  resp_csv = client.get("/reports/journal.csv")
-  assert resp_csv.status_code == 200
-  assert resp_csv.headers["content-type"].startswith("text/csv")
-  assert "position_id" in resp_csv.text
+    # 3. Journal JSON endpoint
+    resp_jnl = client.get("/reports/journal")
+    assert resp_jnl.status_code == 200
+    data_jnl = resp_jnl.json()
+    assert "journal" in data_jnl
+    assert "summary" in data_jnl
+
+    # 4. Journal CSV endpoint
+    resp_csv = client.get("/reports/journal.csv")
+    assert resp_csv.status_code == 200
+    assert resp_csv.headers["content-type"].startswith("text/csv")
+    assert "position_id" in resp_csv.text
+  finally:
+    if monkeypatch is None:
+      setattr(orders, "_SessionLocal", orig_session)
+

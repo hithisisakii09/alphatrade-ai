@@ -39,6 +39,19 @@ def get_burnin_status():
           "kill_switch_active": _daily_runner.risk_engine.kill_switch_active}
 
 
+@router.post("/system/kill-switch/reset", dependencies=[Depends(require_api_key)])
+def reset_kill_switch():
+  """Resets the risk engine kill switch after operational verification."""
+  _daily_runner.risk_engine.reset_kill_switch()
+  if hasattr(_daily_runner, "watchdog") and _daily_runner.watchdog:
+    _daily_runner.watchdog.is_stalled = False
+    _daily_runner.watchdog.last_tick_time_utc = datetime.now(timezone.utc)
+  return {
+      "status": "RESET",
+      "kill_switch_active": _daily_runner.risk_engine.kill_switch_active,
+  }
+
+
 @router.post("/runner/start", dependencies=[Depends(require_api_key)])
 def start_runner():
   _daily_runner.start()
@@ -189,5 +202,10 @@ def get_dashboard_html():
   dash_path = os.path.join(base, "dashboard/index.html")
   if os.path.exists(dash_path):
     with open(dash_path, "r", encoding="utf-8") as f:
-      return f.read()
+      html = f.read()
+    api_key = os.environ.get("ALPHATRADE_API_KEY", "").strip()
+    injection = f'<script>window.ALPHATRADE_API_KEY = "{api_key}";</script>'
+    if "</head>" in html:
+      html = html.replace("</head>", f"{injection}\n</head>", 1)
+    return HTMLResponse(content=html)
   return "<h1>AlphaTrade AI v2.0 Read-Only Dashboard</h1>"

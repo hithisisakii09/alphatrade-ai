@@ -30,7 +30,7 @@ class FeedWatchdog:
     self.on_stall_callback = on_stall_callback
     self.on_recovery_callback = on_recovery_callback
     self.calendar = calendar or NSECalendar()
-    self.last_tick_time_utc: datetime | None = None
+    self.last_tick_time_utc: datetime | None = datetime.now(timezone.utc)
     self.is_stalled: bool = False
     self.stall_event_count: int = 0
     self.last_alert_time_utc: datetime | None = None

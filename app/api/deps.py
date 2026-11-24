@@ -342,6 +342,12 @@ def startup_lifespan() -> None:
   """Executes on FastAPI application startup."""
   logger.info("AlphaTrade AI v2.0 Lifespan Startup: Starting daily runner and registering gateways.")
   initialize_runtime()
+  if _daily_runner.live_gateway and not _daily_runner.live_gateway.connected:
+    try:
+      _daily_runner.live_gateway.connect()
+      logger.info("LiveAngelSmartAPIGateway successfully connected on startup.")
+    except Exception as exc:
+      logger.warning("Live gateway connection deferred: %s", exc)
   if not _daily_runner.is_running:
     _daily_runner.start()
 

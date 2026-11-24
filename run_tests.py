@@ -3,6 +3,8 @@
 from pathlib import Path
 import os
 os.environ["ALPHATRADE_TESTING"] = "1"
+os.environ["ALPHATRADE_EXECUTION_MODE"] = "PAPER"
+os.environ["ALPHATRADE_LIVE_CONFIRMATION"] = ""
 os.environ["DISCORD_WEBHOOK_URL"] = ""
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TELEGRAM_CHAT_ID"] = ""

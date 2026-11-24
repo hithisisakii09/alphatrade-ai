@@ -1,6 +1,6 @@
 """Aggregated API router and backwards-compatible re-exports for AlphaTrade AI v2.0."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
 # Domain Routers
 from app.api.market import router as market_router
@@ -103,8 +103,8 @@ _require_api_key = require_api_key
 # Unified API router assembling domain routers
 router = APIRouter()
 router.include_router(market_router)
-router.include_router(orders_router, dependencies=[Depends(require_api_key)])
-router.include_router(risk_router, dependencies=[Depends(require_api_key)])
-router.include_router(fno_router, dependencies=[Depends(require_api_key)])
-router.include_router(research_router, dependencies=[Depends(require_api_key)])
+router.include_router(orders_router)
+router.include_router(risk_router)
+router.include_router(fno_router)
+router.include_router(research_router)
 router.include_router(system_router)

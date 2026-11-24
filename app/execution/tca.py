@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
 from typing import Any
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 
 
@@ -113,7 +113,7 @@ def compute_implementation_shortfall(
     timestamp_utc: datetime | None = None,
 ) -> ImplementationShortfallBreakdown:
   """Computes institutional Perold (1988) Implementation Shortfall attribution."""
-  assert_paper_mode()
+  assert_safe_execution_mode()
   now = timestamp_utc or datetime.now(timezone.utc)
   side_clean = side.upper()
   side_mult = Decimal("1") if side_clean == "BUY" else Decimal("-1")

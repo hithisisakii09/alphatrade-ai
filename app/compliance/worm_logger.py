@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from app.core.clock import to_ist
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import to_decimal
 
 logger = logging.getLogger("WORMTradeLogger")
@@ -105,7 +105,7 @@ class SEBIWORMTradeLogger:
   """Thread-safe append-only WORM trade logger with SHA-256 cryptographic chain integrity."""
 
   def __init__(self, log_dir: str = ".audit", log_filename: str = "sebi_worm_audit.log"):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.log_dir = log_dir
     os.makedirs(self.log_dir, exist_ok=True)
     self.log_path = os.path.join(self.log_dir, log_filename)
@@ -156,7 +156,7 @@ class SEBIWORMTradeLogger:
       custom_timestamp_utc: datetime | None = None,
   ) -> AuditEntry:
     """Atomically appends a tamper-evident audit record to the WORM log."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     with self._lock:
       seq_num = len(self._chain) + 1
       prev_hash = self._chain[-1].entry_hash if self._chain else GENESIS_HASH
@@ -234,7 +234,7 @@ class SEBIWORMTradeLogger:
 
   def verify_chain(self) -> AuditChainVerificationResult:
     """Verifies complete cryptographic integrity from genesis block to current tip."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     t0 = time.time()
     with self._lock:
       if not self._chain:
@@ -300,13 +300,13 @@ class SEBIWORMTradeLogger:
 
   def get_recent_entries(self, limit: int = 20) -> list[dict[str, Any]]:
     """Returns the most recent N audit records for dashboard and API."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     with self._lock:
       return [e.to_dict() for e in self._chain[-limit:]]
 
   def get_stats(self) -> dict[str, Any]:
     """Returns audit log telemetry and verification state."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     verification = self.verify_chain()
     tip = self._chain[-1].entry_hash if self._chain else ""
     return {

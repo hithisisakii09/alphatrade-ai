@@ -17,7 +17,7 @@ from typing import Any
 import uuid
 
 from app.core.clock import to_ist
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_price, to_decimal
 from app.data.streaming import StreamingTickPacket
 from app.market.microstructure import (
@@ -83,7 +83,7 @@ class StreamingTickBreakoutDetector:
       entry_start_ist: str = "09:30:00",
       entry_cutoff_ist: str = "14:30:00",
   ):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.liquidity_gate = liquidity_gate or MicrostructureLiquidityGate()
     self.allowed_regimes = allowed_regimes or ["BULL", "NEUTRAL"]
     self.entry_start = time.fromisoformat(entry_start_ist)
@@ -118,7 +118,7 @@ class StreamingTickBreakoutDetector:
     Returns:
       (signal, reason_code)
     """
-    assert_paper_mode()
+    assert_safe_execution_mode()
     t_start = arrival_time or pytime.time()
     sym = depth.symbol
 

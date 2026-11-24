@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from app.core.clock import to_ist
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class WebhookNotificationService:
       telegram_bot_token: str | None = None,
       telegram_chat_id: str | None = None,
   ):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.discord_webhook_url = discord_webhook_url or os.environ.get("DISCORD_WEBHOOK_URL")
     self.telegram_bot_token = telegram_bot_token or os.environ.get("TELEGRAM_BOT_TOKEN")
     self.telegram_chat_id = telegram_chat_id or os.environ.get("TELEGRAM_CHAT_ID")

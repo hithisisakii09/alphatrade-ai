@@ -19,7 +19,7 @@ import time
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_price, to_decimal
 
 logger = logging.getLogger("DisasterRecovery")
@@ -94,7 +94,7 @@ class HotStateSnapshotManager:
   """Manages atomic snapshot persistence, SHA-256 integrity, and zero-downtime state rehydration."""
 
   def __init__(self, snapshot_dir: str = ".cache/snapshots"):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.snapshot_dir = snapshot_dir
     os.makedirs(self.snapshot_dir, exist_ok=True)
     self.latest_snapshot_path = os.path.join(self.snapshot_dir, "hot_state_latest.json")
@@ -118,7 +118,7 @@ class HotStateSnapshotManager:
       broker_positions: dict[str, int] | None = None,
   ) -> StateSnapshot:
     """Atomically serializes and persists a verifiable hot state snapshot."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     now_utc = datetime.now(timezone.utc)
     snap_id = f"SNAP_{session_date}_{int(now_utc.timestamp())}_{uuid.uuid4().hex[:6]}"
 
@@ -182,7 +182,7 @@ class HotStateSnapshotManager:
 
   def load_latest_snapshot(self) -> StateSnapshot | None:
     """Reads and cryptographically verifies the latest state snapshot from disk."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     if not os.path.exists(self.latest_snapshot_path):
       return None
 
@@ -206,7 +206,7 @@ class HotStateSnapshotManager:
       reconciler: Any | None = None,
   ) -> RehydrationReport:
     """Restores runtime state from the verified hot snapshot and runs broker reconciliation."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     t0 = time.time()
     snapshot = self.load_latest_snapshot()
 
@@ -259,7 +259,7 @@ class HotStateSnapshotManager:
 
   def get_telemetry(self) -> dict[str, Any]:
     """Returns disaster recovery diagnostics and snapshot health."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     snapshot_exists = os.path.exists(self.latest_snapshot_path)
     snapshot_age_sec = (time.time() - self.last_snapshot_time) if snapshot_exists else 0.0
 
@@ -277,7 +277,7 @@ class IntradayTickReplayer:
   """Replays intraday candle bars deterministically to audit state fidelity after disaster recovery."""
 
   def __init__(self):
-    assert_paper_mode()
+    assert_safe_execution_mode()
 
   def replay_and_compare(
       self,
@@ -285,7 +285,7 @@ class IntradayTickReplayer:
       rehydrated_positions: list[dict[str, Any]],
   ) -> dict[str, Any]:
     """Replays bars and verifies theoretical parity with rehydrated state."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     theoretical_symbols = {getattr(b, "symbol", "") for b in historical_bars}
     rehydrated_symbols = {p.get("symbol", "") for p in rehydrated_positions}
 

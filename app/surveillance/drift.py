@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 from app.risk.engine import RiskEngine
 
@@ -298,7 +298,7 @@ class StatisticalDriftEngine:
         cusum_threshold: Decimal = Decimal("2.50"),
         cusum_delta: Decimal = Decimal("0.10"),
     ):
-        assert_paper_mode()
+        assert_safe_execution_mode()
         self.baseline = baseline or BaselineDistribution.default_m20_baseline()
         self.cusum = CUSUMDetector(
             reference_return=self.baseline.mean_r,

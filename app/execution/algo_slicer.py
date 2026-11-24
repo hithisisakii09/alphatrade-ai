@@ -18,7 +18,7 @@ import math
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 from app.execution.gateway import BrokerGateway, BrokerOrderRequest, BrokerOrderResponse
 from app.execution.tca import (
@@ -86,7 +86,7 @@ class ExecutionAlgorithm(ABC):
   """Abstract Execution Algorithm managing child order schedules and fills."""
 
   def __init__(self, parent_request: ParentOrderRequest):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.parent = parent_request
     self.status: str = "ACTIVE"  # "ACTIVE", "COMPLETED", "ABORTED"
     self.abort_reason: str | None = None
@@ -144,7 +144,7 @@ class ExecutionAlgorithm(ABC):
 
   def check_abort_condition(self, current_price: Decimal) -> tuple[bool, str]:
     """Evaluates whether adverse price movement exceeds max slippage tolerance."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     curr_p = to_decimal(current_price)
     arr_p = to_decimal(self.parent.arrival_price)
     if arr_p <= Decimal("0.00"):
@@ -188,7 +188,7 @@ class ExecutionAlgorithm(ABC):
       interval_twap: Decimal | None = None,
   ) -> ImplementationShortfallBreakdown:
     """Computes comprehensive Post-Trade Implementation Shortfall."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     dec_p = self.parent.decision_price if self.parent.decision_price > Decimal("0") else self.parent.arrival_price
     return compute_implementation_shortfall(
         symbol=self.parent.symbol,
@@ -332,7 +332,7 @@ class AlgoExecutionCoordinator:
       self,
       liquidity_gate: MicrostructureLiquidityGate | None = None,
   ):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.liquidity_gate = liquidity_gate or MicrostructureLiquidityGate()
     self.active_algorithms: dict[str, ExecutionAlgorithm] = {}
     self.completed_tca_reports: list[ImplementationShortfallBreakdown] = []
@@ -351,7 +351,7 @@ class AlgoExecutionCoordinator:
       current_price: Decimal | None = None,
   ) -> BrokerOrderResponse | None:
     """Evaluates pre-trade microstructure and executes the next pending child slice."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     algo = self.active_algorithms.get(parent_order_id)
     if not algo or algo.status != "ACTIVE":
       return None

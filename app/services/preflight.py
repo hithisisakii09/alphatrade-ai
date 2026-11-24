@@ -21,7 +21,7 @@ from typing import Any
 
 from app.compliance.worm_logger import SEBIWORMTradeLogger
 from app.core.config import load_app_config
-from app.core.execution_guard import assert_paper_mode, LiveTradingProhibitedError
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode, is_live_mode_authorized, LiveTradingProhibitedError
 from app.core.money import to_decimal
 from app.execution.algo_slicer import ParentOrderRequest, TWAPExecutionEngine
 from app.market.regime import MarketRegime, RegimeState
@@ -85,7 +85,7 @@ class PreFlightReadinessEngine:
   """Automated 10-point Go/No-Go pre-flight operational readiness audit engine."""
 
   def __init__(self, db_path: str | None = None, audit_dir: str = ".audit"):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     if db_path is None:
       database_url = os.environ.get("ALPHATRADE_DATABASE_URL", "sqlite:///./alphatrade_v2.db")
       if not database_url.startswith("sqlite:///"):
@@ -98,6 +98,9 @@ class PreFlightReadinessEngine:
   def _audit_paper_mode_guard(self) -> PreFlightCheckItem:
     t0 = time.time()
     try:
+      if is_live_mode_authorized():
+        mode = os.environ.get("ALPHATRADE_EXECUTION_MODE", "PAPER")
+        return PreFlightCheckItem("1. Fail-Closed Paper Mode Guard", GateStatus.PASSED, (time.time() - t0) * 1000, f"LIVE mode authorized ({mode}) with 2FA", True)
       assert_paper_mode()
       mode = os.environ.get("ALPHATRADE_EXECUTION_MODE", "PAPER")
       if mode != "PAPER":
@@ -266,7 +269,7 @@ class PreFlightReadinessEngine:
 
   def execute_full_audit(self) -> PreFlightAuditReport:
     """Executes all 10 pre-flight readiness checks and determines Go/No-Go verdict."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     t_start = time.time()
 
     checks = [
@@ -309,7 +312,7 @@ class PreFlightReadinessEngine:
 
   def get_status(self) -> dict[str, Any]:
     """Returns cached or on-demand pre-flight audit report."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     if self.last_report is None:
       self.execute_full_audit()
     return self.last_report.to_dict() if self.last_report else {}

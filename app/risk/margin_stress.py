@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
 from typing import Any
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 
 
@@ -95,7 +95,7 @@ class IntradayMarginStressEngine:
       vol_expansion_multiplier: Decimal = Decimal("1.50"),
       liquidity_haircut_pct: Decimal = Decimal("0.0020"),
   ):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.base_margin_rate = to_decimal(base_margin_rate)
     self.max_stressed_utilization_pct = to_decimal(max_stressed_utilization_pct)
     self.gap_shock_pct = to_decimal(gap_shock_pct)
@@ -124,7 +124,7 @@ class IntradayMarginStressEngine:
     Returns:
         IntradayMarginStressReport
     """
-    assert_paper_mode()
+    assert_safe_execution_mode()
     equity = to_decimal(total_equity_inr)
     cash = to_decimal(available_cash_inr)
 

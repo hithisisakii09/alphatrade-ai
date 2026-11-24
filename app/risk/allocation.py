@@ -16,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
 import sqlite3
 from typing import Any
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 from app.risk.var import (
     NSE_SESSION_MINUTES,
@@ -307,7 +307,7 @@ class RiskParityAllocator:
   """Institutional Dynamic Risk Parity & Capital Allocator for NSE Equities."""
 
   def __init__(self, db_path: str = "./alphatrade_v2.db"):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.db_path = db_path
 
   def get_minute_returns(
@@ -408,7 +408,7 @@ class RiskParityAllocator:
     Returns:
         PortfolioAllocationReport
     """
-    assert_paper_mode()
+    assert_safe_execution_mode()
     total_cap = to_decimal(total_capital_inr)
     deployable_cap = round_paise(total_cap * to_decimal(deployable_pct))
     n = len(symbols)

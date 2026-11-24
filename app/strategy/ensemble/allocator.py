@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_price, to_decimal
 from app.data.models import CandleBar
 from app.market.regime import MarketRegime, RegimeState
@@ -76,7 +76,7 @@ class MetaStrategyEnsemble:
   }
 
   def __init__(self, strategies: list[AbstractAlphaStrategy] | None = None):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     if strategies is not None:
       self.strategies = {s.strategy_id: s for s in strategies}
     else:
@@ -88,7 +88,7 @@ class MetaStrategyEnsemble:
 
   def compute_dynamic_weights(self, regime_state: RegimeState | None) -> dict[str, Decimal]:
     """Computes continuous strategy weights by weighting regime matrices with posterior probabilities."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     if not regime_state:
       # Default equal-ish neutral weights
       return {
@@ -138,7 +138,7 @@ class MetaStrategyEnsemble:
       **kwargs: Any,
   ) -> list[SynthesizedEnsembleOrder]:
     """Runs all registered strategies, aggregates signals, resolves conflicts, and produces final orders."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     dynamic_weights = self.compute_dynamic_weights(regime_state)
 
     raw_signals: list[EnsembleSignal] = []
@@ -215,7 +215,7 @@ class MetaStrategyEnsemble:
 
   def get_telemetry(self, regime_state: RegimeState | None = None) -> dict[str, Any]:
     """Returns ensemble status, registered strategies, and active regime weights."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     weights = self.compute_dynamic_weights(regime_state)
     return {
         "registered_strategies_count": len(self.strategies),

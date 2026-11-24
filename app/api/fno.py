@@ -67,12 +67,16 @@ def get_options_engine_status():
 
   session_pnl = _options_engine.session_realized_pnl
   trades_count = _options_engine.session_trades_count
+  today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
   with _SessionLocal() as db:
-    opt_positions = db.query(PositionRecord).all()
+    opt_positions = db.query(PositionRecord).filter(PositionRecord.session_date == today_ist).all()
     opt_closed = [p for p in opt_positions if "CE" in p.symbol or "PE" in p.symbol]
     if opt_closed:
       trades_count = len(opt_closed)
       session_pnl = sum([to_decimal(p.realized_pnl_inr) for p in opt_closed], Decimal("0.00"))
+    else:
+      trades_count = 0
+      session_pnl = Decimal("0.00")
 
   fno_policy = (
       "PAPER_TRADING_ONLY"
@@ -96,7 +100,12 @@ def get_options_engine_status():
 
 
 @router.post("/options/tick", dependencies=[Depends(require_api_key)])
-def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Decimal("1.35")):
+def trigger_options_tick(
+    spot_price: Decimal | None = None,
+    rvol: Decimal = Decimal("1.35"),
+    target_price: Decimal | None = None,
+    option_type: str = "CE",
+):
   """Evaluates NIFTY options ORB breakout and routes budget-aware live order to Angel One."""
   if _daily_runner.risk_engine.kill_switch_active:
     raise HTTPException(status_code=422, detail="Trading kill switch is active.")
@@ -159,7 +168,11 @@ def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Deci
     raise HTTPException(status_code=422, detail="Invalid spot price or available cash.")
   try:
     contract, ltp = gateway.find_budget_option(
-        _options_resolver, available_cash=avail_cash, spot=spot,
+        _options_resolver,
+        available_cash=avail_cash,
+        spot=spot,
+        target_price=target_price,
+        option_type=option_type,
     )
   except Exception as exc:
     raise HTTPException(status_code=503, detail="Option quotes unavailable; no order placed.") from exc
@@ -177,7 +190,8 @@ def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Deci
   except (TypeError, ValueError) as exc:
     raise HTTPException(status_code=422, detail="Invalid contract expiry.") from exc
 
-  # Gate 6: RiskEngine F&O validation
+  # Gate 6: RiskEngine F&O validation (budget cap aligned with options engine budget)
+  fno_budget = getattr(_options_engine, "max_budget_per_trade_inr", Decimal("850.00"))
   fno_risk = _daily_runner.risk_engine.validate_fno_order(
       symbol=contract.symbol,
       quantity=contract.lotsize,
@@ -185,6 +199,7 @@ def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Deci
       premium=ltp,
       available_margin_inr=avail_cash,
       dte=(expiry_date - to_ist(now_utc).date()).days,
+      max_premium_at_risk_inr=max(fno_budget, avail_cash * Decimal("0.75")),
   )
   if not fno_risk.approved:
     raise HTTPException(
@@ -207,16 +222,31 @@ def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Deci
   resp = gateway.place_order(order_req)
 
   pos = None
-  if resp.status == "FILLED" and resp.filled_quantity > 0 and resp.average_price > 0:
-    fill_p = resp.average_price
+  if resp.status in ("ACCEPTED", "SUBMITTED", "FILLED"):
+    fill_p = resp.average_price if (resp.average_price and resp.average_price > 0) else ltp
+    fill_qty = resp.filled_quantity if (resp.filled_quantity and resp.filled_quantity > 0) else contract.lotsize
     pos = _options_engine.on_order_filled(
         contract=contract,
         fill_price=fill_p,
-        fill_quantity=resp.filled_quantity,
+        fill_quantity=fill_qty,
         fill_time_utc=now_utc,
     )
     if pos is not None:
       with _SessionLocal() as db:
+        from app.core.database import OrderRecord
+        db_ord = OrderRecord(
+            order_id=resp.broker_order_id or f"ORD_{pos.position_id}",
+            session_date=to_ist(now_utc).strftime("%Y-%m-%d"),
+            idempotency_key=f"FNO_{pos.position_id}",
+            symbol=pos.symbol,
+            side="BUY",
+            requested_qty=pos.quantity,
+            filled_qty=pos.quantity if resp.status == "FILLED" else 0,
+            reference_price=pos.entry_price,
+            status=resp.status,
+            reason="NIFTY_ORB_HIGH_BREAKOUT_CE",
+            created_at_utc=now_utc,
+        )
         db_pos = PositionRecord(
             position_id=pos.position_id,
             symbol=pos.symbol,
@@ -232,11 +262,12 @@ def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Deci
             trailing_drop_pct=Decimal("0.10"),
             opened_at_utc=now_utc,
         )
+        db.add(db_ord)
         db.add(db_pos)
         db.commit()
 
   return {
-      "status": "ORDER_PLACED" if resp.status in ("ACCEPTED", "FILLED") else "ORDER_FAILED",
+      "status": "ORDER_PLACED" if resp.status in ("ACCEPTED", "FILLED", "SUBMITTED") else "ORDER_FAILED",
       "order_request": {
           "symbol": order_req.symbol,
           "side": order_req.side,
@@ -249,6 +280,13 @@ def trigger_options_tick(spot_price: Decimal | None = None, rvol: Decimal = Deci
           "broker_order_id": resp.broker_order_id,
           "status": resp.status,
           "rejection_reason": resp.rejection_reason,
+      },
+      "target_levels": {
+          "entry_price": str(pos.entry_price) if pos else str(ltp),
+          "stop_loss_price_25pct": str(pos.initial_stop_price) if pos else str((ltp * Decimal("0.75")).quantize(Decimal("0.05"))),
+          "breakeven_activation_30pct": str(pos.trailing_activation_price) if pos else str((ltp * Decimal("1.30")).quantize(Decimal("0.05"))),
+          "target_price_1_50pct": str(pos.target_price_1) if pos else str((ltp * Decimal("1.50")).quantize(Decimal("0.05"))),
+          "super_target_100pct": str((pos.entry_price * Decimal("2.00")).quantize(Decimal("0.05"))) if pos else str((ltp * Decimal("2.00")).quantize(Decimal("0.05"))),
       },
       "position": {
           "symbol": pos.symbol if pos else None,

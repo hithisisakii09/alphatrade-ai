@@ -17,7 +17,7 @@ import logging
 import time
 from typing import Any, Callable
 
-from app.core.execution_guard import assert_paper_mode
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 from app.market.microstructure import OrderBookDepth, OrderBookLevel
 
@@ -107,7 +107,7 @@ class BinaryPacketParser:
   @classmethod
   def parse_packet(cls, buffer: bytes) -> StreamingTickPacket:
     """Parses binary buffer into a StreamingTickPacket."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     if len(buffer) < cls.HEADER_SIZE:
       raise ValueError(f"Buffer too short for binary tick header: {len(buffer)} < {cls.HEADER_SIZE}")
 
@@ -185,7 +185,7 @@ class BinaryPacketParser:
   @classmethod
   def encode_packet(cls, packet: StreamingTickPacket) -> bytes:
     """Encodes a StreamingTickPacket into binary struct for testing and replay simulation."""
-    assert_paper_mode()
+    assert_safe_execution_mode()
     token_bytes = packet.token.encode("ascii")[:25].ljust(25, b"\x00")
     ts_ms = int(packet.exchange_timestamp_utc.timestamp() * 1000)
 
@@ -237,7 +237,7 @@ class LiveOrderBook:
   """Thread-safe live Market-by-Price (MBP) book maintained per instrument token."""
 
   def __init__(self, symbol: str, token: str):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.symbol = symbol
     self.token = token
     self._lock = threading.Lock()
@@ -293,7 +293,7 @@ class StreamingFeedHandler:
   """High-throughput WebSocket streaming feed handler managing live subscriptions."""
 
   def __init__(self):
-    assert_paper_mode()
+    assert_safe_execution_mode()
     self.books: dict[str, LiveOrderBook] = {}  # token -> LiveOrderBook
     self.token_to_symbol: dict[str, str] = {}
     self.symbol_to_token: dict[str, str] = {}
