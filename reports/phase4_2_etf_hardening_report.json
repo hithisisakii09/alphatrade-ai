@@ -1,0 +1,248 @@
+{
+  "study": "PHASE_4_2_ETF_DUAL_MOMENTUM_HARDENING",
+  "dataset_freeze": {
+    "common_sessions": 1242,
+    "holdout_sessions": 497,
+    "inputs_sha256": {
+      "GOLDBEES": "608ff79e5e662a6dc7a5dbaaebab572a04be3dde952c88a03eba927510c90bb8",
+      "JUNIORBEES": "0e783d18ece776587d6537c2e9d2031c7c255c1d53fd8a9b5e8f66213b962fb3",
+      "MID150BEES": "c428b8f98b3aa36560aef50315ab4e527875854ab086211663896cd0b1294ec7",
+      "NIFTYBEES": "b76831e61ac29afe3e201f7f080bf9fe3881e456f0bf521904d8f7e7b3dbc467"
+    },
+    "ranges": [
+      "2021-11-22",
+      "2024-11-19",
+      "2024-11-21",
+      "2026-11-20"
+    ],
+    "train_sessions": 745
+  },
+  "benchmarks": {
+    "NIFTYBEES_BH": {
+      "train": {
+        "trades": 1,
+        "rebalance_periods": 0,
+        "total_return_pct": "30.5022118553757913600",
+        "cagr_pct": 9.304050534421249,
+        "win_pct": "100",
+        "profit_factor": "Infinity",
+        "sharpe": 1.113930473515584,
+        "max_dd_pct": "10.10251651023121585859346831",
+        "ending_equity_inr": "652511.0592768789568",
+        "gross_inr": "154420.92",
+        "friction_inr": "1909.8607231210432",
+        "net_inr": "152511.0592768789568",
+        "gross_bps": "3094.332163858279389237535208",
+        "friction_bps": "38.27035523453089005583911749",
+        "full_exits": 1,
+        "partial_trims": 0,
+        "weighted_friction_bps": "38.27035523453089005583911749",
+        "pct_time_in_cash": "33.97033041791791183046317628"
+      },
+      "holdout": {
+        "trades": 1,
+        "rebalance_periods": 0,
+        "total_return_pct": "9.4571891334014407200",
+        "cagr_pct": 4.631516620238352,
+        "win_pct": "100",
+        "profit_factor": "Infinity",
+        "sharpe": 0.4241895803187598,
+        "max_dd_pct": "14.81821840349447142316809450",
+        "ending_equity_inr": "547285.9456670072036",
+        "gross_inr": "49033.32",
+        "friction_inr": "1747.3743329927964",
+        "net_inr": "47285.9456670072036",
+        "gross_bps": "982.8269484808454425363276090",
+        "friction_bps": "35.02448097638631804295382539",
+        "full_exits": 1,
+        "partial_trims": 0,
+        "weighted_friction_bps": "35.02448097638631804295382539",
+        "pct_time_in_cash": "0.2463012274654105044096598022"
+      }
+    },
+    "STATIC_60_40_BH": {
+      "train": {
+        "trades": 2,
+        "rebalance_periods": 0,
+        "total_return_pct": "35.2190140113995907200",
+        "cagr_pct": 10.608665463937772,
+        "win_pct": "100",
+        "profit_factor": "Infinity",
+        "sharpe": 1.5646000118270222,
+        "max_dd_pct": "7.041862031824670577702671733",
+        "ending_equity_inr": "676095.0700569979536",
+        "gross_inr": "89052.32",
+        "friction_inr": "1004.7849715010232",
+        "net_inr": "88047.5350284989768",
+        "gross_bps": "3688.446435130022696826273123",
+        "friction_bps": "40.55592077151545435081556214",
+        "full_exits": 2,
+        "partial_trims": 0,
+        "weighted_friction_bps": "40.26416103072276772801665345",
+        "pct_time_in_cash": "33.96136591951267624490038330"
+      },
+      "holdout": {
+        "trades": 2,
+        "rebalance_periods": 0,
+        "total_return_pct": "28.8123089498327502800",
+        "cagr_pct": 13.525077579746302,
+        "win_pct": "100",
+        "profit_factor": "Infinity",
+        "sharpe": 0.8897418522377506,
+        "max_dd_pct": "18.88817255593198211492918191",
+        "ending_equity_inr": "644061.5447491637514",
+        "gross_inr": "73010.865",
+        "friction_inr": "980.0926254181243",
+        "net_inr": "72030.7723745818757",
+        "gross_bps": "3417.396512019913854652897806",
+        "friction_bps": "40.13940522941525374651171860",
+        "full_exits": 2,
+        "partial_trims": 0,
+        "weighted_friction_bps": "39.27614987516972255324946864",
+        "pct_time_in_cash": "0.2065824312868192856161907286"
+      }
+    }
+  },
+  "variants": {
+    "DM1_VOL10_TRAIL8": {
+      "target_vol_ann": "0.10",
+      "trailing_stop_pct": "0.08",
+      "train": {
+        "trades": 5,
+        "rebalance_periods": 0,
+        "total_return_pct": "46.6044926365361002400",
+        "cagr_pct": 13.637525760536962,
+        "win_pct": "60",
+        "profit_factor": "7.929705516793811229982102316",
+        "sharpe": 1.295993329312939,
+        "max_dd_pct": "8.650040734946201596753417733",
+        "ending_equity_inr": "733022.4631826805012",
+        "gross_inr": "48228.868",
+        "friction_inr": "1624.37536346389976",
+        "net_inr": "46604.49263653610024",
+        "gross_bps": "964.8860158268149699513580732",
+        "friction_bps": "35.10675434132881176351053028",
+        "full_exits": 5,
+        "partial_trims": 0,
+        "weighted_friction_bps": "35.22498911864196022534446481",
+        "pct_time_in_cash": "42.49147925193611962817038765"
+      },
+      "holdout": {
+        "trades": 8,
+        "rebalance_periods": 0,
+        "total_return_pct": "40.9325916183900766400",
+        "cagr_pct": 18.756946684477516,
+        "win_pct": "62.5",
+        "profit_factor": "2.716520864025912976760212879",
+        "sharpe": 1.3300290110680892,
+        "max_dd_pct": "18.60837997041326720386174684",
+        "ending_equity_inr": "704662.9580919503832",
+        "gross_inr": "26936.3025",
+        "friction_inr": "1353.4327385062021",
+        "net_inr": "25582.8697614937979",
+        "gross_bps": "717.9279725162320390750530088",
+        "friction_bps": "35.67942583721685279391047768",
+        "full_exits": 8,
+        "partial_trims": 0,
+        "weighted_friction_bps": "34.94751632138549735942222132",
+        "pct_time_in_cash": "37.66152374079236991308781398"
+      },
+      "attribution_holdout": {
+        "gold": {
+          "trades": 4,
+          "wins": 3,
+          "win_rate_pct": 75.0,
+          "net_inr": "291176.26",
+          "gross_inr": "295188.79"
+        },
+        "non_gold": {
+          "trades": 4,
+          "wins": 2,
+          "win_rate_pct": 50.0,
+          "net_inr": "-86513.30",
+          "gross_inr": "-79698.37"
+        }
+      },
+      "gates_holdout": {
+        "status": "FAIL",
+        "checks": {
+          "positive_net": true,
+          "profit_factor_ge_1_25": true,
+          "dd_lower_than_nifty_bh": false,
+          "dd_lower_than_static_60_40": true,
+          "sharpe_higher_than_nifty_bh": true
+        }
+      }
+    },
+    "DM1_VOL12_TRAIL8": {
+      "target_vol_ann": "0.12",
+      "trailing_stop_pct": "0.08",
+      "train": {
+        "trades": 5,
+        "rebalance_periods": 0,
+        "total_return_pct": "48.3437596731533629200",
+        "cagr_pct": 14.086274659944475,
+        "win_pct": "60",
+        "profit_factor": "7.008119143406725917160026123",
+        "sharpe": 1.2415949846452599,
+        "max_dd_pct": "10.12432623241608543891137976",
+        "ending_equity_inr": "741718.7983657668146",
+        "gross_inr": "50134.274",
+        "friction_inr": "1790.51432684663708",
+        "net_inr": "48343.75967315336292",
+        "gross_bps": "964.8860158268149699513580732",
+        "friction_bps": "34.9691918151880789572891953",
+        "full_exits": 5,
+        "partial_trims": 0,
+        "weighted_friction_bps": "34.98782698816539782990447882",
+        "pct_time_in_cash": "38.61200016698941603660254336"
+      },
+      "holdout": {
+        "trades": 8,
+        "rebalance_periods": 0,
+        "total_return_pct": "41.2174613802629644400",
+        "cagr_pct": 18.877155907214128,
+        "win_pct": "62.5",
+        "profit_factor": "2.550876775361991065954769787",
+        "sharpe": 1.2767196314634963,
+        "max_dd_pct": "20.57271455238191412750573937",
+        "ending_equity_inr": "706087.3069013148222",
+        "gross_inr": "27271.93875",
+        "friction_inr": "1511.025387335647225",
+        "net_inr": "25760.913362664352775",
+        "gross_bps": "717.9279725162320390750530088",
+        "friction_bps": "35.31723764200921374386367612",
+        "full_exits": 8,
+        "partial_trims": 0,
+        "weighted_friction_bps": "34.65776883737767992149516493",
+        "pct_time_in_cash": "34.32596511502542447355263243"
+      },
+      "attribution_holdout": {
+        "gold": {
+          "trades": 4,
+          "wins": 3,
+          "win_rate_pct": 75.0,
+          "net_inr": "299231.77",
+          "gross_inr": "303610.94"
+        },
+        "non_gold": {
+          "trades": 4,
+          "wins": 2,
+          "win_rate_pct": 50.0,
+          "net_inr": "-93144.46",
+          "gross_inr": "-85435.43"
+        }
+      },
+      "gates_holdout": {
+        "status": "FAIL",
+        "checks": {
+          "positive_net": true,
+          "profit_factor_ge_1_25": true,
+          "dd_lower_than_nifty_bh": false,
+          "dd_lower_than_static_60_40": false,
+          "sharpe_higher_than_nifty_bh": true
+        }
+      }
+    }
+  }
+}

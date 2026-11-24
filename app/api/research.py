@@ -186,3 +186,21 @@ def get_hyperparameter_optimization_endpoint(
       bayesian_iterations=bayes_iters,
   )
   return res.to_dict()
+
+
+_etf_strategy_instance = None
+
+
+def _get_etf_strategy():
+  global _etf_strategy_instance
+  if _etf_strategy_instance is None:
+    from app.strategy.etf_dual_momentum import ETFDualMomentumStrategy
+    _etf_strategy_instance = ETFDualMomentumStrategy()
+  return _etf_strategy_instance
+
+
+@router.get("/strategy/etf-momentum/status", dependencies=[Depends(require_api_key)])
+def get_etf_momentum_status():
+  """Returns real-time status, target weights, volatility, and trailing-stop levels for Phase 4.1 ETF Dual Momentum."""
+  strat = _get_etf_strategy()
+  return strat.get_current_status()

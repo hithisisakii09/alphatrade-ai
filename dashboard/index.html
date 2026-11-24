@@ -184,31 +184,138 @@
     .pill.ok { background: var(--green-bg); color: var(--green); }
     .pill.warn { background: var(--amber-bg); color: var(--amber); }
     .pill.danger { background: var(--red-bg); color: var(--red); }
+
+    /* High-contrast dark & light themes */
+    body.light-theme {
+      --bg: #FFFFFF;
+      --card: #F1F5F9;
+      --border: #CBD5E1;
+      --text: #0F172A;
+      --muted: #475569;
+    }
+    body.dark-high-contrast {
+      --navy: #000000;
+      --teal: #00FFCC;
+      --bg: #0A0A0A;
+      --card: #141414;
+      --border: #333333;
+      --text: #FFFFFF;
+      --muted: #A0A0A0;
+      --green: #00FF66;
+      --green-bg: #003311;
+      --amber: #FFCC00;
+      --amber-bg: #332600;
+      --red: #FF3333;
+      --red-bg: #330000;
+    }
+
+    /* Responsive mobile layout */
+    @media (max-width: 900px) {
+      header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 1rem;
+        padding: 1rem;
+      }
+      .badge-bar {
+        flex-wrap: wrap;
+        width: 100%;
+        gap: 0.5rem;
+      }
+      .top-controls {
+        flex-direction: column;
+        gap: 1rem;
+        align-items: stretch;
+      }
+      .tabs {
+        overflow-x: auto;
+        white-space: nowrap;
+        padding-bottom: 0.5rem;
+      }
+      .grid {
+        grid-template-columns: 1fr !important;
+      }
+    }
+    @media (max-width: 600px) {
+      header h1 {
+        font-size: 1.1rem;
+      }
+      .tabs button.tab-btn {
+        padding: 0.5rem 0.75rem;
+        font-size: 0.8rem;
+      }
+      .table-container {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+      .btn-exit-all, #btn-emergency-exit, button[onclick*="exitAll"] {
+        width: 100% !important;
+        font-size: 1rem !important;
+        padding: 0.8rem !important;
+        display: block !important;
+      }
+    }
+
+    /* Modal styles */
+    .modal-overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      z-index: 9999;
+    }
+    .modal-card {
+      background: var(--card);
+      color: var(--text);
+      padding: 1.5rem;
+      border-radius: 8px;
+      max-width: 500px;
+      width: 90%;
+      border: 1px solid var(--border);
+      box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+    }
   </style>
 </head>
 <body>
+  <!-- Operator API Key Modal -->
+  <div id="key-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="key-modal-title">
+    <div class="modal-card">
+      <h3 id="key-modal-title" style="margin-bottom:0.75rem;">Operator API Authentication</h3>
+      <p style="font-size:0.9rem; color:var(--muted); margin-bottom:1rem;">Enter your <code>ALPHATRADE_API_KEY</code> to authenticate requests. Key is stored strictly in your browser's <code>sessionStorage</code> and never leaked to the server.</p>
+      <div style="display:flex; gap:10px; margin-bottom:1rem;">
+        <input id="key-input" type="password" placeholder="Enter X-API-Key" style="flex:1; padding:0.6rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="API Key Input" />
+        <button onclick="saveApiKey()" style="padding:0.6rem 1rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer;" aria-label="Save Key">Save</button>
+        <button onclick="closeKeyModal()" style="padding:0.6rem 1rem; border-radius:6px; background:var(--muted); color:#fff; border:none; cursor:pointer;" aria-label="Cancel">Cancel</button>
+      </div>
+      <div id="key-status-msg" style="font-size:0.85rem; color:var(--muted);"></div>
+    </div>
+  </div>
   <header>
     <div>
       <h1>ALPHATRADE AI v2.0 — NSE INTRADAY ORB ENGINE</h1>
       <p id="dashboard-subtitle">Live Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment</p>
     </div>
     <div class="badge-bar">
+      <span id="badge-auth" class="badge paper" onclick="openKeyModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 LOCKED (Click to Authenticate)</span>
       <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: CHECKING...</span>
       <span id="badge-feed" class="badge feed">M0 FEED: ANGEL_SMARTAPI</span>
       <span id="badge-market" class="badge live-dot"><span class="pulse-dot"></span>MARKET: CONNECTED</span>
+      <button id="theme-toggle" class="badge" onclick="toggleTheme()" aria-label="Toggle High-Contrast Theme" style="cursor:pointer; border:1px solid var(--border); background:var(--card); color:var(--text);">🌓 THEME</button>
     </div>
   </header>
 
   <main>
     <div class="top-controls">
-      <div class="tabs">
-        <button class="tab-btn active" onclick="switchView('market', this)">1. Market Overview</button>
-        <button class="tab-btn" onclick="switchView('portfolio', this)">2. Portfolio &amp; Ledger</button>
-        <button class="tab-btn" onclick="switchView('orders', this)">3. Orders &amp; Fills</button>
-        <button class="tab-btn" onclick="switchView('risk', this)">4. Risk &amp; Kill-Switch Monitor</button>
-        <button class="tab-btn" onclick="switchView('runner', this)">5. APScheduler Runner</button>
-        <button class="tab-btn" onclick="switchView('backtest', this)">6. Backtest &amp; Research</button>
-        <button class="tab-btn" onclick="switchView('options', this)">7. F&amp;O Options Engine</button>
+      <div class="tabs" role="tablist" aria-label="Dashboard Sections">
+        <button class="tab-btn active" role="tab" id="tab-1" aria-selected="true" aria-controls="view-market" onclick="switchView('market', this)">1. Market Overview</button>
+        <button class="tab-btn" role="tab" id="tab-2" aria-selected="false" aria-controls="view-portfolio" onclick="switchView('portfolio', this)">2. Portfolio &amp; Ledger</button>
+        <button class="tab-btn" role="tab" id="tab-3" aria-selected="false" aria-controls="view-orders" onclick="switchView('orders', this)">3. Orders &amp; Fills</button>
+        <button class="tab-btn" role="tab" id="tab-4" aria-selected="false" aria-controls="view-risk" onclick="switchView('risk', this)">4. Risk &amp; Kill-Switch Monitor</button>
+        <button class="tab-btn" role="tab" id="tab-5" aria-selected="false" aria-controls="view-runner" onclick="switchView('runner', this)">5. APScheduler Runner</button>
+        <button class="tab-btn" role="tab" id="tab-6" aria-selected="false" aria-controls="view-backtest" onclick="switchView('backtest', this)">6. Backtest &amp; Research</button>
+        <button class="tab-btn" role="tab" id="tab-7" aria-selected="false" aria-controls="view-options" onclick="switchView('options', this)">7. F&amp;O Options Engine</button>
       </div>
       <div class="sync-bar">
         <span id="sync-status">Live polling active (5s)</span>
@@ -1463,25 +1570,115 @@
     }
 
     function switchView(name, btn) {
-      document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.view-panel').forEach(p => {
+        p.classList.remove('active');
+        p.setAttribute('aria-hidden', 'true');
+      });
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
       const targetPanel = document.getElementById('view-' + name);
-      if (targetPanel) targetPanel.classList.add('active');
-      if (btn) btn.classList.add('active');
+      if (targetPanel) {
+        targetPanel.classList.add('active');
+        targetPanel.setAttribute('aria-hidden', 'false');
+      }
+      if (btn) {
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+      }
+    }
+
+    // Keyboard tab navigation (1 - 7)
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      const num = parseInt(e.key, 10);
+      if (num >= 1 && num <= 7) {
+        const tabBtns = document.querySelectorAll('.tabs button.tab-btn');
+        if (tabBtns[num - 1]) tabBtns[num - 1].click();
+      }
+    });
+
+    // Theme toggle
+    function toggleTheme() {
+      document.body.classList.toggle('dark-high-contrast');
+      const isDark = document.body.classList.contains('dark-high-contrast');
+      sessionStorage.setItem('ALPHATRADE_THEME', isDark ? 'dark' : 'light');
+    }
+
+    // Restore theme on load
+    if (sessionStorage.getItem('ALPHATRADE_THEME') === 'dark') {
+      document.body.classList.add('dark-high-contrast');
+    }
+
+    // Client-side API Key Management
+    function getStoredApiKey() {
+      return sessionStorage.getItem('ALPHATRADE_API_KEY') || localStorage.getItem('ALPHATRADE_API_KEY') || '';
+    }
+
+    function updateAuthBadge(locked) {
+      const badge = document.getElementById('badge-auth');
+      if (!badge) return;
+      if (locked) {
+        badge.className = 'badge paper';
+        badge.innerHTML = '🔒 LOCKED (401 - Click to Authenticate)';
+      } else {
+        badge.className = 'badge live';
+        badge.innerHTML = '🔓 UNLOCKED';
+      }
+    }
+
+    function openKeyModal() {
+      const modal = document.getElementById('key-modal');
+      if (modal) modal.style.display = 'flex';
+      const inp = document.getElementById('key-input');
+      if (inp) {
+        inp.value = getStoredApiKey();
+        inp.focus();
+      }
+    }
+
+    function closeKeyModal() {
+      const modal = document.getElementById('key-modal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function saveApiKey() {
+      const inp = document.getElementById('key-input');
+      const val = inp ? inp.value.trim() : '';
+      if (val) {
+        sessionStorage.setItem('ALPHATRADE_API_KEY', val);
+        updateAuthBadge(false);
+        closeKeyModal();
+        if (typeof refreshAll === 'function') refreshAll();
+      } else {
+        sessionStorage.removeItem('ALPHATRADE_API_KEY');
+        updateAuthBadge(true);
+      }
+    }
+
+    // Initialize badge state on load
+    if (getStoredApiKey()) {
+      updateAuthBadge(false);
     }
 
     // ---------------------------------------------------------------------------
-    // API helpers — always sends X-API-Key if configured via meta tag or window var
+    // API helpers — sends X-API-Key from sessionStorage
     // ---------------------------------------------------------------------------
     function _getApiHeaders() {
-      const key = window.ALPHATRADE_API_KEY || localStorage.getItem('ALPHATRADE_API_KEY') || '';
+      const key = getStoredApiKey();
       return key ? {'X-API-Key': key} : {};
     }
 
     async function fetchJson(endpoint) {
       try {
         const resp = await fetch(endpoint, {headers: _getApiHeaders()});
+        if (resp.status === 401) {
+          updateAuthBadge(true);
+          return null;
+        }
         if (!resp.ok) return null;
+        if (getStoredApiKey()) updateAuthBadge(false);
         return await resp.json();
       } catch (e) {
         console.warn('Fetch failed for', endpoint, e);
@@ -1496,7 +1693,11 @@
           headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
           body: body !== undefined ? JSON.stringify(body) : undefined,
         });
-        if (!resp.ok) return null;
+        if (resp.status === 401) {
+          updateAuthBadge(true);
+          return null;
+        }
+        if (getStoredApiKey()) updateAuthBadge(false);
         return await resp.json();
       } catch (e) {
         console.warn('POST failed for', endpoint, e);
