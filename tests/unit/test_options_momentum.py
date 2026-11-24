@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone, time
 from decimal import Decimal
+import httpx
 import pytest
 
 from app.data.option_chain import AngelOptionChainResolver, OptionContract
@@ -9,6 +10,65 @@ from app.strategy.options_momentum import (
     OptionPositionTracker,
     NiftyOptionsMomentumEngine,
 )
+
+
+@pytest.fixture(autouse=True)
+def mock_scrip_master_network(monkeypatch):
+  """Mocks Angel One Scrip Master HTTP calls so offline unit tests never make live network/SSL requests."""
+  sample_scrip = [
+      {
+          "symbol": "NIFTY23NOV2624350CE",
+          "token": "64413",
+          "name": "NIFTY",
+          "strike": 2435000.0,
+          "lotsize": "65",
+          "expiry": "23NOV2026",
+          "instrumenttype": "OPTIDX",
+          "exch_seg": "NFO",
+          "tick_size": 5.0,
+      },
+      {
+          "symbol": "NIFTY23NOV2624300CE",
+          "token": "64412",
+          "name": "NIFTY",
+          "strike": 2430000.0,
+          "lotsize": "65",
+          "expiry": "23NOV2026",
+          "instrumenttype": "OPTIDX",
+          "exch_seg": "NFO",
+          "tick_size": 5.0,
+      },
+      {
+          "symbol": "NIFTY23NOV2624400CE",
+          "token": "64414",
+          "name": "NIFTY",
+          "strike": 2440000.0,
+          "lotsize": "65",
+          "expiry": "23NOV2026",
+          "instrumenttype": "OPTIDX",
+          "exch_seg": "NFO",
+          "tick_size": 5.0,
+      },
+      {
+          "symbol": "NIFTY23NOV2624300PE",
+          "token": "64415",
+          "name": "NIFTY",
+          "strike": 2430000.0,
+          "lotsize": "65",
+          "expiry": "23NOV2026",
+          "instrumenttype": "OPTIDX",
+          "exch_seg": "NFO",
+          "tick_size": 5.0,
+      },
+  ]
+  orig_get = httpx.Client.get
+
+  def fake_get(self, url, *args, **kwargs):
+    if "OpenAPIScripMaster" in str(url) or "margincalculator" in str(url):
+      return httpx.Response(200, json=sample_scrip, request=httpx.Request("GET", str(url)))
+    return orig_get(self, url, *args, **kwargs)
+
+  monkeypatch.setattr(httpx.Client, "get", fake_get)
 
 
 def test_option_position_tracker_initial_bounds():

@@ -203,9 +203,5 @@ def get_dashboard_html():
   if os.path.exists(dash_path):
     with open(dash_path, "r", encoding="utf-8") as f:
       html = f.read()
-    api_key = os.environ.get("ALPHATRADE_API_KEY", "").strip()
-    injection = f'<script>window.ALPHATRADE_API_KEY = "{api_key}";</script>'
-    if "</head>" in html:
-      html = html.replace("</head>", f"{injection}\n</head>", 1)
     return HTMLResponse(content=html)
   return "<h1>AlphaTrade AI v2.0 Read-Only Dashboard</h1>"

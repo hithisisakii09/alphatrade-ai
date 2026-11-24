@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Orders & Execution"])
 
 
-@router.get("/orders")
+@router.get("/orders", dependencies=[Depends(require_api_key)])
 def get_orders():
   with _SessionLocal() as db:
     orders = db.query(OrderRecord).order_by(OrderRecord.id.desc()).limit(100).all()
@@ -56,7 +56,7 @@ def get_orders():
     }
 
 
-@router.get("/positions")
+@router.get("/positions", dependencies=[Depends(require_api_key)])
 def get_positions():
   with _SessionLocal() as db:
     positions = db.query(PositionRecord).order_by(PositionRecord.id.desc()).limit(100).all()
@@ -223,7 +223,7 @@ def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
     }
 
 
-@router.get("/portfolio")
+@router.get("/portfolio", dependencies=[Depends(require_api_key)])
 def get_portfolio():
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
@@ -264,12 +264,12 @@ def get_portfolio():
     }
 
 
-@router.get("/portfolio/summary")
+@router.get("/portfolio/summary", dependencies=[Depends(require_api_key)])
 def get_portfolio_summary():
   return get_portfolio()
 
 
-@router.get("/portfolio/snapshots")
+@router.get("/portfolio/snapshots", dependencies=[Depends(require_api_key)])
 def get_portfolio_snapshots(limit: int = 150):
   with _SessionLocal() as db:
     snaps = (
@@ -294,7 +294,7 @@ def get_portfolio_snapshots(limit: int = 150):
     }
 
 
-@router.get("/execution/gateway/status")
+@router.get("/execution/gateway/status", dependencies=[Depends(require_api_key)])
 def get_execution_gateway_status_endpoint():
   statuses = [gw.get_status() for gw in _sor.gateways.values()]
   return {
@@ -313,7 +313,7 @@ def get_execution_gateway_status_endpoint():
   }
 
 
-@router.get("/execution/reconciliation/status")
+@router.get("/execution/reconciliation/status", dependencies=[Depends(require_api_key)])
 def get_execution_reconciliation_status_endpoint():
   with _SessionLocal() as session:
     open_positions = session.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
@@ -336,7 +336,7 @@ def get_execution_reconciliation_status_endpoint():
   return report.to_dict()
 
 
-@router.get("/execution/algo/status")
+@router.get("/execution/algo/status", dependencies=[Depends(require_api_key)])
 def get_execution_algo_status_endpoint():
   algos = [algo.to_dict() for algo in _algo_coordinator.active_algorithms.values()]
   total_active = sum(1 for a in algos if a["status"] == "ACTIVE")
@@ -349,7 +349,7 @@ def get_execution_algo_status_endpoint():
   }
 
 
-@router.get("/execution/impact")
+@router.get("/execution/impact", dependencies=[Depends(require_api_key)])
 def get_execution_impact_endpoint(
     symbol: str | None = None,
     side: str = "BUY",
@@ -410,7 +410,7 @@ def get_execution_impact_endpoint(
 
 
 
-@router.get("/execution/tca/summary")
+@router.get("/execution/tca/summary", dependencies=[Depends(require_api_key)])
 def get_execution_tca_summary_endpoint():
   tca_reports = []
   for algo in _algo_coordinator.active_algorithms.values():

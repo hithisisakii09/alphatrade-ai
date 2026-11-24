@@ -27,7 +27,7 @@ from app.api.deps import (
 router = APIRouter(tags=["Research & Reports"])
 
 
-@router.get("/signals")
+@router.get("/signals", dependencies=[Depends(require_api_key)])
 def get_signals():
   with _SessionLocal() as db:
     sigs = db.query(TradeSignalRecord).order_by(TradeSignalRecord.id.desc()).limit(100).all()
@@ -49,13 +49,13 @@ def get_signals():
     }
 
 
-@router.get("/reports/analytics")
+@router.get("/reports/analytics", dependencies=[Depends(require_api_key)])
 def get_trade_analytics_endpoint(session_date: str | None = None):
   with _SessionLocal() as db:
     return compute_trade_analytics(db, session_date=session_date)
 
 
-@router.get("/reports/journal")
+@router.get("/reports/journal", dependencies=[Depends(require_api_key)])
 def get_trade_journal_endpoint(session_date: str | None = None):
   with _SessionLocal() as db:
     analytics = compute_trade_analytics(db, session_date=session_date)
@@ -73,7 +73,7 @@ def get_trade_journal_endpoint(session_date: str | None = None):
     }
 
 
-@router.get("/reports/journal.csv")
+@router.get("/reports/journal.csv", dependencies=[Depends(require_api_key)])
 def get_trade_journal_csv_endpoint(session_date: date | None = None):
   sd_str = session_date.isoformat() if session_date else None
   with _SessionLocal() as db:
@@ -86,7 +86,7 @@ def get_trade_journal_csv_endpoint(session_date: date | None = None):
   )
 
 
-@router.get("/reports/daily")
+@router.get("/reports/daily", dependencies=[Depends(require_api_key)])
 def get_daily_report_endpoint(session_date: str | None = None):
   if not session_date:
     session_date = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
@@ -99,7 +99,7 @@ def get_daily_report_endpoint(session_date: str | None = None):
     return rep
 
 
-@router.get("/backtests")
+@router.get("/backtests", dependencies=[Depends(require_api_key)])
 def get_backtests():
   with _SessionLocal() as db:
     return {"backtest_runs": list_backtest_summaries(db)}
@@ -129,7 +129,7 @@ def trigger_backtest_run(symbols: str | None = None, dataset_id: str = "WEB_DASH
   }
 
 
-@router.get("/research/monte-carlo")
+@router.get("/research/monte-carlo", dependencies=[Depends(require_api_key)])
 def get_monte_carlo_endpoint(
     source: str = "ALL",
     iterations: int = 2000,
@@ -156,7 +156,7 @@ def get_monte_carlo_endpoint(
     return res.to_dict()
 
 
-@router.get("/research/augmented-study")
+@router.get("/research/augmented-study", dependencies=[Depends(require_api_key)])
 def get_augmented_study_endpoint(
     symbols: str = "RELIANCE,SBIN,TCS",
     bars_limit: int | None = 500,
@@ -170,7 +170,7 @@ def get_augmented_study_endpoint(
   return res.to_dict()
 
 
-@router.get("/research/hyperparameter-optimization")
+@router.get("/research/hyperparameter-optimization", dependencies=[Depends(require_api_key)])
 def get_hyperparameter_optimization_endpoint(
     symbols: str = "RELIANCE,SBIN,TCS",
     bars_limit: int | None = 300,

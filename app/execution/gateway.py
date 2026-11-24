@@ -12,9 +12,10 @@ Conforms strictly to institutional execution architecture:
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+import hashlib
 import json
 import logging
 import os
@@ -23,6 +24,8 @@ from typing import Any
 import uuid
 import httpx
 
+from app.execution.order_journal import OrderDispatchJournal
+from app.core.config import get_order_journal_path
 from app.core.clock import IST, to_ist
 from app.core.execution_guard import assert_live_mode_authorized, assert_paper_mode, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
@@ -223,7 +226,7 @@ class PaperBrokerGateway(BrokerGateway):
     now = datetime.now(timezone.utc)
     broker_id = f"PB_ORD_{uuid.uuid4().hex[:10]}"
 
-    if request.quantity <= 0:
+    if request.quantity <= 0 or request.price is None or not request.price.is_finite() or request.price <= 0:
       resp = BrokerOrderResponse(
           broker_order_id=broker_id,
           client_order_id=request.idempotency_key,
@@ -233,13 +236,13 @@ class PaperBrokerGateway(BrokerGateway):
           filled_quantity=0,
           average_price=Decimal("0.00"),
           status="REJECTED",
-          rejection_reason="QUANTITY_MUST_BE_POSITIVE",
+          rejection_reason="QUANTITY_MUST_BE_POSITIVE" if request.quantity <= 0 else "VALID_REFERENCE_PRICE_REQUIRED",
           timestamp_utc=now,
       )
       self._orders[broker_id] = resp
       return resp
 
-    fill_price = request.price or Decimal("1000.00")
+    fill_price = request.price
     resp = BrokerOrderResponse(
         broker_order_id=broker_id,
         client_order_id=request.idempotency_key,
@@ -354,7 +357,7 @@ class MockAngelSmartAPIGateway(BrokerGateway):
     now = datetime.now(timezone.utc)
     broker_id = f"ANGEL_{uuid.uuid4().hex[:10]}"
 
-    if request.quantity <= 0:
+    if request.quantity <= 0 or request.price is None or not request.price.is_finite() or request.price <= 0:
       resp = BrokerOrderResponse(
           broker_order_id=broker_id,
           client_order_id=request.idempotency_key,
@@ -364,13 +367,13 @@ class MockAngelSmartAPIGateway(BrokerGateway):
           filled_quantity=0,
           average_price=Decimal("0.00"),
           status="REJECTED",
-          rejection_reason="INVALID_ORDER_QUANTITY",
+          rejection_reason="QUANTITY_MUST_BE_POSITIVE" if request.quantity <= 0 else "VALID_REFERENCE_PRICE_REQUIRED",
           timestamp_utc=now,
       )
       self._orders[broker_id] = resp
       return resp
 
-    fill_price = request.price or Decimal("1000.00")
+    fill_price = request.price
     resp = BrokerOrderResponse(
         broker_order_id=broker_id,
         client_order_id=request.idempotency_key,
@@ -477,6 +480,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       name: str = "ANGEL_LIVE",
       max_order_quantity: int | None = None,
       http_client: httpx.Client | None = None,
+      order_journal_path: str | None = None,
   ):
     super().__init__(name=name)
     self.api_key = api_key or os.environ.get("ANGEL_API_KEY")
@@ -494,6 +498,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._connected = False
     self._idempotency_cache: dict[str, tuple[float, BrokerOrderResponse]] = {}
     self._idempotency_ttl_sec: float = 300.0
+    self._journal_path = order_journal_path or get_order_journal_path()
+    self._journal = None
     self.cache_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         ".cache",
@@ -509,6 +515,9 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     return self._client
 
   def close(self) -> None:
+    if getattr(self, "_journal", None) is not None:
+      self._journal.close()
+      self._journal = None
     if hasattr(self, "_client") and self._client and not self._client.is_closed:
       self._client.close()
 
@@ -570,8 +579,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         if resolved:
           os.environ["ANGEL_CLIENT_PUBLIC_IP"] = resolved
           return resolved
-    except Exception:
-      pass
+    except Exception as exc:
+      logger.debug("Failed to resolve public IP from ipify: %s", exc)
     return "49.37.155.213"
 
   def _get_auth_headers(self) -> dict[str, str]:
@@ -660,8 +669,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       resolver = AngelOptionChainResolver()
       if resolver.get_contract_by_symbol(sym):
         return True
-    except Exception:
-      pass
+    except Exception as exc:
+      logger.debug("Failed to resolve NFO contract for symbol %s: %s", sym, exc)
     if sym.startswith("NIFTY") and (sym.endswith("CE") or sym.endswith("PE") or "FUT" in sym):
       return True
     return False
@@ -679,6 +688,18 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       return sym
     return f"{sym}-EQ"
 
+  def _read_get(self, url: str):
+    for attempt in range(4):
+      self._rate_limiter.wait()
+      response = self._get_client().get(url, headers=self._get_auth_headers())
+      if response.status_code != 429 and response.status_code < 500:
+        response.raise_for_status()
+        return response
+      if attempt < 3:
+        time.sleep(0.2 * (2 ** attempt))
+    response.raise_for_status()
+    return response
+
   def _reconcile_order_from_orderbook(
       self,
       client_order_id: str,
@@ -691,7 +712,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         self.connect()
       self._rate_limiter.wait()
       client = self._get_client()
-      resp = client.get(self.ORDER_BOOK_URL, headers=self._get_auth_headers())
+      resp = self._read_get(self.ORDER_BOOK_URL)
       if resp.status_code != 200 or not resp.text.strip():
         return None
       data = resp.json()
@@ -733,7 +754,43 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       logger.warning("Error querying order book during reconciliation: %s", exc)
     return None
 
+  def _unknown_order(self, request, reason):
+    return BrokerOrderResponse(
+        broker_order_id="", client_order_id=request.idempotency_key,
+        symbol=request.symbol, side=request.side, quantity=request.quantity,
+        filled_quantity=0, average_price=Decimal("0"), status="UNKNOWN",
+        rejection_reason=reason, timestamp_utc=datetime.now(timezone.utc),
+    )
+
   def place_order(self, request: BrokerOrderRequest) -> BrokerOrderResponse:
+    assert_live_mode_authorized()
+    if not request.idempotency_key:
+      raise ValueError("An idempotency key is required")
+    if self._journal is None:
+      self._journal = OrderDispatchJournal(self._journal_path)
+    account = self.client_code or "UNCONFIGURED"
+    fingerprint = hashlib.sha256(json.dumps(asdict(request), sort_keys=True, default=str).encode()).hexdigest()
+    tag = "AT" + hashlib.sha256((account + ":" + request.idempotency_key).encode()).hexdigest()[:18]
+    fresh, payload = self._journal.reserve(account, request.idempotency_key, fingerprint, tag)
+    tagged_request = replace(request, tag=tag)
+    if not fresh:
+      if payload and payload["status"] != "UNKNOWN":
+        return self._journal.restore(payload, BrokerOrderResponse)
+      reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, tag, request.symbol)
+      if reconciled:
+        self._journal.record(account, request.idempotency_key, reconciled)
+        return reconciled
+      return self._unknown_order(request, "Dispatch is unresolved; automatic redispatch is prohibited")
+    try:
+      response = self._place_order_once(tagged_request)
+    except Exception:
+      # Reservation survives process failure or any ambiguous transport outcome.
+      logger.exception("Order dispatch interrupted; reservation retained")
+      response = self._unknown_order(request, "Dispatch interrupted; reconciliation required")
+    self._journal.record(account, request.idempotency_key, response)
+    return response
+
+  def _place_order_once(self, request: BrokerOrderRequest) -> BrokerOrderResponse:
     assert_live_mode_authorized()
     now = datetime.now(timezone.utc)
 
@@ -861,7 +918,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
 
     client = self._get_client()
     data = None
-    max_retries = 3
+    max_retries = 0
     backoff_delays = [1.0, 2.0, 4.0]
 
     for attempt in range(max_retries + 1):
@@ -919,7 +976,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
             quantity=request.quantity,
             filled_quantity=0,
             average_price=Decimal("0.00"),
-            status="REJECTED",
+            status="UNKNOWN",
             rejection_reason=f"TIMEOUT_ORDER_NOT_FOUND: {net_err}",
             timestamp_utc=now,
         )
@@ -935,7 +992,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
             quantity=request.quantity,
             filled_quantity=0,
             average_price=Decimal("0.00"),
-            status="REJECTED",
+            status="UNKNOWN",
             rejection_reason=f"HTTP_REQUEST_FAILED: {e}",
             timestamp_utc=now,
         )
@@ -1043,7 +1100,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._rate_limiter.wait()
     client = self._get_client()
     try:
-      resp = client.get(self.ORDER_BOOK_URL, headers=self._get_auth_headers())
+      resp = self._read_get(self.ORDER_BOOK_URL)
       resp.raise_for_status()
       if not resp.text.strip():
         return None
@@ -1090,7 +1147,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._rate_limiter.wait()
     client = self._get_client()
     try:
-      resp = client.get(self.POSITIONS_URL, headers=self._get_auth_headers())
+      resp = self._read_get(self.POSITIONS_URL)
       resp.raise_for_status()
       if not resp.text.strip():
         return []
@@ -1128,7 +1185,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     self._rate_limiter.wait()
     client = self._get_client()
     try:
-      resp = client.get(self.RMS_URL, headers=self._get_auth_headers())
+      resp = self._read_get(self.RMS_URL)
       resp.raise_for_status()
       data = resp.json()
     except Exception as e:

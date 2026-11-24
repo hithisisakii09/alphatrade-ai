@@ -24,7 +24,7 @@ from app.api.deps import (
 router = APIRouter(tags=["F&O Options"])
 
 
-@router.get("/options/status")
+@router.get("/options/status", dependencies=[Depends(require_api_key)])
 def get_options_engine_status():
   """Returns the live status of the NIFTY weekly index options momentum engine."""
   nearest_exp = _options_resolver.get_nearest_expiry("NIFTY")
@@ -222,9 +222,15 @@ def trigger_options_tick(
   resp = gateway.place_order(order_req)
 
   pos = None
-  if resp.status in ("ACCEPTED", "SUBMITTED", "FILLED"):
-    fill_p = resp.average_price if (resp.average_price and resp.average_price > 0) else ltp
-    fill_qty = resp.filled_quantity if (resp.filled_quantity and resp.filled_quantity > 0) else contract.lotsize
+  if resp.status == "FILLED":
+    try:
+      fill_p = resp.average_price if resp.average_price is not None and resp.average_price > 0 else ltp
+    except TypeError:
+      fill_p = ltp
+    try:
+      fill_qty = resp.filled_quantity if resp.filled_quantity is not None and resp.filled_quantity > 0 else contract.lotsize
+    except TypeError:
+      fill_qty = contract.lotsize
     pos = _options_engine.on_order_filled(
         contract=contract,
         fill_price=fill_p,

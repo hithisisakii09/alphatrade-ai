@@ -130,12 +130,12 @@ def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int =
   }
 
 
-@router.get("/market/streaming/status")
+@router.get("/market/streaming/status", dependencies=[Depends(require_api_key)])
 def get_market_streaming_status():
   return _streaming_handler.get_telemetry()
 
 
-@router.get("/market/depth/{symbol}")
+@router.get("/market/depth/{symbol}", dependencies=[Depends(require_api_key)])
 def get_order_book_depth_endpoint(symbol: str):
   sym = symbol.strip().upper()
   token = _streaming_handler.symbol_to_token.get(sym)
@@ -149,7 +149,7 @@ def get_order_book_depth_endpoint(symbol: str):
 
 
 
-@router.get("/market/regime")
+@router.get("/market/regime", dependencies=[Depends(require_api_key)])
 def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = 60):
   """M19 — HMM Volatility Regime: classify current market regime from recent 1-min candle bars."""
   with _SessionLocal() as session:

@@ -1,7 +1,8 @@
+from app.api.deps import require_api_key
 """Risk domain router: Risk status, VaR, ERC capital allocation, and intraday margin stress."""
 
 from decimal import Decimal, ROUND_DOWN
-from fastapi import APIRouter, HTTPException
+from fastapi import Depends, APIRouter, HTTPException
 
 from app.api.deps import (
     _cfg,
@@ -18,7 +19,7 @@ from app.api.deps import (
 router = APIRouter(tags=["Risk"])
 
 
-@router.get("/risk/status")
+@router.get("/risk/status", dependencies=[Depends(require_api_key)])
 def get_risk_status():
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
@@ -40,7 +41,7 @@ def get_risk_status():
     }
 
 
-@router.get("/risk/var")
+@router.get("/risk/var", dependencies=[Depends(require_api_key)])
 def get_portfolio_var_endpoint(
     symbols: str | None = None,
     lookback_bars: int = 1500,
@@ -108,7 +109,7 @@ def get_portfolio_var_endpoint(
     }
 
 
-@router.get("/risk/allocation")
+@router.get("/risk/allocation", dependencies=[Depends(require_api_key)])
 def get_risk_allocation_endpoint(
     symbols: str = "RELIANCE,TCS,INFY,HDFCBANK,ICICIBANK,SBIN",
     method: str = "EQUAL_RISK_CONTRIBUTION",
@@ -149,7 +150,7 @@ def get_risk_allocation_endpoint(
   return rep.to_dict()
 
 
-@router.get("/risk/margin-stress")
+@router.get("/risk/margin-stress", dependencies=[Depends(require_api_key)])
 def get_margin_stress_endpoint(
     symbols: str | None = None,
     candidate_symbol: str | None = None,
