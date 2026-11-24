@@ -75,7 +75,8 @@ from app.risk.engine import RiskEngine
 from app.risk.margin_stress import IntradayMarginStressEngine
 from app.risk.var import PortfolioVaREngine
 from app.services.daily_runner import ScheduledDailyRunner
-from app.services.preflight import PreFlightReadinessEngine
+from app.services.notifications import WebhookNotificationService
+from app.services.preflight import GateStatus, PreFlightReadinessEngine
 from app.services.recovery import HotStateSnapshotManager
 from app.strategy.ensemble import MetaStrategyEnsemble
 from app.strategy.options_momentum import NiftyOptionsMomentumEngine
@@ -333,6 +334,151 @@ def get_regime_state(symbol: str, lookback_bars: int = 60) -> RegimeState | None
     clf = VolatilityRegimeClassifier(min_bars=20)
     clf.fit(closes, highs, lows)
     return clf.predict_current()
+
+
+def set_runtime_execution_mode(target_mode: str) -> dict[str, Any]:
+  """Thread-safe runtime mode switcher between PAPER and LIVE_CASH.
+
+  Enforces strict fail-closed 2FA and preflight checks before enabling LIVE_CASH.
+  Keeps F&O strictly isolated in PAPER mode (ALPHATRADE_FNO_PAPER_ONLY=true).
+  """
+  clean_mode = (target_mode or "").strip().upper()
+  if clean_mode not in ("PAPER", "LIVE_CASH"):
+    raise HTTPException(
+        status_code=400,
+        detail=f"Invalid target mode '{target_mode}'. Allowed modes: 'PAPER', 'LIVE_CASH'.",
+    )
+
+  with _runtime_lock:
+    initialize_runtime()
+    now_utc = datetime.now(timezone.utc)
+
+    if clean_mode == "PAPER":
+      os.environ["ALPHATRADE_EXECUTION_MODE"] = "PAPER"
+      os.environ["ALPHATRADE_FNO_PAPER_ONLY"] = "true"
+      _sor.default_gateway = "PAPER_INTERNAL"
+      if hasattr(_daily_runner, "etf_paper_gateway") and hasattr(_daily_runner, "etf_execution_gateway"):
+        _daily_runner.etf_execution_gateway = _daily_runner.etf_paper_gateway
+
+      # WORM audit log
+      if _worm_logger:
+        _worm_logger.append_entry(
+            event_type="MODE_SWITCH_PAPER",
+            cl_ord_id=f"MODE_SWITCH_{int(now_utc.timestamp())}",
+            symbol="SYSTEM",
+            side="SWITCH",
+            quantity=0,
+            price="0.00",
+            broker_order_id="PAPER_INTERNAL",
+            algo_strategy_id="SYSTEM_OPERATOR",
+            order_type="MODE_SWITCH",
+            client_code="ALPHATRADE_ADMIN",
+        )
+
+      # Webhook alert
+      try:
+        notifier = WebhookNotificationService()
+        notifier.send_alert(
+            title="Execution Mode Switched to PAPER",
+            message="System execution mode switched to PAPER (paper broker gateway active).",
+            severity="INFO",
+            details={"mode": "PAPER", "gateway": "PAPER_INTERNAL", "timestamp_utc": now_utc.isoformat()},
+        )
+      except Exception as exc:
+        logger.warning("Notification error on mode switch to PAPER: %s", exc)
+
+      return {
+          "execution_mode": "PAPER",
+          "fno_paper_only": True,
+          "default_gateway": "PAPER_INTERNAL",
+          "timestamp_utc": now_utc.isoformat(),
+      }
+
+    elif clean_mode == "LIVE_CASH":
+      confirmation = os.environ.get("ALPHATRADE_LIVE_CONFIRMATION", "").strip()
+      if confirmation != "I_ACCEPT_FINANCIAL_RISK":
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Fail-closed: Missing ALPHATRADE_LIVE_CONFIRMATION='I_ACCEPT_FINANCIAL_RISK' "
+                "in server environment. Cannot authorize live cash execution."
+            ),
+        )
+
+      # Verify live gateway exists and connects cleanly
+      gw = _daily_runner.live_gateway
+      if gw is None:
+        try:
+          from app.execution.gateway import LiveAngelSmartAPIGateway
+          gw = LiveAngelSmartAPIGateway()
+          _daily_runner.live_gateway = gw
+        except Exception as exc:
+          raise HTTPException(
+              status_code=503,
+              detail=f"LiveAngelSmartAPIGateway initialization failed: {exc}",
+          ) from exc
+
+      if not getattr(gw, "connected", False):
+        try:
+          gw.connect()
+        except Exception as exc:
+          raise HTTPException(
+              status_code=503,
+              detail=f"Live broker authentication failed: {exc}",
+          ) from exc
+
+      # Check pre-flight readiness engine
+      if _preflight_engine:
+        report = _preflight_engine.execute_full_audit()
+        if report.overall_decision == "NO_GO":
+          critical_fails = [c.name for c in report.checks if c.status == GateStatus.FAILED and c.critical]
+          raise HTTPException(
+              status_code=403,
+              detail=f"Pre-flight readiness checks failed ({', '.join(critical_fails) if critical_fails else 'NO_GO'}). Cannot switch to LIVE_CASH.",
+          )
+
+      os.environ["ALPHATRADE_EXECUTION_MODE"] = "LIVE"
+      os.environ["ALPHATRADE_FNO_PAPER_ONLY"] = "true"
+
+      if gw.name not in _sor.gateways:
+        _sor.register_gateway(gw)
+      _sor.default_gateway = gw.name
+      if hasattr(_daily_runner, "etf_execution_gateway"):
+        _daily_runner.etf_execution_gateway = gw
+
+      # WORM audit log
+      if _worm_logger:
+        _worm_logger.append_entry(
+            event_type="MODE_SWITCH_LIVE_CASH",
+            cl_ord_id=f"MODE_SWITCH_{int(now_utc.timestamp())}",
+            symbol="SYSTEM",
+            side="SWITCH",
+            quantity=0,
+            price="0.00",
+            broker_order_id=gw.name,
+            algo_strategy_id="SYSTEM_OPERATOR",
+            order_type="MODE_SWITCH",
+            client_code="ALPHATRADE_ADMIN",
+        )
+
+      # Webhook alert
+      try:
+        notifier = WebhookNotificationService()
+        notifier.send_alert(
+            title="⚠️ Execution Mode Switched to LIVE CASH",
+            message="System execution mode switched to LIVE CASH. Real-money NSE Cash Equity/ETF execution active via Angel One SmartAPI. F&O remains PAPER-only.",
+            severity="WARNING",
+            details={"mode": "LIVE_CASH", "gateway": gw.name, "timestamp_utc": now_utc.isoformat()},
+        )
+      except Exception as exc:
+        logger.warning("Notification error on mode switch to LIVE_CASH: %s", exc)
+
+      return {
+          "execution_mode": "LIVE",
+          "fno_paper_only": True,
+          "default_gateway": gw.name,
+          "timestamp_utc": now_utc.isoformat(),
+      }
 
 
 # ---------------------------------------------------------------------------

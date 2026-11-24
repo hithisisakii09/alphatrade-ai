@@ -1317,7 +1317,12 @@ class ScheduledDailyRunner:
             product_type="CNC",
             idempotency_key=order.idempotency_key,
         )
-        gw_resp = self.etf_paper_gateway.place_order(gw_req)
+        etf_gw = (
+            self.live_gateway
+            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+            else self.etf_paper_gateway
+        )
+        gw_resp = etf_gw.place_order(gw_req)
         fill_res = {
             "order_id": order.order_id,
             "broker_order_id": gw_resp.broker_order_id,
@@ -1369,7 +1374,12 @@ class ScheduledDailyRunner:
             product_type="CNC",
             idempotency_key=order.idempotency_key,
         )
-        gw_resp = self.etf_paper_gateway.place_order(gw_req)
+        etf_gw = (
+            self.live_gateway
+            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+            else self.etf_paper_gateway
+        )
+        gw_resp = etf_gw.place_order(gw_req)
         fill_p = fill.fill_price if fill else buy_p
         self.etf_strategy.current_symbol = sym
         self.etf_strategy.peak_price = fill_p

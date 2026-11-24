@@ -2,8 +2,9 @@
 
 from datetime import datetime, date, timezone
 import os
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
 
 from app.api.deps import (
     _worm_logger,
@@ -14,7 +15,9 @@ from app.api.deps import (
     _preflight_engine,
     _recovery_mgr,
     _SessionLocal,
+    _sor,
     require_api_key,
+    set_runtime_execution_mode,
     to_decimal,
     PortfolioLedger,
     PositionRecord,
@@ -25,15 +28,49 @@ from app.compliance.worm_logger import AuditEventType, SEBIWORMTradeLogger
 router = APIRouter(tags=["System & Ops"])
 
 
+class ExecutionModeRequest(BaseModel):
+  mode: str
+  confirmation: str | None = None
+
+
+@router.post("/system/execution-mode", dependencies=[Depends(require_api_key)])
+def switch_execution_mode(payload: ExecutionModeRequest):
+  """Switches runtime execution mode between PAPER and LIVE_CASH."""
+  target_mode = (payload.mode or "").strip().upper()
+  if target_mode == "LIVE_CASH":
+    if (payload.confirmation or "").strip() != "LIVE CASH":
+      raise HTTPException(
+          status_code=403,
+          detail="Fail-closed: Exact confirmation string 'LIVE CASH' is required to switch to LIVE CASH.",
+      )
+  return set_runtime_execution_mode(target_mode)
+
+
+@router.get("/system/execution-mode", dependencies=[Depends(require_api_key)])
+def get_execution_mode():
+  """Returns current execution mode and gateway routing configuration."""
+  mode = os.environ.get("ALPHATRADE_EXECUTION_MODE", _cfg.execution_mode)
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
+  default_gw = getattr(_sor, "default_gateway", "PAPER_INTERNAL")
+  return {
+      "execution_mode": mode,
+      "fno_paper_only": fno_paper_only,
+      "default_gateway": default_gw,
+      "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+  }
+
+
 @router.get("/system/burnin/status", dependencies=[Depends(require_api_key)])
 def get_burnin_status():
   """Authoritative full-table EOD and ledger checks; never dispatches an order."""
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  mode = os.environ.get("ALPHATRADE_EXECUTION_MODE", _cfg.execution_mode)
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
   with _SessionLocal() as db:
     ledger = PortfolioLedger(db, prof.reference_capital)
     reconciled, message = ledger.reconcile()
     count = db.conn.execute("SELECT COUNT(*) FROM positions WHERE status=?", ("OPEN",)).fetchone()[0]
-  return {"execution_mode": _cfg.execution_mode, "ledger_reconciled": reconciled,
+  return {"execution_mode": mode, "fno_paper_only": fno_paper_only, "ledger_reconciled": reconciled,
           "ledger_message": message, "open_positions_count": count,
           "journal": _dispatch_journal.diagnostics(),
           "kill_switch_active": _daily_runner.risk_engine.kill_switch_active}

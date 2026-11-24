@@ -418,6 +418,66 @@
       border: 1px solid var(--border);
       box-shadow: 0 10px 25px rgba(0,0,0,0.5);
     }
+
+    /* Slide switch styles */
+    .mode-slider-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.22rem 0.65rem 0.22rem 0.35rem;
+      border-radius: 20px;
+      border: 1px solid #2DD4BF;
+      background: #0F766E;
+      color: #E2F0E8;
+      cursor: pointer;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      transition: all 0.25s ease;
+      user-select: none;
+    }
+    .mode-slider-btn:hover {
+      opacity: 0.92;
+    }
+    .mode-slider-track {
+      width: 30px;
+      height: 16px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.3);
+      position: relative;
+      display: inline-block;
+      transition: background 0.25s ease;
+      vertical-align: middle;
+    }
+    .mode-slider-thumb {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+    }
+    .mode-slider-btn[aria-checked="true"] {
+      background: #B91C1C;
+      border-color: #EF4444;
+      color: #FFFFFF;
+    }
+    .mode-slider-btn[aria-checked="true"] .mode-slider-track {
+      background: rgba(0, 0, 0, 0.4);
+    }
+    .mode-slider-btn[aria-checked="true"] .mode-slider-thumb {
+      transform: translateX(14px);
+      background: #FFFFFF;
+    }
+    body.dark-high-contrast .mode-slider-btn {
+      border-color: #00FFCC;
+    }
+    body.dark-high-contrast .mode-slider-btn[aria-checked="true"] {
+      border-color: #FF3333;
+    }
   </style>
 </head>
 <body>
@@ -434,6 +494,33 @@
       <div id="key-status-msg" style="font-size:0.85rem; color:var(--muted);"></div>
     </div>
   </div>
+
+  <!-- Live Cash Two-Factor Confirmation Modal -->
+  <div id="mode-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="mode-modal-title">
+    <div class="modal-card" style="border: 1px solid var(--red);">
+      <h3 id="mode-modal-title" style="color:var(--red); margin-bottom:0.75rem;">⚠️ Switch to LIVE CASH Execution</h3>
+      <p style="font-size:0.9rem; color:var(--text); margin-bottom:0.75rem;">
+        You are about to switch the engine into <strong>LIVE CASH</strong> mode. Real orders for NSE Cash Equity &amp; ETFs will be placed through <strong>Angel One SmartAPI</strong>.
+      </p>
+      <div style="background:var(--card); border-left:4px solid var(--amber); padding:0.6rem 0.8rem; margin-bottom:1rem; font-size:0.83rem; color:var(--text); border:1px solid var(--border);">
+        <strong>Safety Guardrails:</strong>
+        <ul style="margin:0.3rem 0 0 1.2rem; padding:0;">
+          <li>F&amp;O index options remain strictly in <code>PAPER</code> mode.</li>
+          <li>Requires <code>ALPHATRADE_LIVE_CONFIRMATION=I_ACCEPT_FINANCIAL_RISK</code> in server environment.</li>
+          <li>Fails closed immediately if Angel One credentials or pre-flight readiness checks fail.</li>
+        </ul>
+      </div>
+      <p style="font-size:0.85rem; color:var(--muted); margin-bottom:0.5rem;">
+        Type <strong style="color:var(--red);">LIVE CASH</strong> below to confirm:
+      </p>
+      <div style="display:flex; gap:10px; margin-bottom:0.75rem;">
+        <input id="mode-confirm-input" type="text" placeholder="Type LIVE CASH" style="flex:1; padding:0.6rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-weight:700;" aria-label="Confirmation Input" onkeydown="if(event.key==='Enter') confirmSwitchToLiveCash()" />
+        <button onclick="confirmSwitchToLiveCash()" style="padding:0.6rem 1rem; border-radius:6px; background:#B91C1C; color:#fff; border:none; cursor:pointer; font-weight:700;" aria-label="Confirm Live Cash">⚡ Activate LIVE CASH</button>
+        <button onclick="closeModeModal()" style="padding:0.6rem 1rem; border-radius:6px; background:var(--muted); color:#fff; border:none; cursor:pointer;" aria-label="Cancel">Cancel</button>
+      </div>
+      <div id="mode-modal-error" style="font-size:0.85rem; color:var(--red); font-weight:600; display:none; padding:0.4rem 0;"></div>
+    </div>
+  </div>
   <header>
     <div>
       <h1>ALPHATRADE AI v2.0 — NSE INTRADAY ORB ENGINE</h1>
@@ -442,6 +529,12 @@
     <div class="badge-bar">
       <span id="badge-auth" class="badge paper" onclick="openKeyModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 LOCKED (Click to Authenticate)</span>
       <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: CHECKING...</span>
+      <button id="mode-toggle-switch" role="switch" aria-checked="false" aria-label="Toggle between Paper Mode and Live Cash Mode" onclick="handleModeSwitchClick(event)" class="mode-slider-btn">
+        <span class="mode-slider-track">
+          <span class="mode-slider-thumb"></span>
+        </span>
+        <span id="mode-slider-label">PAPER</span>
+      </button>
       <span id="badge-feed" class="badge feed">M0 FEED: ANGEL_SMARTAPI</span>
       <span id="badge-market" class="badge live-dot"><span class="pulse-dot"></span>MARKET: CONNECTED</span>
       <button id="theme-toggle" class="badge" onclick="toggleTheme()" aria-label="Toggle High-Contrast Theme" style="cursor:pointer; border:1px solid var(--border); background:var(--card); color:var(--text);">🌓 THEME</button>
@@ -1808,10 +1901,124 @@
         sessionStorage.setItem('ALPHATRADE_API_KEY', val);
         updateAuthBadge(false);
         closeKeyModal();
-        if (typeof refreshAll === 'function') refreshAll();
+        if (typeof refreshAllData === 'function') refreshAllData();
       } else {
         sessionStorage.removeItem('ALPHATRADE_API_KEY');
         updateAuthBadge(true);
+      }
+    }
+
+    // Live Cash 2FA Modal & Mode Switcher
+    function openModeModal() {
+      const modal = document.getElementById('mode-modal');
+      const inp = document.getElementById('mode-confirm-input');
+      const err = document.getElementById('mode-modal-error');
+      if (err) {
+        err.style.display = 'none';
+        err.textContent = '';
+      }
+      if (inp) inp.value = '';
+      if (modal) modal.style.display = 'flex';
+      setTimeout(() => { if (inp) inp.focus(); }, 100);
+    }
+
+    function closeModeModal() {
+      const modal = document.getElementById('mode-modal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function updateModeSwitchUI(isLive) {
+      const btn = document.getElementById('mode-toggle-switch');
+      const label = document.getElementById('mode-slider-label');
+      const execBadge = document.getElementById('badge-exec-guard');
+      if (btn) {
+        btn.setAttribute('aria-checked', isLive ? 'true' : 'false');
+      }
+      if (label) {
+        label.textContent = isLive ? 'LIVE CASH' : 'PAPER';
+      }
+      if (execBadge) {
+        if (isLive) {
+          execBadge.textContent = '⚡ EXECUTION: LIVE CASH (NSE CM/ETF)';
+          execBadge.style.background = '#B91C1C';
+          execBadge.style.color = '#fff';
+          execBadge.style.border = '1px solid #EF4444';
+        } else {
+          execBadge.textContent = 'EXECUTION GUARD: PAPER-ONLY';
+          execBadge.style.background = '#0F766E';
+          execBadge.style.color = '#E2F0E8';
+          execBadge.style.border = '1px solid #2DD4BF';
+        }
+      }
+    }
+
+    async function handleModeSwitchClick(event) {
+      if (event) event.preventDefault();
+      const btn = document.getElementById('mode-toggle-switch');
+      const isCurrentlyLive = btn && btn.getAttribute('aria-checked') === 'true';
+
+      if (!isCurrentlyLive) {
+        openModeModal();
+      } else {
+        // Immediate emergency de-escalation: LIVE CASH -> PAPER
+        try {
+          const resp = await fetch('/system/execution-mode', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
+            body: JSON.stringify({mode: 'PAPER'}),
+          });
+          if (resp.ok) {
+            updateModeSwitchUI(false);
+            if (typeof refreshAllData === 'function') refreshAllData();
+          } else {
+            const errData = await resp.json().catch(() => ({}));
+            alert(`Failed to switch to PAPER mode (${resp.status}): ${errData.detail || resp.statusText}`);
+          }
+        } catch (err) {
+          console.error('Error switching to PAPER mode:', err);
+          alert(`Network error switching to PAPER mode: ${err.message}`);
+        }
+      }
+    }
+
+    async function confirmSwitchToLiveCash() {
+      const inp = document.getElementById('mode-confirm-input');
+      const err = document.getElementById('mode-modal-error');
+      const val = inp ? inp.value.trim() : '';
+
+      if (val !== 'LIVE CASH') {
+        if (err) {
+          err.textContent = 'Exact confirmation string "LIVE CASH" is required.';
+          err.style.display = 'block';
+        }
+        return;
+      }
+
+      try {
+        const resp = await fetch('/system/execution-mode', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
+          body: JSON.stringify({mode: 'LIVE_CASH', confirmation: 'LIVE CASH'}),
+        });
+
+        if (resp.ok) {
+          closeModeModal();
+          updateModeSwitchUI(true);
+          if (typeof refreshAllData === 'function') refreshAllData();
+        } else {
+          const errData = await resp.json().catch(() => ({}));
+          const msg = errData.detail || `Server returned error HTTP ${resp.status}`;
+          if (err) {
+            err.textContent = `Activation Failed (${resp.status}): ${msg}`;
+            err.style.display = 'block';
+          }
+        }
+      } catch (e) {
+        console.error('Failed to switch to LIVE CASH:', e);
+        if (err) {
+          err.textContent = `Network error connecting to backend: ${e.message}`;
+          err.style.display = 'block';
+        }
       }
     }
 
@@ -1866,26 +2073,14 @@
     async function refreshAllData() {
       setElText('sync-status', 'Fetching data...');
 
-      // 0. Execution Mode Badge — dynamically reflect LIVE vs PAPER
+      // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
       const health = await fetchJson('/health');
       if (health) {
-        const execBadge = document.getElementById('badge-exec-guard');
-        if (execBadge) {
-          if (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX') {
-            execBadge.textContent = '⚡ EXECUTION: LIVE — ANGEL ONE (EQUITY + F&O)';
-            execBadge.style.background = '#B91C1C';
-            execBadge.style.color = '#fff';
-            execBadge.style.border = '1px solid #EF4444';
-          } else {
-            execBadge.textContent = 'EXECUTION GUARD: PAPER-ONLY';
-            execBadge.style.background = '#0F766E';
-            execBadge.style.color = '#E2F0E8';
-            execBadge.style.border = '1px solid #2DD4BF';
-          }
-        }
+        const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
+        updateModeSwitchUI(isLive);
         const subtitle = document.getElementById('dashboard-subtitle');
         if (subtitle) {
-          if (health.execution_mode === 'LIVE') {
+          if (isLive) {
             subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
             subtitle.style.color = '#FCA5A5';
           } else {

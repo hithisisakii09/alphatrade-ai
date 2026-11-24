@@ -2,6 +2,14 @@
 Ensures every test runs in clean PAPER mode by default so safety guards and regression tests pass cleanly.
 """
 import os
+import threading
+
+# Increase default thread stack size on Windows to prevent stack overflow in deep Starlette/anyio worker chains
+try:
+    threading.stack_size(4 * 1024 * 1024)
+except Exception:
+    pass
+
 os.environ["ALPHATRADE_TESTING"] = "1"
 os.environ["ALPHATRADE_ORDER_JOURNAL_PATH"] = ":memory:"
 os.environ["DEMO_MODE"] = "true"

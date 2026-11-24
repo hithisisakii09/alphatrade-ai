@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import os
 from fastapi import APIRouter, Depends, HTTPException, status
 from app.market.microstructure import analyze_order_book
 from app.market.regime import VolatilityRegimeClassifier
@@ -26,10 +27,13 @@ router = APIRouter(tags=["Market"])
 @router.get("/health")
 def get_health():
   watchdog_health = _daily_runner.watchdog.check_health()
+  mode = os.environ.get("ALPHATRADE_EXECUTION_MODE", _cfg.execution_mode)
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
   return {
       "status": "OK" if watchdog_health["is_healthy"] else "DEGRADED",
       "version": "2.0.0",
-      "execution_mode": _cfg.execution_mode,
+      "execution_mode": mode,
+      "fno_paper_only": fno_paper_only,
       "active_risk_profile": _cfg.active_risk_profile,
       "watchdog": watchdog_health,
   }
