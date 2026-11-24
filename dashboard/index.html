@@ -123,6 +123,30 @@
     .refresh-btn:hover { background: var(--border); }
     body.dark-high-contrast .refresh-btn:hover { background: #333333; }
 
+    .action-btn {
+      padding: 0.4rem 0.8rem;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.82rem;
+      color: #FFFFFF !important;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      transition: opacity 0.15s, background 0.15s, border-color 0.15s;
+    }
+    .action-btn:hover {
+      opacity: 0.9;
+    }
+    body.dark-high-contrast .action-btn {
+      color: #FFFFFF !important;
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+    body.dark-high-contrast .action-btn[style*="var(--teal)"] {
+      color: #000000 !important;
+    }
+
     /* Full-Width Horizontal ETF Dual Momentum Status Strip */
     .etf-status-strip {
       width: 100%;
@@ -545,7 +569,7 @@
               <option value="TCS">TCS (11536)</option>
               <option value="INFY">INFY (1594)</option>
             </select>
-            <button class="action-btn" onclick="refreshStreamingData(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="refreshStreamingData(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
               ⚡ Poll Stream Telemetry
             </button>
           </div>
@@ -606,7 +630,7 @@
               <option value="INFY">INFY</option>
               <option value="HDFCBANK">HDFCBANK</option>
             </select>
-            <button class="action-btn" onclick="refreshEnsembleTelemetry(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="refreshEnsembleTelemetry(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
               ⚡ Refresh Meta-Ensemble
             </button>
           </div>
@@ -661,10 +685,10 @@
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:0.5rem;">
-            <button class="action-btn" onclick="triggerRecoveryCheckpoint(event)" style="background:var(--red); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="triggerRecoveryCheckpoint(event)" style="background:var(--red); color:#fff; border-color:var(--red); padding:0.4rem 0.8rem; font-size:0.82rem;">
               &#9889; Trigger Hot Checkpoint
             </button>
-            <button class="action-btn" onclick="refreshRecoveryStatus(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="refreshRecoveryStatus(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
               &#128260; Refresh Recovery Status
             </button>
           </div>
@@ -719,10 +743,10 @@
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:0.5rem;">
-            <button class="action-btn" onclick="verifyAuditChain(event)" style="background:var(--teal); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="verifyAuditChain(event)" style="background:var(--teal); color:#fff; border-color:var(--teal); padding:0.4rem 0.8rem; font-size:0.82rem;">
               &#128737; Verify Hash Chain
             </button>
-            <button class="action-btn" onclick="refreshComplianceTelemetry(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="refreshComplianceTelemetry(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
               &#128260; Refresh Compliance Telemetry
             </button>
           </div>
@@ -777,10 +801,10 @@
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:0.5rem;">
-            <button class="action-btn" onclick="triggerPreFlightAudit(event)" style="background:var(--red); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="triggerPreFlightAudit(event)" style="background:var(--red); color:#fff; border-color:var(--red); padding:0.4rem 0.8rem; font-size:0.82rem;">
               &#9889; Run Pre-Flight Audit
             </button>
-            <button class="action-btn" onclick="refreshPreFlightStatus(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+            <button class="action-btn" onclick="refreshPreFlightStatus(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
               &#128260; Refresh Readiness Status
             </button>
           </div>
@@ -991,7 +1015,7 @@
               Square-Root Law (Almgren-Chriss Framework) &amp; Implementation Shortfall Attribution
             </p>
           </div>
-          <button class="action-btn" onclick="refreshImpactData(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+          <button class="action-btn" onclick="refreshImpactData(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
             ⚡ Re-Calculate TCA
           </button>
         </div>
@@ -1034,7 +1058,7 @@
               Protocol-Agnostic Order Routing (SOR) • Sub-Millisecond Ledger Parity Auditing • Fail-Closed Discrepancy Gate
             </p>
           </div>
-          <button class="action-btn" onclick="refreshGatewayAndReconciler(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+          <button class="action-btn" onclick="refreshGatewayAndReconciler(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
             ⚡ Run Shadow Audit
           </button>
         </div>
@@ -1087,7 +1111,7 @@
               TWAP &amp; Dynamic VWAP Order Slicing • Microstructure Depth &amp; Spread Gate • Perold Implementation Shortfall (IS) Attribution
             </p>
           </div>
-          <button class="action-btn" onclick="refreshAlgoAndTCA(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+          <button class="action-btn" onclick="refreshAlgoAndTCA(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
             ⚡ Refresh Algo &amp; TCA
           </button>
         </div>
@@ -1197,7 +1221,7 @@
               Pure-Decimal Basel III / FRTB Risk Quantification across Active Holdings (1-Day Horizon)
             </p>
           </div>
-          <button class="action-btn" onclick="refreshVaRData(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+          <button class="action-btn" onclick="refreshVaRData(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
             ⚡ Re-Calculate VaR
           </button>
         </div>
@@ -1240,7 +1264,7 @@
               Equal Risk Contribution (ERC) Cyclical Optimization • SEBI Peak Margin (20% MIS) • -2.5% Gap &amp; +50% Volatility Stress Gate (&le; 85%)
             </p>
           </div>
-          <button class="action-btn" onclick="refreshAllocationAndStress(event)" style="background:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
+          <button class="action-btn" onclick="refreshAllocationAndStress(event)" style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
             ⚡ Re-Calculate Allocation &amp; Stress
           </button>
         </div>
