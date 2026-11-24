@@ -65,10 +65,23 @@ def test_switch_to_live_cash_fails_closed_without_2fa_or_confirmation(client, au
   assert "ALPHATRADE_LIVE_CONFIRMATION='I_ACCEPT_FINANCIAL_RISK'" in resp3.json()["detail"]
 
 
-def test_switch_paper_to_live_cash_and_back(client, auth_headers, monkeypatch):
+def test_switch_paper_to_live_cash_and_back(client, auth_headers, monkeypatch, tmp_path):
   """Switching PAPER -> LIVE_CASH -> PAPER updates gateways, isolates F&O, and logs to WORM."""
   app.dependency_overrides.pop(require_api_key, None)
   initialize_runtime()
+
+  from app.api import deps
+  from app.compliance.worm_logger import SEBIWORMTradeLogger
+  temp_worm = SEBIWORMTradeLogger(log_dir=str(tmp_path))
+  temp_worm.append_entry(
+      event_type="ORDER_PLACED",
+      cl_ord_id="TEST_INIT",
+      symbol="RELIANCE",
+      side="BUY",
+      quantity=1,
+      price="2850.00",
+  )
+  monkeypatch.setattr(deps, "_worm_logger", temp_worm)
 
   # Set up 2FA environment authorization
   monkeypatch.setenv("ALPHATRADE_LIVE_CONFIRMATION", "I_ACCEPT_FINANCIAL_RISK")
@@ -90,11 +103,10 @@ def test_switch_paper_to_live_cash_and_back(client, auth_headers, monkeypatch):
       total_latency_ms=10.0,
       checks=[PreFlightCheckItem("Mock Check", GateStatus.PASSED, 1.0, "OK", True)],
   )
-  from app.api import deps
   if deps._preflight_engine:
     monkeypatch.setattr(deps._preflight_engine, "execute_full_audit", lambda: mock_report)
 
-  initial_worm_len = len(_worm_logger._chain)
+  initial_worm_len = len(temp_worm._chain)
 
   # 1. Switch to LIVE_CASH
   resp_live = client.post(
@@ -109,8 +121,8 @@ def test_switch_paper_to_live_cash_and_back(client, auth_headers, monkeypatch):
   assert data_live["default_gateway"] == "ANGEL_SMARTAPI_LIVE"
   assert _sor.default_gateway == "ANGEL_SMARTAPI_LIVE"
   assert os.environ.get("ALPHATRADE_FNO_PAPER_ONLY") == "true"
-  assert len(_worm_logger._chain) > initial_worm_len
-  assert _worm_logger._chain[-1].event_type == "MODE_SWITCH_LIVE_CASH"
+  assert len(temp_worm._chain) > initial_worm_len
+  assert temp_worm._chain[-1].event_type == "MODE_SWITCH_LIVE_CASH"
 
   # GET /system/execution-mode reflects LIVE
   resp_get = client.get("/system/execution-mode", headers=auth_headers)
@@ -136,7 +148,7 @@ def test_switch_paper_to_live_cash_and_back(client, auth_headers, monkeypatch):
   assert data_paper["fno_paper_only"] is True
   assert data_paper["default_gateway"] == "PAPER_INTERNAL"
   assert _sor.default_gateway == "PAPER_INTERNAL"
-  assert _worm_logger._chain[-1].event_type == "MODE_SWITCH_PAPER"
+  assert temp_worm._chain[-1].event_type == "MODE_SWITCH_PAPER"
 
   # Clean up mode
   os.environ["ALPHATRADE_EXECUTION_MODE"] = "PAPER"

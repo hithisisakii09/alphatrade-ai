@@ -121,8 +121,10 @@ class SEBIWORMTradeLogger:
   def _load_existing_log(self) -> None:
     """Loads existing audit entries from WORM file on startup and validates chain."""
     if not os.path.exists(self.log_path):
+      self._chain = []
       return
 
+    chain: list[AuditEntry] = []
     with open(self.log_path, "r", encoding="utf-8") as f:
       for line_num, line in enumerate(f, start=1):
         line = line.strip()
@@ -131,10 +133,11 @@ class SEBIWORMTradeLogger:
         try:
           data = json.loads(line)
           entry = AuditEntry(**data)
-          self._chain.append(entry)
+          chain.append(entry)
         except Exception as exc:
           logger.error("Failed to parse audit log line %d: %s", line_num, exc)
           raise AuditChainCorruptedError(f"Corrupt audit log at line {line_num}: {exc}") from exc
+    self._chain = chain
 
   def append_entry(
       self,
@@ -158,6 +161,14 @@ class SEBIWORMTradeLogger:
     """Atomically appends a tamper-evident audit record to the WORM log."""
     assert_safe_execution_mode()
     with self._lock:
+      if os.path.exists(self.log_path):
+        try:
+          with open(self.log_path, "r", encoding="utf-8") as f:
+            disk_count = sum(1 for line in f if line.strip())
+          if disk_count > len(self._chain):
+            self._load_existing_log()
+        except Exception:
+          pass
       seq_num = len(self._chain) + 1
       prev_hash = self._chain[-1].entry_hash if self._chain else GENESIS_HASH
 
@@ -237,6 +248,8 @@ class SEBIWORMTradeLogger:
     assert_safe_execution_mode()
     t0 = time.time()
     with self._lock:
+      if not self._chain and os.path.exists(self.log_path):
+        self._load_existing_log()
       if not self._chain:
         return AuditChainVerificationResult(
             total_records=0,
