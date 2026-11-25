@@ -14,6 +14,7 @@ from app.core.clock import IST, NSECalendar, ist_datetime, to_ist
 from app.core.config import AppConfig, load_app_config
 from app.core.database import (
     DailyMetricRecord,
+    OrderRecord,
     PositionRecord,
     RiskDecisionRecord,
     Session,
@@ -176,6 +177,9 @@ class ScheduledDailyRunner:
       auto_start: bool = False,
       enable_intraday_poll: bool | None = None,
       symbols_universe: list[str] | None = None,
+      options_engine: Any = None,
+      options_resolver: Any = None,
+      enable_options_runner: bool | None = None,
   ):
     assert_safe_execution_mode()
     self.config = config or load_app_config(database_url=database_url)
@@ -251,6 +255,13 @@ class ScheduledDailyRunner:
       self.enable_intraday_poll = enable_intraday_poll
     else:
       self.enable_intraday_poll = os.environ.get("ALPHATRADE_ENABLE_INTRADAY_POLLER", "").lower() in ("true", "1")
+    self.options_engine = options_engine
+    self.options_resolver = options_resolver
+    self.last_weekly_sweep: dict[str, Any] | None = None
+    if enable_options_runner is not None:
+      self.enable_options_runner = enable_options_runner
+    else:
+      self.enable_options_runner = os.environ.get("ALPHATRADE_ENABLE_OPTIONS_RUNNER", "").lower() in ("true", "1")
 
     def _on_feed_recovered() -> None:
       if self.risk_engine.kill_switch_active and self.risk_engine.kill_switch_reason == "STALE_OR_INVALID_MARKET_DATA":
@@ -358,6 +369,14 @@ class ScheduledDailyRunner:
         CronTrigger(day_of_week="mon-fri", hour=9, minute=10, timezone=IST),
         id="nse_etf_monthly_rebalance_0910",
         name="ETF Dual Momentum Monthly Rebalance Evaluation",
+        replace_existing=True,
+    )
+    # 11. Friday 15:20 IST: Weekly Surplus Sweep Above Rs. 20,000 Cap
+    self.scheduler.add_job(
+        self.job_weekly_sweep,
+        CronTrigger(day_of_week="fri", hour=15, minute=20, timezone=IST),
+        id="nse_weekly_sweep_fri_1520",
+        name="Weekly Surplus Sweep Above 20k Compounding Cap",
         replace_existing=True,
     )
 
@@ -474,6 +493,19 @@ class ScheduledDailyRunner:
               )
               db.commit()
               logger.info(f"Synchronized PortfolioLedger cash with Angel One RMS: Rs. {margins.available_cash:,.2f}")
+          if self.options_engine is not None and margins.available_cash > Decimal("0.00"):
+            trading_budget, surplus = self.options_engine.compute_compounding_budget(margins.available_cash)
+            self.options_engine.morning_budget_inr = trading_budget
+            self.options_engine.session_trades_count = 0
+            self.options_engine.session_realized_pnl = Decimal("0.00")
+            self.options_engine.last_trade_won = None
+            self.options_engine.orb_formed = False
+            self.options_engine.orb_high = None
+            self.options_engine.orb_low = None
+            logger.info(
+                "Options compounding budget initialized: Rs. %s (cap Rs. %s, surplus Rs. %s)",
+                trading_budget, self.options_engine.COMPOUNDING_CAP_INR, surplus,
+            )
         except Exception as e:
           logger.warning(f"Could not sync RMS margin at market open: {e}")
 
@@ -636,6 +668,11 @@ class ScheduledDailyRunner:
 
     entry_cutoff = datetime.strptime(self.config.strategy.entry_cutoff_ist, "%H:%M").time()
     target_symbols = symbols or (list(custom_bars_by_symbol.keys()) if custom_bars_by_symbol else self.symbols_universe)
+    if self.enable_options_runner and self.config.active_risk_profile == "NANO_5K" and custom_bars_by_symbol is None and symbols is None:
+      # Focus 100% of micro-capital margin on NIFTY F&O; only monitor any already-open equity positions.
+      with self.SessionLocal() as db:
+        open_eq = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+        target_symbols = [p.symbol for p in open_eq if not p.symbol.endswith(("CE", "PE"))]
 
     # Check session rollover for live candle cache
     self.candle_cache.check_session_rollover(session_date)
@@ -959,7 +996,7 @@ class ScheduledDailyRunner:
                     if is_live_mode_authorized():
                       logger.info(
                           f"Internal ledger updated for LIVE position: {sym} "
-                          f"qty={fill.fill_quantity} @ {fill.fill_price}"
+                          f"qty={fill.quantity} @ {fill.fill_price}"
                       )
                 else:
                   trade_sig.status = f"REJECTED_{risk_dec.reason_code}"
@@ -1007,7 +1044,432 @@ class ScheduledDailyRunner:
             summary["symbols_evaluated"],
         )
 
+      if self.enable_options_runner and custom_bars_by_symbol is None:
+        try:
+          summary["options_tick"] = self.job_options_tick(now_utc=ts)
+        except Exception as opt_err:
+          logger.warning("Options runner tick failed: %s", opt_err)
+          summary["options_tick"] = {"status": "ERROR", "error": str(opt_err)}
+
       return summary
+
+  def _manage_open_option_position(
+      self,
+      active_pos: Any,
+      ts: datetime,
+      dt_ist: datetime,
+      session_date: str,
+      option_ltp_override: Decimal | None = None,
+  ) -> dict[str, Any]:
+    """Polls LTP, updates trailing stops, and dispatches SELL exit when triggered."""
+    ltp = option_ltp_override if option_ltp_override is not None else self.live_gateway.get_option_ltp(active_pos.token)
+    if ltp is None or ltp <= Decimal("0"):
+      return {"status": "OPTION_QUOTE_UNAVAILABLE", "symbol": active_pos.symbol}
+
+    active_pos.update_mark_price(ltp)
+    exit_reason = active_pos.check_exit_trigger(ltp, dt_ist.time())
+
+    with self.SessionLocal() as db:
+      db_pos = (
+          db.query(PositionRecord)
+          .filter(PositionRecord.position_id == active_pos.position_id, PositionRecord.status == "OPEN")
+          .first()
+      )
+      if db_pos is not None:
+        db_pos.current_stop_price = active_pos.current_stop_price
+        db_pos.trailing_activated = active_pos.trailing_activated
+        db_pos.highest_price_since_entry = active_pos.highest_price_since_entry
+        db_pos.unrealized_pnl_inr = round_paise((ltp - active_pos.entry_price) * Decimal(active_pos.quantity))
+        db.commit()
+
+    if exit_reason is None:
+      return {
+          "status": "HOLDING",
+          "symbol": active_pos.symbol,
+          "ltp": str(ltp),
+          "stop_price": str(active_pos.current_stop_price),
+          "peak_price": str(active_pos.highest_price_since_entry),
+          "trailing_activated": active_pos.trailing_activated,
+      }
+
+    exit_req = BrokerOrderRequest(
+        symbol=active_pos.symbol,
+        side="SELL",
+        quantity=active_pos.quantity,
+        order_type="LIMIT",
+        price=ltp,
+        exchange="NFO",
+        symbol_token=active_pos.token,
+        product_type="INTRADAY",
+        idempotency_key=f"FNO_EXIT_{active_pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+        tag=f"NIFTY_OPT_EXIT_{active_pos.option_type}",
+    )
+    resp = self.live_gateway.place_order(exit_req)
+    if resp.status == "ACCEPTED" and resp.broker_order_id and hasattr(self.live_gateway, "get_order_status"):
+      timemod.sleep(1.0)
+      checked = self.live_gateway.get_order_status(resp.broker_order_id)
+      if checked is not None:
+        resp = checked
+    if resp.status != "FILLED":
+      return {"status": "EXIT_SUBMITTED", "broker_status": resp.status, "symbol": active_pos.symbol, "reason": exit_reason}
+
+    exit_p = resp.average_price if resp.average_price and resp.average_price > Decimal("0") else ltp
+    if self.options_engine.active_position is active_pos:
+      closed = self.options_engine.on_position_closed(exit_p, exit_reason, ts)
+      realized_pnl = closed.realized_pnl if closed else round_paise((exit_p - active_pos.entry_price) * Decimal(active_pos.quantity))
+    else:
+      realized_pnl = round_paise((exit_p - active_pos.entry_price) * Decimal(active_pos.quantity))
+
+    with self.SessionLocal() as db:
+      db.add(OrderRecord(
+          order_id=resp.broker_order_id or f"ORD_EXIT_{active_pos.position_id}",
+          session_date=session_date,
+          idempotency_key=exit_req.idempotency_key,
+          symbol=active_pos.symbol,
+          side="SELL",
+          requested_qty=active_pos.quantity,
+          filled_qty=active_pos.quantity,
+          reference_price=exit_p,
+          status=resp.status,
+          reason=exit_reason,
+          created_at_utc=ts,
+          updated_at_utc=ts,
+      ))
+      db_pos = (
+          db.query(PositionRecord)
+          .filter(PositionRecord.position_id == active_pos.position_id)
+          .first()
+      )
+      if db_pos is not None:
+        db_pos.status = "CLOSED"
+        db_pos.exit_price = exit_p
+        db_pos.exit_reason = exit_reason
+        db_pos.realized_pnl_inr = realized_pnl
+        db_pos.unrealized_pnl_inr = Decimal("0.00")
+        db_pos.closed_at_utc = ts
+      db.commit()
+    return {
+        "status": "CLOSED",
+        "symbol": active_pos.symbol,
+        "exit_price": str(exit_p),
+        "exit_reason": exit_reason,
+        "realized_pnl_inr": str(realized_pnl),
+    }
+
+  def job_options_tick(
+      self,
+      now_utc: datetime | None = None,
+      custom_nifty_bars: list[CandleBar] | None = None,
+      option_ltp_override: Decimal | None = None,
+      expiry: str | None = None,
+  ) -> dict[str, Any]:
+    """Evaluates NIFTY options trend/ORB entry and manages active trailing-stop exits."""
+    ts = now_utc or datetime.now(timezone.utc)
+    dt_ist = to_ist(ts)
+    session_date = dt_ist.strftime("%Y-%m-%d")
+
+    if self.options_engine is None or self.options_resolver is None or self.live_gateway is None:
+      return {"status": "OPTIONS_NOT_CONFIGURED"}
+    if self.risk_engine.kill_switch_active:
+      return {"status": "KILL_SWITCH_ACTIVE", "reason": self.risk_engine.kill_switch_reason}
+
+    fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
+    if fno_paper_only and not getattr(self.live_gateway, "fno_paper_mode_only", False):
+      return {"status": "FNO_LIVE_BLOCKED"}
+
+    if self.options_engine.active_position is None:
+      with self.SessionLocal() as db:
+        open_opt = (
+            db.query(PositionRecord)
+            .filter(PositionRecord.status == "OPEN")
+            .all()
+        )
+        opt_recs = [p for p in open_opt if p.symbol.endswith(("CE", "PE"))]
+        if len(opt_recs) > 1:
+          results = []
+          for p_rec in opt_recs:
+            con = (
+                self.options_resolver.get_contract_by_symbol(p_rec.symbol)
+                if hasattr(self.options_resolver, "get_contract_by_symbol")
+                else None
+            )
+            from app.strategy.options_momentum import OptionPositionTracker
+            tracker = OptionPositionTracker(
+                position_id=p_rec.position_id,
+                symbol=p_rec.symbol,
+                token=con.token if con else "",
+                option_type="CE" if p_rec.symbol.endswith("CE") else "PE",
+                strike=con.strike if con else Decimal("0"),
+                expiry=con.expiry if con else "",
+                quantity=p_rec.quantity,
+                entry_price=to_decimal(p_rec.entry_price),
+                entry_time=p_rec.opened_at_utc,
+                initial_stop_price=to_decimal(p_rec.initial_stop_price),
+                current_stop_price=to_decimal(p_rec.current_stop_price),
+                trailing_activation_price=to_decimal(p_rec.trailing_activation_price),
+                trailing_activated=bool(p_rec.trailing_activated),
+                highest_price_since_entry=to_decimal(p_rec.highest_price_since_entry),
+            )
+            results.append(self._manage_open_option_position(tracker, ts, dt_ist, session_date, option_ltp_override))
+          return {"status": "MANAGING_MULTIPLE", "positions": results}
+        for p_rec in opt_recs:
+          con = (
+              self.options_resolver.get_contract_by_symbol(p_rec.symbol)
+              if hasattr(self.options_resolver, "get_contract_by_symbol")
+              else None
+          )
+          from app.strategy.options_momentum import OptionPositionTracker
+          self.options_engine.active_position = OptionPositionTracker(
+              position_id=p_rec.position_id,
+              symbol=p_rec.symbol,
+              token=con.token if con else "",
+              option_type="CE" if p_rec.symbol.endswith("CE") else "PE",
+              strike=con.strike if con else Decimal("0"),
+              expiry=con.expiry if con else "",
+              quantity=p_rec.quantity,
+              entry_price=to_decimal(p_rec.entry_price),
+              entry_time=p_rec.opened_at_utc,
+              initial_stop_price=to_decimal(p_rec.initial_stop_price),
+              current_stop_price=to_decimal(p_rec.current_stop_price),
+              trailing_activation_price=to_decimal(p_rec.trailing_activation_price),
+              trailing_activated=bool(p_rec.trailing_activated),
+              highest_price_since_entry=to_decimal(p_rec.highest_price_since_entry),
+          )
+          if self.options_engine.session_trades_count == 0:
+            self.options_engine.session_trades_count = 1
+          break
+
+    active_pos = self.options_engine.active_position
+    if active_pos is not None:
+      return self._manage_open_option_position(active_pos, ts, dt_ist, session_date, option_ltp_override)
+
+    # Reconcile any pending ACCEPTED live F&O entry order before placing a new one
+    with self.SessionLocal() as db:
+      pending_fno = (
+          db.query(OrderRecord)
+          .filter(OrderRecord.session_date == session_date, OrderRecord.side == "BUY", OrderRecord.status == "ACCEPTED")
+          .all()
+      )
+      for p_ord in pending_fno:
+        if p_ord.symbol.endswith(("CE", "PE")):
+          if hasattr(self.live_gateway, "get_order_status"):
+            checked = self.live_gateway.get_order_status(p_ord.order_id)
+            if checked and checked.status == "FILLED":
+              con = (
+                  self.options_resolver.get_contract_by_symbol(p_ord.symbol)
+                  if hasattr(self.options_resolver, "get_contract_by_symbol")
+                  else None
+              )
+              if con is not None:
+                fill_p = checked.average_price if checked.average_price > Decimal("0") else to_decimal(p_ord.reference_price)
+                fill_qty = checked.filled_quantity if checked.filled_quantity > 0 else p_ord.requested_qty
+                pos = self.options_engine.on_order_filled(contract=con, fill_price=fill_p, fill_quantity=fill_qty, fill_time_utc=ts)
+                p_ord.status = "FILLED"
+                p_ord.filled_qty = fill_qty
+                p_ord.updated_at_utc = ts
+                db.add(PositionRecord(
+                    position_id=pos.position_id,
+                    symbol=pos.symbol,
+                    session_date=session_date,
+                    status="OPEN",
+                    quantity=pos.quantity,
+                    entry_price=pos.entry_price,
+                    initial_stop_price=pos.initial_stop_price,
+                    current_stop_price=pos.current_stop_price,
+                    trailing_activation_price=pos.trailing_activation_price,
+                    trailing_activated=pos.trailing_activated,
+                    highest_price_since_entry=pos.highest_price_since_entry,
+                    trailing_drop_pct=Decimal("0.10"),
+                    opened_at_utc=ts,
+                ))
+                db.commit()
+                return {"status": "ENTERED", "symbol": pos.symbol, "entry_price": str(pos.entry_price), "broker_order_id": p_ord.order_id}
+            elif checked and checked.status in ("REJECTED", "CANCELLED"):
+              p_ord.status = checked.status
+              p_ord.updated_at_utc = ts
+              db.commit()
+              continue
+          return {"status": "ENTRY_PENDING", "symbol": p_ord.symbol, "broker_order_id": p_ord.order_id}
+
+    ist_time = dt_ist.time()
+    allowed, block_reason = self.options_engine.can_open_new_trade(ist_time)
+    if not allowed:
+      return {"status": block_reason or "ENTRY_BLOCKED"}
+
+    if custom_nifty_bars is not None:
+      nifty_bars = custom_nifty_bars
+    else:
+      start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+      nifty_bars = self.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000")
+
+    if not nifty_bars:
+      return {"status": "NO_NIFTY_DATA"}
+
+    if not self.options_engine.orb_formed:
+      self.options_engine.update_opening_range([
+          {"timestamp_utc": b.timestamp_utc, "high": b.high, "low": b.low}
+          for b in nifty_bars
+      ])
+    if not self.options_engine.orb_formed:
+      return {"status": "ORB_FORMING"}
+
+    latest = nifty_bars[-1]
+    order_req = self.options_engine.evaluate_breakout(
+        current_spot_price=latest.close,
+        current_candle_close=latest.close,
+        current_rvol=1.35,
+        current_time_utc=ts,
+    )
+    if order_req is None:
+      return {
+          "status": "NO_BREAKOUT",
+          "spot": str(latest.close),
+          "orb_high": str(self.options_engine.orb_high),
+          "orb_low": str(self.options_engine.orb_low),
+      }
+
+    opt_type = "CE" if order_req.symbol.endswith("CE") else "PE"
+    if len(nifty_bars) >= 20:
+      clf = VolatilityRegimeClassifier(min_bars=20, max_iter=30)
+      clf.fit(
+          closes=[float(b.close) for b in nifty_bars],
+          highs=[float(b.high) for b in nifty_bars],
+          lows=[float(b.low) for b in nifty_bars],
+      )
+      if clf.is_trained:
+        reg = clf.predict_current()
+        if (opt_type == "CE" and reg.bear_prob > 0.75) or (opt_type == "PE" and reg.bull_prob > 0.75):
+          return {"status": "REGIME_FILTERED", "option_type": opt_type, "regime": reg.regime.value}
+
+    rms = self.live_gateway.get_margins()
+    avail_cash = rms.available_cash
+    trading_budget, surplus_above_cap = self.options_engine.compute_compounding_budget(avail_cash)
+    if self.options_engine.morning_budget_inr is None:
+      self.options_engine.morning_budget_inr = trading_budget
+    find_kwargs: dict[str, Any] = {
+        "available_cash": trading_budget,
+        "spot": latest.close,
+        "option_type": opt_type,
+        "min_premium": self.options_engine.MIN_OPTION_PREMIUM_INR,
+    }
+    if expiry is not None:
+      find_kwargs["expiry"] = expiry
+    contract, ltp = self.live_gateway.find_budget_option(self.options_resolver, **find_kwargs)
+    if not contract:
+      return {
+          "status": "NO_AFFORDABLE_STRIKE",
+          "available_cash_inr": str(avail_cash),
+          "trading_budget_inr": str(trading_budget),
+          "surplus_above_cap_inr": str(surplus_above_cap),
+          "option_type": opt_type,
+      }
+
+    target_lots = self.options_engine.compute_target_lots(trading_budget, ltp, contract.lotsize)
+    if target_lots < 1:
+      return {
+          "status": "NO_AFFORDABLE_STRIKE",
+          "available_cash_inr": str(avail_cash),
+          "trading_budget_inr": str(trading_budget),
+          "option_type": opt_type,
+      }
+    order_qty = target_lots * contract.lotsize
+
+    expiry_date = datetime.strptime(contract.expiry, "%d%b%Y").date()
+    fno_risk = self.risk_engine.validate_fno_order(
+        symbol=contract.symbol,
+        quantity=order_qty,
+        lotsize=contract.lotsize,
+        premium=ltp,
+        available_margin_inr=trading_budget,
+        dte=(expiry_date - dt_ist.date()).days,
+        max_premium_at_risk_inr=max(Decimal("850.00"), trading_budget * Decimal("0.90")),
+    )
+    if not fno_risk.approved:
+      return {"status": "RISK_REJECTED", "reason": fno_risk.reason_code, "explanation": fno_risk.explanation}
+
+    entry_req = BrokerOrderRequest(
+        symbol=contract.symbol,
+        side="BUY",
+        quantity=order_qty,
+        order_type="LIMIT",
+        price=ltp,
+        exchange="NFO",
+        symbol_token=contract.token,
+        product_type="INTRADAY",
+        idempotency_key=f"FNO_ENTRY_{session_date}_{contract.symbol}_{dt_ist.strftime('%H%M%S')}",
+        tag=f"NIFTY_OPT_ORB_{opt_type}",
+    )
+    resp = self.live_gateway.place_order(entry_req)
+    if resp.status == "ACCEPTED" and resp.broker_order_id and hasattr(self.live_gateway, "get_order_status"):
+      timemod.sleep(1.0)
+      checked = self.live_gateway.get_order_status(resp.broker_order_id)
+      if checked is not None:
+        resp = checked
+    if resp.status == "ACCEPTED" and resp.broker_order_id:
+      with self.SessionLocal() as db:
+        db.add(OrderRecord(
+            order_id=resp.broker_order_id,
+            session_date=session_date,
+            idempotency_key=entry_req.idempotency_key,
+            symbol=contract.symbol,
+            side="BUY",
+            requested_qty=order_qty,
+            filled_qty=0,
+            reference_price=ltp,
+            status="ACCEPTED",
+            reason=f"NIFTY_ORB_BREAKOUT_{opt_type}",
+            created_at_utc=ts,
+            updated_at_utc=ts,
+        ))
+        db.commit()
+      return {"status": "ENTRY_PENDING", "symbol": contract.symbol, "broker_order_id": resp.broker_order_id}
+    if resp.status != "FILLED":
+      return {"status": "ENTRY_FAILED", "broker_status": resp.status, "symbol": contract.symbol}
+
+    fill_p = resp.average_price if resp.average_price and resp.average_price > Decimal("0") else ltp
+    fill_qty = resp.filled_quantity if resp.filled_quantity and resp.filled_quantity > 0 else contract.lotsize
+    pos = self.options_engine.on_order_filled(contract=contract, fill_price=fill_p, fill_quantity=fill_qty, fill_time_utc=ts)
+    with self.SessionLocal() as db:
+      db.add(OrderRecord(
+          order_id=resp.broker_order_id or f"ORD_{pos.position_id}",
+          session_date=session_date,
+          idempotency_key=entry_req.idempotency_key,
+          symbol=pos.symbol,
+          side="BUY",
+          requested_qty=pos.quantity,
+          filled_qty=pos.quantity,
+          reference_price=pos.entry_price,
+          status=resp.status,
+          reason=f"NIFTY_ORB_BREAKOUT_{opt_type}",
+          created_at_utc=ts,
+          updated_at_utc=ts,
+      ))
+      db.add(PositionRecord(
+          position_id=pos.position_id,
+          symbol=pos.symbol,
+          session_date=session_date,
+          status="OPEN",
+          quantity=pos.quantity,
+          entry_price=pos.entry_price,
+          initial_stop_price=pos.initial_stop_price,
+          current_stop_price=pos.current_stop_price,
+          trailing_activation_price=pos.trailing_activation_price,
+          trailing_activated=pos.trailing_activated,
+          highest_price_since_entry=pos.highest_price_since_entry,
+          trailing_drop_pct=Decimal("0.10"),
+          opened_at_utc=ts,
+      ))
+      db.commit()
+
+    return {
+        "status": "ENTERED",
+        "symbol": pos.symbol,
+        "entry_price": str(pos.entry_price),
+        "quantity": pos.quantity,
+        "stop_price": str(pos.current_stop_price),
+        "target_price": str(pos.target_price_1),
+        "broker_order_id": resp.broker_order_id,
+    }
 
   def job_reconcile_and_report(self, now_utc: datetime | None = None) -> dict[str, Any]:
     ts = now_utc or datetime.now(timezone.utc)
@@ -1045,6 +1507,33 @@ class ScheduledDailyRunner:
           "message": msg,
           "daily_report": daily_rep,
       }
+
+  def job_weekly_sweep(self, now_utc: datetime | None = None) -> dict[str, Any]:
+    """Computes weekly surplus above the Rs. 20,000 compounding cap for withdrawal or SIP."""
+    ts = now_utc or datetime.now(timezone.utc)
+    session_date = to_ist(ts).strftime("%Y-%m-%d")
+    if self.live_gateway is None or self.options_engine is None:
+      return {"status": "SKIPPED_NO_LIVE_GATEWAY", "session_date": session_date}
+    try:
+      margins = self.live_gateway.get_margins()
+      trading_budget, surplus = self.options_engine.compute_compounding_budget(margins.available_cash)
+      sweep_info = {
+          "status": "SWEEP_COMPUTED",
+          "session_date": session_date,
+          "available_cash_inr": str(margins.available_cash),
+          "locked_trading_budget_inr": str(trading_budget),
+          "compounding_cap_inr": str(self.options_engine.COMPOUNDING_CAP_INR),
+          "weekly_withdrawable_surplus_inr": str(surplus),
+      }
+      self.last_weekly_sweep = sweep_info
+      logger.info(
+          "Weekly Sweep (%s): Available=Rs.%s | Locked Budget=Rs.%s | Withdrawable/SIP Surplus=Rs.%s",
+          session_date, margins.available_cash, trading_budget, surplus,
+      )
+      return sweep_info
+    except Exception as exc:
+      logger.warning("Weekly sweep calculation failed: %s", exc)
+      return {"status": "ERROR", "session_date": session_date, "error": str(exc)}
 
   # -------------------------------------------------------------------------
   # Phase 4.1/4.2 ETF Dual Momentum Paper Execution Engine

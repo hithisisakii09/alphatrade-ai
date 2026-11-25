@@ -11,7 +11,7 @@ from app.services.daily_runner import ScheduledDailyRunner, generate_realistic_s
 def test_scheduled_daily_runner_jobs_and_lifecycle():
   runner = ScheduledDailyRunner(enable_intraday_poll=False)
   jobs = runner.get_jobs_summary()
-  assert len(jobs) == 10
+  assert len(jobs) == 11
   job_ids = {j["id"] for j in jobs}
   assert "nse_pre_market_0900" in job_ids
   assert "nse_market_open_0915" in job_ids
@@ -23,6 +23,7 @@ def test_scheduled_daily_runner_jobs_and_lifecycle():
   assert "nse_wal_checkpoint_1540" in job_ids
   assert "nse_etf_trailing_stop_1525" in job_ids
   assert "nse_etf_monthly_rebalance_0910" in job_ids
+  assert "nse_weekly_sweep_fri_1520" in job_ids
 
   # Test pre-market check execution
   res = runner.job_pre_market_check()
@@ -31,10 +32,10 @@ def test_scheduled_daily_runner_jobs_and_lifecycle():
 
   # Test dynamic enabling/disabling of 1-minute intraday tick job
   runner.enable_intraday_tick_job()
-  assert len(runner.get_jobs_summary()) == 11
+  assert len(runner.get_jobs_summary()) == 12
   assert "nse_intraday_tick" in {j["id"] for j in runner.get_jobs_summary()}
   runner.disable_intraday_tick_job()
-  assert len(runner.get_jobs_summary()) == 10
+  assert len(runner.get_jobs_summary()) == 11
 
   # Test lifecycle start/stop
   runner.start()
@@ -50,8 +51,8 @@ def test_runner_status_fastapi_endpoint(monkeypatch=None):
   assert resp.status_code == 200
   data = resp.json()
   assert "is_running" in data
-  assert data["jobs_count"] in (10, 11)
-  assert len(data["jobs"]) in (10, 11)
+  assert data["jobs_count"] in (11, 12)
+  assert len(data["jobs"]) in (11, 12)
   assert "watchdog" in data
 
   # Test trigger tick endpoint (mock tick to avoid live network delay during test run)

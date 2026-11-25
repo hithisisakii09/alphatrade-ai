@@ -73,9 +73,14 @@ class OptionPositionTracker:
           self.symbol, current_price, self.entry_price,
       )
 
-    # If trailing is active, trail 10% below highest peak
+    # If trailing is active, trail 10% below peak (+30%..+49%) and tighten to 5% below peak at +50%+
     if self.trailing_activated:
-      trail_stop = (self.highest_price_since_entry * Decimal("0.90")).quantize(Decimal("0.05"))
+      trail_multiplier = (
+          Decimal("0.95")
+          if self.highest_price_since_entry >= self.target_price_1
+          else Decimal("0.90")
+      )
+      trail_stop = (self.highest_price_since_entry * trail_multiplier).quantize(Decimal("0.05"))
       if trail_stop > self.current_stop_price:
         self.current_stop_price = trail_stop
         logger.info(
@@ -106,6 +111,10 @@ class OptionPositionTracker:
 class NiftyOptionsMomentumEngine:
   """Systematic Intraday NIFTY Options Breakout Trading Engine."""
 
+  COMPOUNDING_CAP_INR = Decimal("20000.00")
+  MIN_OPTION_PREMIUM_INR = Decimal("8.00")
+  MAX_OPTION_PREMIUM_INR = Decimal("50.00")
+
   def __init__(
       self,
       resolver: AngelOptionChainResolver | None = None,
@@ -126,8 +135,51 @@ class NiftyOptionsMomentumEngine:
     # Daily Session Tracking
     self.session_trades_count: int = 0
     self.session_realized_pnl: Decimal = Decimal("0.00")
+    self.morning_budget_inr: Decimal | None = None
+    self.last_trade_won: bool | None = None
     self.active_position: OptionPositionTracker | None = None
     self.trade_history: list[OptionPositionTracker] = []
+
+  @classmethod
+  def compute_compounding_budget(cls, available_cash: Decimal) -> tuple[Decimal, Decimal]:
+    """Caps active trading budget at Rs. 20,000 and returns (trading_budget, surplus_above_cap)."""
+    safe_cash = max(Decimal("0.00"), available_cash)
+    trading_budget = min(safe_cash, cls.COMPOUNDING_CAP_INR).quantize(Decimal("0.01"))
+    surplus = max(Decimal("0.00"), safe_cash - cls.COMPOUNDING_CAP_INR).quantize(Decimal("0.01"))
+    return trading_budget, surplus
+
+  @staticmethod
+  def compute_target_lots(trading_budget: Decimal, option_ltp: Decimal, lot_size: int) -> int:
+    """Computes integer lot count fitting inside 90% of trading_budget."""
+    if trading_budget <= Decimal("0") or option_ltp <= Decimal("0") or lot_size <= 0:
+      return 0
+    usable_cash = trading_budget * Decimal("0.90")
+    cost_per_lot = option_ltp * Decimal(lot_size)
+    return int(usable_cash // cost_per_lot)
+
+  @staticmethod
+  def is_high_momentum_window(current_time_ist: time) -> bool:
+    """Allows entries only in 09:30-11:15 and 13:30-14:30 IST, avoiding lunchtime chop."""
+    morning_window = time(9, 30) <= current_time_ist < time(11, 15)
+    afternoon_window = time(13, 30) <= current_time_ist < time(14, 30)
+    return morning_window or afternoon_window
+
+  def can_open_new_trade(self, current_time_ist: time) -> tuple[bool, str | None]:
+    """Checks daily trade count, win-gated 2nd trade, +50%/-25% circuit breakers, and time window."""
+    if self.active_position is not None:
+      return False, "POSITION_ALREADY_OPEN"
+    if self.session_trades_count >= self.max_daily_trades:
+      return False, "MAX_DAILY_TRADES_REACHED"
+    if self.last_trade_won is False:
+      return False, "TRADE_1_LOSS_DAILY_STOP"
+    if self.morning_budget_inr is not None and self.morning_budget_inr > Decimal("0"):
+      if self.session_realized_pnl >= (self.morning_budget_inr * Decimal("0.50")):
+        return False, "DAILY_PROFIT_TARGET_50PCT_HIT"
+      if self.session_realized_pnl <= -(self.morning_budget_inr * Decimal("0.25")):
+        return False, "DAILY_LOSS_LIMIT_25PCT_HIT"
+    if not self.is_high_momentum_window(current_time_ist):
+      return False, "OUTSIDE_MOMENTUM_WINDOW"
+    return True, None
 
   def update_opening_range(self, candles: list[dict]) -> bool:
     """Computes ORB high and low from 09:15 to 09:30 IST candles."""
@@ -164,8 +216,8 @@ class NiftyOptionsMomentumEngine:
       return None
 
     current_time_ist = to_ist(current_time_utc).time()
-    # Entry cutoff: no entries after 14:30 IST
-    if current_time_ist < time(9, 30) or current_time_ist >= time(14, 30):
+    allowed, _ = self.can_open_new_trade(current_time_ist)
+    if not allowed:
       return None
 
     # Check Relative Volume (RVOL) filter
@@ -258,6 +310,7 @@ class NiftyOptionsMomentumEngine:
     pos.realized_pnl = ((exit_price - pos.entry_price) * Decimal(pos.quantity)).quantize(Decimal("0.05"))
 
     self.session_realized_pnl += pos.realized_pnl
+    self.last_trade_won = pos.realized_pnl > Decimal("0.00")
     self.trade_history.append(pos)
     self.active_position = None
 

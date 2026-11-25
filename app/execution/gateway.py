@@ -745,7 +745,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
               side=item.get("transactiontype", "BUY"),
               quantity=int(item.get("quantity") or 0),
               filled_quantity=int(item.get("filledshares") or 0),
-              average_price=to_decimal(item.get("averageprice") or 0),
+              average_price=to_decimal(str(item.get("averageprice") if item.get("averageprice") is not None else "0")),
               status=stat,
               rejection_reason=item.get("text"),
               timestamp_utc=datetime.now(timezone.utc),
@@ -1123,7 +1123,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
 
         qty = int(item.get("quantity") or 0)
         filled = int(item.get("filledshares") or 0)
-        avg_price = to_decimal(item.get("averageprice") or 0)
+        avg_price = to_decimal(str(item.get("averageprice") if item.get("averageprice") is not None else "0"))
         sym = (item.get("tradingsymbol") or "").replace("-EQ", "")
 
         return BrokerOrderResponse(
@@ -1162,9 +1162,9 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     for p in pos_list:
       sym = (p.get("tradingsymbol") or "").replace("-EQ", "")
       qty = int(p.get("netqty") or 0)
-      avg_p = to_decimal(p.get("netprice") or 0)
-      ltp = to_decimal(p.get("ltp") or avg_p)
-      pnl = to_decimal(p.get("pnl") or 0)
+      avg_p = to_decimal(str(p.get("netprice") if p.get("netprice") is not None else "0"))
+      ltp = to_decimal(str(p.get("ltp") if p.get("ltp") is not None else avg_p))
+      pnl = to_decimal(str(p.get("pnl") if p.get("pnl") is not None else "0"))
       prod = p.get("producttype", "MIS")
       results.append(
           BrokerPosition(
@@ -1192,12 +1192,12 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       raise RuntimeError(f"Angel One getRMS query failed: {e}") from e
 
     rms = data.get("data") or {}
-    avail_cash = round_paise(to_decimal(rms.get("availablecash") or 0))
-    exp = to_decimal(rms.get("utilisedexposure") or 0)
-    deb = to_decimal(rms.get("utiliseddebits") or 0)
+    avail_cash = round_paise(to_decimal(str(rms.get("availablecash") if rms.get("availablecash") is not None else "0")))
+    exp = to_decimal(str(rms.get("utilisedexposure") if rms.get("utilisedexposure") is not None else "0"))
+    deb = to_decimal(str(rms.get("utiliseddebits") if rms.get("utiliseddebits") is not None else "0"))
     used_margin = round_paise(exp + deb)
-    total_eq = round_paise(to_decimal(rms.get("net") or (avail_cash + used_margin)))
-    collateral = round_paise(to_decimal(rms.get("collateral") or 0))
+    total_eq = round_paise(to_decimal(str(rms.get("net") if rms.get("net") is not None else (avail_cash + used_margin))))
+    collateral = round_paise(to_decimal(str(rms.get("collateral") if rms.get("collateral") is not None else "0")))
 
     return BrokerMarginInfo(
         available_cash=avail_cash,
@@ -1236,6 +1236,29 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     except Exception as exc:
       raise RuntimeError(f"Angel One NIFTY spot quote fetch failed: {exc}") from exc
 
+  def get_option_ltp(self, symbol_token: str) -> Decimal | None:
+    """Fetches current LTP for a single NFO option contract token."""
+    assert_live_mode_authorized()
+    if not self.is_connected():
+      self.connect()
+    try:
+      self._rate_limiter.wait()
+      resp = self._get_client().post(
+          "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
+          json={"mode": "LTP", "exchangeTokens": {"NFO": [str(symbol_token)]}},
+          headers=self._get_auth_headers(),
+      )
+      if resp.status_code == 200:
+        fetched = resp.json().get("data", {}).get("fetched", [])
+        for item in fetched:
+          if str(item.get("symbolToken")) == str(symbol_token):
+            p = to_decimal(str(item.get("ltp") or 0))
+            if p > Decimal("0"):
+              return p
+    except Exception as exc:
+      logger.warning("Error fetching option LTP for token %s: %s", symbol_token, exc)
+    return None
+
   def find_budget_option(
       self,
       resolver: Any,
@@ -1243,72 +1266,95 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       spot: Decimal,
       target_price: Decimal | None = None,
       option_type: str = "CE",
+      expiry: str | None = None,
+      min_premium: Decimal = Decimal("8.00"),
+      max_premium: Decimal = Decimal("50.00"),
   ) -> tuple[Any, Decimal]:
-    """Finds an affordable NIFTY option contract for the given available cash on Angel One."""
+    """Finds an affordable NIFTY option contract within [min_premium, max_premium] for available cash."""
     assert_live_mode_authorized()
     step = Decimal("50")
     spot_dec = to_decimal(spot)
-    expiry = resolver.get_nearest_expiry("NIFTY") or "23NOV2026"
+    opt_type = option_type.strip().upper()
+    target_expiry = expiry or resolver.get_nearest_expiry("NIFTY") or "23NOV2026"
 
-    candidate_tokens = []
-    token_to_contract = {}
     from app.data.option_chain import OptionContract
-    for c in resolver._contracts:
-      if c.get("name") == "NIFTY" and c.get("expiry") == expiry and c.get("symbol", "").endswith(option_type):
+    candidates: list[tuple[Decimal, str, OptionContract]] = []
+    for c in getattr(resolver, "_contracts", []):
+      if c.get("name") == "NIFTY" and c.get("expiry") == target_expiry and c.get("symbol", "").endswith(opt_type):
         st = to_decimal(str(c.get("strike", 0)))
-        if (option_type == "CE" and st >= spot_dec) or (option_type == "PE" and st <= spot_dec):
+        if (opt_type == "CE" and st >= spot_dec) or (opt_type == "PE" and st <= spot_dec):
           tok = str(c["token"])
-          candidate_tokens.append(tok)
-          token_to_contract[tok] = OptionContract(
-              symbol=c["symbol"],
-              token=tok,
-              name=c["name"],
-              strike=st,
-              option_type=option_type,
-              expiry=c["expiry"],
-              lotsize=c["lotsize"],
-              tick_size=Decimal("0.05"),
-              exchange="NFO",
-          )
+          candidates.append((
+              abs(st - spot_dec),
+              tok,
+              OptionContract(
+                  symbol=c["symbol"],
+                  token=tok,
+                  name=c["name"],
+                  strike=st,
+                  option_type=opt_type,
+                  expiry=c["expiry"],
+                  lotsize=c["lotsize"],
+                  tick_size=Decimal("0.05"),
+                  exchange="NFO",
+              ),
+          ))
+
+    candidates.sort(key=lambda x: x[0])
+    token_to_contract = {tok: con for _, tok, con in candidates}
+    candidate_tokens = [tok for _, tok, _ in candidates]
 
     contract = None
     ltp = target_price or Decimal("6.50")
-    if target_price is not None and candidate_tokens and self.is_connected():
+    quotes_fetched = False
+    if candidate_tokens and self.is_connected():
+      affordable: list[tuple[Any, Decimal]] = []
       try:
-        self._rate_limiter.wait()
         client = self._get_client()
-        resp = client.post(
-            "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
-            json={"mode": "LTP", "exchangeTokens": {"NFO": candidate_tokens[:20]}},
-            headers=self._get_auth_headers(),
-        )
-        if resp.status_code == 200:
-          fetched = resp.json().get("data", {}).get("fetched", [])
-          best_diff = Decimal("999999")
-          for item in fetched:
-            p = to_decimal(str(item.get("ltp") or 0))
-            if p > 0:
-              diff = abs(p - target_price)
-              if diff < best_diff:
-                best_diff = diff
-                tok = str(item.get("symbolToken"))
-                contract = token_to_contract.get(tok)
+        for idx in range(0, min(len(candidate_tokens), 100), 50):
+          batch = candidate_tokens[idx : idx + 50]
+          self._rate_limiter.wait()
+          resp = client.post(
+              "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
+              json={"mode": "LTP", "exchangeTokens": {"NFO": batch}},
+              headers=self._get_auth_headers(),
+          )
+          if resp.status_code == 200:
+            quotes_fetched = True
+            fetched = resp.json().get("data", {}).get("fetched", [])
+            for item in fetched:
+              p = to_decimal(str(item.get("ltp") or 0))
+              tok = str(item.get("symbolToken"))
+              con = token_to_contract.get(tok)
+              if con and min_premium <= p <= max_premium:
+                buffered_cost = p * Decimal(con.lotsize) * Decimal("1.10")
+                if buffered_cost <= available_cash:
+                  affordable.append((con, p))
       except Exception as exc:
         logger.warning("Error scanning candidate option quotes: %s", exc)
 
+      if affordable:
+        if target_price is not None:
+          contract, ltp = min(affordable, key=lambda pair: abs(pair[1] - target_price))
+        else:
+          contract, ltp = max(affordable, key=lambda pair: pair[1])
+      elif quotes_fetched:
+        logger.warning("No %s %s option contracts fit within buffered cash %s", target_expiry, opt_type, available_cash)
+        return None, Decimal("0.00")
+
     if not contract:
       offset = 10 if (target_price and target_price < Decimal("10.00")) else 2
-      contract = resolver.resolve_strike("NIFTY", option_type, spot_dec, offset_strikes=offset)
+      contract = resolver.resolve_strike("NIFTY", opt_type, spot_dec, offset_strikes=offset)
       if not contract:
         atm = round(spot_dec / step) * step
-        target_strike = atm + (offset * step) if option_type == "CE" else atm - (offset * step)
+        target_strike = atm + (offset * step) if opt_type == "CE" else atm - (offset * step)
         contract = OptionContract(
-            symbol=f"NIFTY{expiry}{int(target_strike)}{option_type}",
+            symbol=f"NIFTY{target_expiry}{int(target_strike)}{opt_type}",
             token=str(64413),
             name="NIFTY",
             strike=target_strike,
-            option_type=option_type,
-            expiry=expiry,
+            option_type=opt_type,
+            expiry=target_expiry,
             lotsize=65,
             tick_size=Decimal("0.05"),
             exchange="NFO",

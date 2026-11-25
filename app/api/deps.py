@@ -272,6 +272,8 @@ def initialize_runtime() -> None:
 
     _options_resolver = AngelOptionChainResolver()
     _options_engine = NiftyOptionsMomentumEngine()
+    _daily_runner.options_resolver = _options_resolver
+    _daily_runner.options_engine = _options_engine
 
     from app.compliance.worm_logger import SEBIWORMTradeLogger
     _worm_logger = SEBIWORMTradeLogger()

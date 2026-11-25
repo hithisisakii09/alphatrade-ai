@@ -84,6 +84,16 @@ def get_options_engine_status():
       else "ANGEL_LIVE_WALLET_NFO"
   )
 
+  morning_budget = _options_engine.morning_budget_inr
+  cap_inr = _options_engine.COMPOUNDING_CAP_INR
+  surplus_inr = Decimal("0.00")
+  if _daily_runner.live_gateway is not None and _daily_runner.live_gateway.is_connected():
+    try:
+      live_cash = _daily_runner.live_gateway.get_margins().available_cash
+      morning_budget, surplus_inr = _options_engine.compute_compounding_budget(live_cash)
+    except Exception:
+      pass
+
   return {
       "strategy": "NIFTY_WEEKLY_OPTION_ORB_MOMENTUM",
       "execution_mode": fno_policy,
@@ -94,6 +104,11 @@ def get_options_engine_status():
       "session_trades_count": trades_count,
       "max_daily_trades": _options_engine.max_daily_trades,
       "session_realized_pnl_inr": str(session_pnl),
+      "last_trade_won": _options_engine.last_trade_won,
+      "compounding_cap_inr": str(cap_inr),
+      "trading_budget_inr": str(morning_budget) if morning_budget is not None else None,
+      "surplus_above_cap_inr": str(surplus_inr),
+      "last_weekly_sweep": _daily_runner.last_weekly_sweep,
       "active_position": pos_data,
       "trade_history_count": trades_count,
   }
@@ -105,6 +120,7 @@ def trigger_options_tick(
     rvol: Decimal = Decimal("1.35"),
     target_price: Decimal | None = None,
     option_type: str = "CE",
+    expiry: str | None = None,
 ):
   """Evaluates NIFTY options ORB breakout and routes budget-aware live order to Angel One."""
   if _daily_runner.risk_engine.kill_switch_active:
@@ -167,13 +183,15 @@ def trigger_options_tick(
   if not spot.is_finite() or spot <= 0 or not avail_cash.is_finite() or avail_cash < 0:
     raise HTTPException(status_code=422, detail="Invalid spot price or available cash.")
   try:
-    contract, ltp = gateway.find_budget_option(
-        _options_resolver,
-        available_cash=avail_cash,
-        spot=spot,
-        target_price=target_price,
-        option_type=option_type,
-    )
+    find_kwargs: dict = {
+        "available_cash": avail_cash,
+        "spot": spot,
+        "target_price": target_price,
+        "option_type": option_type,
+    }
+    if expiry is not None:
+      find_kwargs["expiry"] = expiry
+    contract, ltp = gateway.find_budget_option(_options_resolver, **find_kwargs)
   except Exception as exc:
     raise HTTPException(status_code=503, detail="Option quotes unavailable; no order placed.") from exc
 
@@ -252,6 +270,7 @@ def trigger_options_tick(
             status=resp.status,
             reason="NIFTY_ORB_HIGH_BREAKOUT_CE",
             created_at_utc=now_utc,
+            updated_at_utc=now_utc,
         )
         db_pos = PositionRecord(
             position_id=pos.position_id,
@@ -300,4 +319,73 @@ def trigger_options_tick(
           "stop_price": str(pos.initial_stop_price) if pos else None,
           "target_price": str(pos.target_price_1) if pos else None,
       } if pos else None,
+  }
+
+
+@router.post("/options/exit", dependencies=[Depends(require_api_key)])
+def exit_active_option(exit_price: Decimal | None = None):
+  """Exits the active NIFTY option position at live LTP or explicit exit_price."""
+  pos = _options_engine.active_position
+  if pos is None:
+    raise HTTPException(status_code=404, detail="No active NIFTY option position open.")
+  gateway = _daily_runner.live_gateway
+  if gateway is None:
+    raise HTTPException(status_code=503, detail="Broker gateway unavailable; no exit placed.")
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
+  if fno_paper_only and not getattr(gateway, "fno_paper_mode_only", False):
+    raise HTTPException(status_code=422, detail="F&O live execution is blocked.")
+
+  ltp = exit_price if exit_price is not None else gateway.get_option_ltp(pos.token)
+  if ltp is None or not ltp.is_finite() or ltp <= Decimal("0"):
+    raise HTTPException(status_code=503, detail="Option exit quote unavailable; no exit placed.")
+
+  now_utc = datetime.now(timezone.utc)
+  dt_ist = to_ist(now_utc)
+  req = BrokerOrderRequest(
+      symbol=pos.symbol,
+      side="SELL",
+      quantity=pos.quantity,
+      order_type="LIMIT",
+      price=ltp,
+      exchange="NFO",
+      symbol_token=pos.token,
+      product_type="INTRADAY",
+      idempotency_key=f"FNO_MANUAL_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+      tag=f"NIFTY_OPT_EXIT_{pos.option_type}",
+  )
+  resp = gateway.place_order(req)
+  if resp.status != "FILLED":
+    return {"status": "EXIT_FAILED", "broker_status": resp.status, "rejection_reason": resp.rejection_reason}
+
+  closed = _options_engine.on_position_closed(resp.average_price or ltp, "MANUAL_EXIT", now_utc)
+  with _SessionLocal() as db:
+    from app.core.database import OrderRecord
+    db.add(OrderRecord(
+        order_id=resp.broker_order_id or f"ORD_EXIT_{pos.position_id}",
+        session_date=dt_ist.strftime("%Y-%m-%d"),
+        idempotency_key=req.idempotency_key,
+        symbol=pos.symbol,
+        side="SELL",
+        requested_qty=pos.quantity,
+        filled_qty=pos.quantity,
+        reference_price=resp.average_price or ltp,
+        status=resp.status,
+        reason="MANUAL_EXIT",
+        created_at_utc=now_utc,
+        updated_at_utc=now_utc,
+    ))
+    db_pos = db.query(PositionRecord).filter(PositionRecord.position_id == pos.position_id).first()
+    if db_pos is not None and closed is not None:
+      db_pos.status = "CLOSED"
+      db_pos.exit_price = resp.average_price or ltp
+      db_pos.exit_reason = "MANUAL_EXIT"
+      db_pos.realized_pnl_inr = closed.realized_pnl
+      db_pos.unrealized_pnl_inr = Decimal("0.00")
+      db_pos.closed_at_utc = now_utc
+    db.commit()
+  return {
+      "status": "CLOSED",
+      "symbol": pos.symbol,
+      "exit_price": str(resp.average_price or ltp),
+      "realized_pnl_inr": str(closed.realized_pnl if closed else Decimal("0.00")),
   }
