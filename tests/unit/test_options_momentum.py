@@ -122,13 +122,13 @@ def test_option_position_tracker_trailing_ratchet():
   # Stop moves to breakeven (16.00) or 90% of 22 (19.80) -> whichever is higher: 19.80!
   assert pos.current_stop_price == Decimal("19.80")
 
-  # Price surges to 30.00
+  # Price surges to 30.00 (>= 24.00 target_price_1 -> tightens to 95% of peak)
   pos.update_mark_price(Decimal("30.00"))
-  # 90% of 30.00 = 27.00
-  assert pos.current_stop_price == Decimal("27.00")
+  # 95% of 30.00 = 28.50
+  assert pos.current_stop_price == Decimal("28.50")
 
-  # Price retraces to 27.00 -> hits trailing stop
-  exit_reason = pos.check_exit_trigger(Decimal("27.00"), time(11, 30))
+  # Price retraces to 28.50 -> hits trailing stop
+  exit_reason = pos.check_exit_trigger(Decimal("28.50"), time(11, 30))
   assert exit_reason == "TRAILING_PROFIT_STOP_HIT"
 
 

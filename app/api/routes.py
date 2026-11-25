@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 # Domain Routers
+from app.api.auth import router as auth_router
 from app.api.market import router as market_router
 from app.api.orders import router as orders_router
 from app.api.risk import router as risk_router
@@ -102,6 +103,7 @@ _require_api_key = require_api_key
 
 # Unified API router assembling domain routers
 router = APIRouter()
+router.include_router(auth_router)
 router.include_router(market_router)
 router.include_router(orders_router)
 router.include_router(risk_router)

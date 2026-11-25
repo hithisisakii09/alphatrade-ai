@@ -2,7 +2,7 @@
 
 from datetime import datetime, date, timezone
 import os
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
@@ -34,10 +34,16 @@ class ExecutionModeRequest(BaseModel):
 
 
 @router.post("/system/execution-mode", dependencies=[Depends(require_api_key)])
-def switch_execution_mode(payload: ExecutionModeRequest):
+def switch_execution_mode(payload: ExecutionModeRequest, request: Request):
   """Switches runtime execution mode between PAPER and LIVE_CASH."""
   target_mode = (payload.mode or "").strip().upper()
   if target_mode == "LIVE_CASH":
+    principal = getattr(request.state, "auth_principal", None)
+    if principal and principal.get("auth_type") == "jwt" and principal.get("role") != "OWNER":
+      raise HTTPException(
+          status_code=403,
+          detail="Non-owner accounts are restricted to PAPER mode.",
+      )
     if (payload.confirmation or "").strip() != "LIVE CASH":
       raise HTTPException(
           status_code=403,

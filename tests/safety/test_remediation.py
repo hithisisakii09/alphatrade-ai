@@ -25,7 +25,7 @@ def test_every_protected_route_rejects_unauthenticated_requests(secured_client):
   paths = app.openapi()["paths"]
   checked = 0
   for path, operations in paths.items():
-    if path in ("/health", "/", "/dashboard", "/dashboard/"):
+    if path in ("/health", "/", "/dashboard", "/dashboard/", "/auth/register", "/auth/login"):
       continue
     url = path.replace("{symbol}", "SBIN")
     for method in operations:

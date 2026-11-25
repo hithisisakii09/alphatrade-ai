@@ -9,6 +9,7 @@ os.environ["DISCORD_WEBHOOK_URL"] = ""
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TELEGRAM_CHAT_ID"] = ""
 os.environ["ALPHATRADE_ORDER_JOURNAL_PATH"] = ":memory:"
+os.environ["ALPHATRADE_DATABASE_URL"] = "sqlite:///./alphatrade_v2.db"
 os.environ["DEMO_MODE"] = "true"
 import sys
 import tempfile

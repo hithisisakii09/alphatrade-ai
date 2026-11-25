@@ -21,9 +21,12 @@ from app.core.database import (
     PortfolioSnapshotRecord,
     PositionRecord,
     TradeSignalRecord,
+    UserRecord,
     init_db,
     _db_lock,
 )
+from app.core.security import SecurityConfigError, decode_access_token
+from jwt import InvalidTokenError
 from app.core.execution_guard import is_live_mode_authorized
 from app.core.money import to_decimal, round_paise
 from app.data.models import CandleBar
@@ -90,14 +93,43 @@ _api_key_header_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 def require_api_key(request: Request, api_key: str | None = Security(_api_key_header_scheme)) -> None:
-  """Reject missing configuration and invalid credentials on protected routes."""
+  """Authenticate via legacy X-API-Key / operator Bearer token or per-user JWT."""
   expected = os.environ.get("ALPHATRADE_API_KEY", "").strip()
   authorization = request.headers.get("Authorization", "")
-  bearer = authorization[7:] if authorization.lower().startswith("bearer ") else ""
+  bearer = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
   supplied = api_key or bearer
-  if not expected or not supplied or not secrets.compare_digest(supplied.encode(), expected.encode()):
-    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid or missing API credentials.")
+
+  if expected and supplied and secrets.compare_digest(supplied.encode(), expected.encode()):
+    request.state.auth_principal = {
+        "auth_type": "api_key",
+        "role": "OPERATOR",
+        "user_id": None,
+        "email": None,
+    }
+    return
+
+  if bearer:
+    try:
+      claims = decode_access_token(bearer)
+      user_id = int(claims["sub"])
+      with _SessionLocal() as db:
+        user = db.query(UserRecord).filter(UserRecord.id == user_id).first()
+        if user is not None and getattr(user, "is_active", True):
+          request.state.auth_principal = {
+              "auth_type": "jwt",
+              "user_id": user.id,
+              "email": user.email,
+              "role": user.role,
+              "execution_mode": user.execution_mode,
+          }
+          return
+    except (InvalidTokenError, SecurityConfigError, KeyError, ValueError):
+      pass
+
+  raise HTTPException(
+      status_code=status.HTTP_401_UNAUTHORIZED,
+      detail="Invalid or missing API credentials.",
+  )
 
 
 # ---------------------------------------------------------------------------
