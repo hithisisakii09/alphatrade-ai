@@ -1,0 +1,3 @@
+{$ALPHATRADE_DOMAIN} {
+    reverse_proxy alphatrade-ai:8000
+}

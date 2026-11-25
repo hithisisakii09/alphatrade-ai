@@ -1,0 +1,54 @@
+version: "3.8"
+
+services:
+  alphatrade-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alphatrade-ai
+    restart: unless-stopped
+    # Kept internal on the Docker network so all external traffic routes through Caddy HTTPS (80/443).
+    expose:
+      - "8000"
+    env_file:
+      - .env
+    environment:
+      - ALPHATRADE_EXECUTION_MODE=PAPER
+      - ALPHATRADE_FNO_PAPER_ONLY=true
+      - DEMO_MODE=false
+      - ALPHATRADE_ENABLE_INTRADAY_POLLER=true
+      - ALPHATRADE_ORDER_JOURNAL_PATH=/app/data/order_dispatch.sqlite3
+      - TZ=Asia/Kolkata
+      - HOST=0.0.0.0
+      - PORT=8000
+    volumes:
+      - ./data:/app/data
+      - ./backups:/app/backups
+      # Broker credentials are memory-only; never mount a token cache.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: alphatrade-caddy
+    restart: unless-stopped
+    depends_on:
+      alphatrade-ai:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - ALPHATRADE_DOMAIN=${ALPHATRADE_DOMAIN:?Set ALPHATRADE_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
