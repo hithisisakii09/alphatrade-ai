@@ -515,6 +515,10 @@
       border-color: #EF4444;
       color: #FFFFFF;
     }
+    .header-zone-left { display: flex; flex-direction: column; gap: 0.15rem; }
+    .header-brand-row { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
+    .header-zone-center { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: center; }
+    .header-zone-right { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
   </style>
 </head>
 <body>
@@ -559,22 +563,26 @@
     </div>
   </div>
   <header>
-    <div>
-      <h1>ALPHATRADE AI v2.0 — NSE INTRADAY ORB ENGINE</h1>
-      <p id="dashboard-subtitle">Live Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment</p>
+    <div class="header-zone-left">
+      <div class="header-brand-row">
+        <h1>AlphaTrade AI v2.0</h1>
+        <span id="badge-market" class="badge live-dot"><span class="pulse-dot"></span>CONNECTED</span>
+        <span id="badge-feed" class="badge feed">ANGEL_SMARTAPI</span>
+      </div>
+      <p id="dashboard-subtitle">Institutional NSE Intraday ORB &amp; ETF Dual Momentum Console</p>
     </div>
-    <div class="badge-bar">
-      <span id="badge-auth" class="badge paper" onclick="openKeyModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 LOCKED (Click to Authenticate)</span>
-      <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: CHECKING...</span>
+    <div class="header-zone-center">
       <button id="mode-toggle-switch" role="switch" aria-checked="false" aria-label="Toggle between Paper Mode and Live Cash Mode" onclick="handleModeSwitchClick(event)" class="mode-slider-btn">
         <span class="mode-slider-track">
           <span class="mode-slider-thumb"></span>
         </span>
         <span id="mode-slider-label">PAPER</span>
       </button>
-      <span id="badge-feed" class="badge feed">M0 FEED: ANGEL_SMARTAPI</span>
-      <span id="badge-market" class="badge live-dot"><span class="pulse-dot"></span>MARKET: CONNECTED</span>
-      <button id="theme-toggle" class="badge" onclick="toggleTheme()" aria-label="Toggle High-Contrast Theme" style="cursor:pointer; border:1px solid var(--border); background:var(--card); color:var(--text);">🌓 THEME</button>
+      <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: CHECKING...</span>
+    </div>
+    <div class="header-zone-right">
+      <span id="badge-auth" class="badge paper" onclick="openKeyModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 LOCKED (Click to Authenticate)</span>
+      <button id="theme-toggle" class="badge" onclick="toggleTheme()" aria-label="Toggle High-Contrast Theme" style="cursor:pointer; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.08); color:#F8FAFC;">🌓 THEME</button>
     </div>
   </header>
 
