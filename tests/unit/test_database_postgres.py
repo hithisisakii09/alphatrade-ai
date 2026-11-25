@@ -114,6 +114,8 @@ class _FakePgCursor:
 class _FakePgConnection:
   def __init__(self, dsn: str):
     self.dsn = dsn
+    self.closed = False
+    self.info = types.SimpleNamespace(transaction_status=0)
     self.executed: list[tuple[str, list]] = []
     self.committed = 0
     self.rolled_back = 0
@@ -128,14 +130,15 @@ class _FakePgConnection:
     self.rolled_back += 1
 
   def close(self):
-    pass
+    self.closed = True
 
 
 def test_init_db_routes_postgres_and_preserves_sslmode(monkeypatch):
-  captured: dict[str, str] = {}
+  captured: dict[str, object] = {}
 
-  def _fake_connect(dsn: str):
+  def _fake_connect(dsn: str, **kwargs):
     captured["dsn"] = dsn
+    captured["kwargs"] = kwargs
     return _FakePgConnection(dsn)
 
   fake_psycopg = types.ModuleType("psycopg")
@@ -200,7 +203,7 @@ def test_init_db_routes_postgres_and_preserves_sslmode(monkeypatch):
 
 
 def test_burnin_status_uses_postgres_placeholders_not_question_marks(monkeypatch):
-  def _fake_connect(dsn: str):
+  def _fake_connect(dsn: str, **kwargs):
     return _FakePgConnection(dsn)
 
   fake_psycopg = types.ModuleType("psycopg")
@@ -217,3 +220,42 @@ def test_burnin_status_uses_postgres_placeholders_not_question_marks(monkeypatch
   pos_queries = [sql for sql, _ in conn.executed if sql.startswith('SELECT * FROM "positions"')]
   assert pos_queries
   assert all("?" not in sql and "%s" in sql for sql in pos_queries)
+
+
+def test_postgres_reconnect_on_closed_connection_and_impact_engine(monkeypatch):
+  conns: list[_FakePgConnection] = []
+  connect_kwargs: list[dict] = []
+
+  def _fake_connect(dsn: str, **kwargs):
+    connect_kwargs.append(kwargs)
+    c = _FakePgConnection(dsn)
+    conns.append(c)
+    return c
+
+  fake_psycopg = types.ModuleType("psycopg")
+  fake_psycopg.connect = _fake_connect  # type: ignore[attr-defined]
+  monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+
+  conn1, PgSessionLocal = init_db("postgresql://user:pass@db.example.com:5432/postgres?sslmode=require")
+  assert connect_kwargs[0]["connect_timeout"] == 10
+  assert connect_kwargs[0]["keepalives"] == 1
+
+  # Simulate dropped Supabase connection
+  conn1.closed = True
+  with PgSessionLocal() as db:
+    found = db.query(InstrumentRecord).filter(InstrumentRecord.symbol == "RELIANCE").first()
+    assert found is not None
+  assert len(conns) == 2
+
+  # Verify ExecutionAnalyticsEngine uses session_factory cleanly
+  from app.execution.impact import ExecutionAnalyticsEngine
+
+  conns[1].info.transaction_status = 0
+  # Add orders/fills schema to fake cursor via InstrumentRecord-like query check:
+  # When no FILLED orders exist, summary returns 0 without sqlite3.connect
+  with PgSessionLocal() as db:
+    db.schema["orders"] = {"id": "INTEGER", "order_id": "VARCHAR", "status": "VARCHAR"}
+    db.schema["fills"] = {"id": "INTEGER", "order_id": "VARCHAR"}
+  eng = ExecutionAnalyticsEngine(":memory:", session_factory=PgSessionLocal)
+  summary = eng.analyze_historical_executions()
+  assert summary.total_orders_analyzed == 0

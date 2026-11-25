@@ -130,25 +130,49 @@ def compute_square_root_market_impact(
 class ExecutionAnalyticsEngine:
   """Aggregates execution quality and market impact from SQLite orders and fills."""
 
-  def __init__(self, db_path: str = "alphatrade_v2.db"):
+  def __init__(self, db_path: str = "alphatrade_v2.db", session_factory: Any = None):
     self.db_path = db_path
+    self.session_factory = session_factory
 
   def get_average_bar_volume(self, symbol: str, lookback_bars: int = 1500) -> int:
-    """Queries average 1m bar volume from SQLite."""
-    conn = sqlite3.connect(self.db_path)
-    c = conn.cursor()
-    c.execute(
-        """
-        SELECT AVG(volume) FROM (
-            SELECT volume FROM market_candles 
-            WHERE symbol = ? AND interval_minutes = 1
-            ORDER BY timestamp_utc DESC LIMIT ?
+    """Queries average 1m bar volume from SQLite or PostgreSQL."""
+    if self.session_factory is not None:
+      from app.core.database import MarketCandleRecord
+
+      with self.session_factory() as db:
+        if "market_candles" not in db.schema:
+          return 10000
+        candles = (
+            db.query(MarketCandleRecord)
+            .filter(MarketCandleRecord.symbol == symbol, MarketCandleRecord.interval_minutes == 1)
+            .order_by(MarketCandleRecord.timestamp_utc.desc())
+            .limit(lookback_bars)
+            .all()
         )
-        """,
-        (symbol, lookback_bars),
-    )
-    res = c.fetchone()
-    conn.close()
+        if candles:
+          avg_v = sum(int(c.volume) for c in candles) // len(candles)
+          return max(1000, avg_v)
+        return 10000
+
+    conn = sqlite3.connect(self.db_path)
+    try:
+      c = conn.cursor()
+      try:
+        c.execute(
+            """
+            SELECT AVG(volume) FROM (
+                SELECT volume FROM market_candles
+                WHERE symbol = ? AND interval_minutes = 1
+                ORDER BY timestamp_utc DESC LIMIT ?
+            )
+            """,
+            (symbol, lookback_bars),
+        )
+        res = c.fetchone()
+      except sqlite3.OperationalError:
+        res = None
+    finally:
+      conn.close()
     if res and res[0] is not None:
       return max(1000, int(res[0]))
     return 10000  # Default 10k shares fallback
@@ -199,25 +223,53 @@ class ExecutionAnalyticsEngine:
     )
 
   def analyze_historical_executions(self) -> ExecutionQualitySummary:
-    """Analyzes execution quality across all completed orders in SQLite."""
-    conn = sqlite3.connect(self.db_path)
-    try:
-      c = conn.cursor()
+    """Analyzes execution quality across all completed orders (SQLite or PostgreSQL)."""
+    if self.session_factory is not None:
+      from app.core.database import FillRecord, OrderRecord
+
+      with self.session_factory() as db:
+        if "orders" not in db.schema or "fills" not in db.schema:
+          rows = []
+        else:
+          filled_orders = db.query(OrderRecord).filter(OrderRecord.status == "FILLED").all()
+          if not filled_orders:
+            rows = []
+          else:
+            fills_by_order: dict[str, list[Any]] = {}
+            for fill in db.query(FillRecord).all():
+              fills_by_order.setdefault(fill.order_id, []).append(fill)
+            rows = [
+                (
+                    o.symbol,
+                    o.side,
+                    o.requested_qty,
+                    o.filled_qty,
+                    o.reference_price,
+                    f.fill_price,
+                    f.total_fees_inr,
+                )
+                for o in filled_orders
+                for f in fills_by_order.get(o.order_id, [])
+            ]
+    else:
+      conn = sqlite3.connect(self.db_path)
       try:
-        c.execute(
-            """
-            SELECT o.symbol, o.side, o.requested_qty, o.filled_qty, o.reference_price,
-                   f.fill_price, f.total_fees_inr
-            FROM orders o
-            JOIN fills f ON o.order_id = f.order_id
-            WHERE o.status = 'FILLED'
-            """
-        )
-        rows = c.fetchall()
-      except sqlite3.OperationalError:
-        rows = []
-    finally:
-      conn.close()
+        c = conn.cursor()
+        try:
+          c.execute(
+              """
+              SELECT o.symbol, o.side, o.requested_qty, o.filled_qty, o.reference_price,
+                     f.fill_price, f.total_fees_inr
+              FROM orders o
+              JOIN fills f ON o.order_id = f.order_id
+              WHERE o.status = 'FILLED'
+              """
+          )
+          rows = c.fetchall()
+        except sqlite3.OperationalError:
+          rows = []
+      finally:
+        conn.close()
 
     if not rows:
       zero = Decimal("0.0")

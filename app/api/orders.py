@@ -358,7 +358,7 @@ def get_execution_impact_endpoint(
     price: Decimal | None = None,
 ):
   db_file = _cfg.database_url.replace("sqlite:///", "") if _cfg.database_url.startswith("sqlite:///") else ":memory:"
-  engine = ExecutionAnalyticsEngine(db_file)
+  engine = ExecutionAnalyticsEngine(db_file, session_factory=_SessionLocal)
   summary = engine.analyze_historical_executions()
 
   sim_breakdown = None

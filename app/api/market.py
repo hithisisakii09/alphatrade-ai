@@ -13,6 +13,7 @@ from app.api.deps import (
     _cfg,
     _daily_runner,
     _meta_ensemble,
+    _runtime,
     _SessionLocal,
     _streaming_handler,
     get_regime_state,
@@ -26,15 +27,28 @@ router = APIRouter(tags=["Market"])
 
 @router.get("/health")
 def get_health():
-  watchdog_health = _daily_runner.watchdog.check_health()
-  mode = os.environ.get("ALPHATRADE_EXECUTION_MODE", _cfg.execution_mode)
+  runner = _runtime.get("_daily_runner")
+  cfg = _runtime.get("_cfg")
+  if runner is not None and getattr(runner, "watchdog", None) is not None:
+    watchdog_health = runner.watchdog.check_health()
+  else:
+    watchdog_health = {"status": "INITIALIZING", "is_healthy": True, "active_window": False}
+  mode = os.environ.get(
+      "ALPHATRADE_EXECUTION_MODE",
+      cfg.execution_mode if cfg is not None else "PAPER",
+  )
   fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
+  profile = (
+      cfg.active_risk_profile
+      if cfg is not None
+      else os.environ.get("ALPHATRADE_CAPITAL_PROFILE", "STANDARD_RESEARCH_100K")
+  )
   return {
-      "status": "OK" if watchdog_health["is_healthy"] else "DEGRADED",
+      "status": "OK" if watchdog_health.get("is_healthy", True) else "DEGRADED",
       "version": "2.0.0",
       "execution_mode": mode,
       "fno_paper_only": fno_paper_only,
-      "active_risk_profile": _cfg.active_risk_profile,
+      "active_risk_profile": profile,
       "watchdog": watchdog_health,
   }
 

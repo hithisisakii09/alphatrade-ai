@@ -493,6 +493,9 @@ class QueryProxy:
         sql = translate_sql_for_postgres(sql)
 
       cur = self.session.conn.cursor()
+      if dialect == "postgresql":
+        self.session._ensure_conn()
+        cur = self.session.conn.cursor()
       cur.execute(sql, params)
       rows = cur.fetchall()
 
@@ -532,13 +535,35 @@ class QueryProxy:
 class Session:
   """Lightweight unit-of-work session backed by SQLite or PostgreSQL persistence."""
 
-  def __init__(self, conn: Any, schema: dict[str, dict[str, str]], dialect: str = "sqlite"):
+  def __init__(
+      self,
+      conn: Any,
+      schema: dict[str, dict[str, str]],
+      dialect: str = "sqlite",
+      reconnect_fn: Any = None,
+  ):
     self.conn = conn
     self.schema = schema
     self.dialect = dialect
+    self._reconnect_fn = reconnect_fn
     self._pending_inserts: list[BaseRecord] = []
     self._identity_map: dict[tuple[Type[BaseRecord], Any], BaseRecord] = {}
     self._snapshot: dict[tuple[Type[BaseRecord], Any], dict[str, Any]] = {}
+
+  def _ensure_conn(self) -> None:
+    """Recover from dropped or aborted PostgreSQL connections without wedging _db_lock."""
+    if self.dialect != "postgresql":
+      return
+    if getattr(self.conn, "closed", False) and self._reconnect_fn is not None:
+      self.conn = self._reconnect_fn()
+      return
+    info = getattr(self.conn, "info", None)
+    if getattr(info, "transaction_status", 0) == 3:
+      try:
+        self.conn.rollback()
+      except Exception:
+        if self._reconnect_fn is not None:
+          self.conn = self._reconnect_fn()
 
   def __enter__(self) -> "Session":
     _db_lock.acquire()
@@ -565,6 +590,7 @@ class Session:
 
   def flush(self) -> None:
     with _db_lock:
+      self._ensure_conn()
       cur = self.conn.cursor()
 
       # 1. Process pending inserts
@@ -661,7 +687,11 @@ class Session:
   def rollback(self) -> None:
     with _db_lock:
       self._pending_inserts.clear()
-      self.conn.rollback()
+      try:
+        self.conn.rollback()
+      except Exception:
+        if self.dialect == "postgresql" and self._reconnect_fn is not None:
+          self.conn = self._reconnect_fn()
 
 
 _TENANT_TABLES = ("orders", "fills", "positions", "ledger_entries")
@@ -687,7 +717,19 @@ def _init_postgres_db(database_url: str):
   import psycopg
 
   pg_url = normalize_postgres_url(database_url)
-  conn = psycopg.connect(pg_url)
+
+  def _connect():
+    return psycopg.connect(
+        pg_url,
+        connect_timeout=10,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+    )
+
+  conn_holder: dict[str, Any] = {"conn": _connect()}
+  conn = conn_holder["conn"]
   cur = conn.cursor()
   for stmt in translate_ddl_for_postgres(SCHEMA_DDL).split(";"):
     stmt = stmt.strip()
@@ -724,8 +766,21 @@ def _init_postgres_db(database_url: str):
 
   _ensure_tenant_columns(conn, schema, dialect="postgresql")
 
+  def _reconnect():
+    old = conn_holder.get("conn")
+    if old is not None and not getattr(old, "closed", False):
+      try:
+        old.close()
+      except Exception:
+        pass
+    conn_holder["conn"] = _connect()
+    return conn_holder["conn"]
+
   def SessionLocal() -> Session:
-    return Session(conn, schema, dialect="postgresql")
+    active_conn = conn_holder["conn"]
+    if getattr(active_conn, "closed", False):
+      active_conn = _reconnect()
+    return Session(active_conn, schema, dialect="postgresql", reconnect_fn=_reconnect)
 
   return conn, SessionLocal
 
