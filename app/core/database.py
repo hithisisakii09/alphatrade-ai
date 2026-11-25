@@ -496,8 +496,12 @@ class QueryProxy:
       if dialect == "postgresql":
         self.session._ensure_conn()
         cur = self.session.conn.cursor()
-      cur.execute(sql, params)
-      rows = cur.fetchall()
+      try:
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+      except Exception:
+        self.session.rollback()
+        raise
 
       results: list[Any] = []
       col_names = [d[0] for d in cur.description] if cur.description else []
@@ -592,6 +596,14 @@ class Session:
     with _db_lock:
       self._ensure_conn()
       cur = self.conn.cursor()
+      try:
+        self._flush_with_cursor(cur)
+      except Exception:
+        self.rollback()
+        raise
+
+  def _flush_with_cursor(self, cur: Any) -> None:
+    if True:
 
       # 1. Process pending inserts
       inserts_to_process = list(self._pending_inserts)

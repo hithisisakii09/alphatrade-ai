@@ -2414,9 +2414,14 @@
       return headers;
     }
 
-    async function fetchJson(endpoint) {
+    async function fetchJson(endpoint, timeoutMs = 15000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const resp = await fetch(apiUrl(endpoint), {headers: _getApiHeaders()});
+        const resp = await fetch(apiUrl(endpoint), {
+          headers: _getApiHeaders(),
+          signal: controller.signal,
+        });
         if (resp.status === 401) {
           updateAuthBadge(true);
           return null;
@@ -2427,6 +2432,8 @@
       } catch (e) {
         console.warn('Fetch failed for', endpoint, e);
         return null;
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -2450,6 +2457,27 @@
     }
 
     let _wakingRetryTimer = null;
+    let healthCheckInFlight = false;
+    let refreshInFlight = false;
+
+    function _isAccountModalOpen() {
+      const modal = document.getElementById('account-modal');
+      return Boolean(modal && modal.style.display === 'flex');
+    }
+
+    function _hasAuthCredentials() {
+      return Boolean(getStoredJwt() || getStoredApiKey());
+    }
+
+    async function checkHealthOnce() {
+      if (healthCheckInFlight) return null;
+      healthCheckInFlight = true;
+      try {
+        return await fetchJson('/health', 12000);
+      } finally {
+        healthCheckInFlight = false;
+      }
+    }
 
     function setServerWakingState(isWaking) {
       const banner = document.getElementById('waking-banner');
@@ -2465,13 +2493,14 @@
       }
       if (isWaking && !_wakingRetryTimer) {
         _wakingRetryTimer = setInterval(async () => {
-          const probe = await fetchJson('/health');
+          if (_isAccountModalOpen() || healthCheckInFlight) return;
+          const probe = await checkHealthOnce();
           if (probe) {
             clearInterval(_wakingRetryTimer);
             _wakingRetryTimer = null;
             setServerWakingState(false);
             showToast('Cloud backend connected.', 'ok');
-            refreshAllData();
+            refreshAllData(true);
           }
         }, 5000);
       } else if (!isWaking && _wakingRetryTimer) {
@@ -2480,45 +2509,54 @@
       }
     }
 
-    async function refreshAllData() {
-      setElText('sync-status', 'Fetching data...');
+    async function refreshAllData(force = false) {
+      if (!force && _isAccountModalOpen()) return;
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      try {
+        setElText('sync-status', 'Fetching data...');
 
-      // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
-      const health = await fetchJson('/health');
-      if (!health) {
-        setServerWakingState(true);
-        setElText('sync-status', 'Waking cloud server...');
-        return;
-      }
-      setServerWakingState(false);
-      if (health) {
-        const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
-        updateModeSwitchUI(isLive);
-        const subtitle = document.getElementById('dashboard-subtitle');
-        if (subtitle) {
-          if (isLive) {
-            subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
-            subtitle.style.color = '#FCA5A5';
-          } else {
-            subtitle.textContent = 'Deterministic Quantitative Research & Paper-Trading Dashboard • Read-Only Console';
-            subtitle.style.color = '';
+        // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
+        const health = await checkHealthOnce();
+        if (!health) {
+          setServerWakingState(true);
+          setElText('sync-status', 'Waking cloud server...');
+          return;
+        }
+        setServerWakingState(false);
+        if (health) {
+          const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
+          updateModeSwitchUI(isLive);
+          const subtitle = document.getElementById('dashboard-subtitle');
+          if (subtitle) {
+            if (isLive) {
+              subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
+              subtitle.style.color = '#FCA5A5';
+            } else {
+              subtitle.textContent = 'Deterministic Quantitative Research & Paper-Trading Dashboard • Read-Only Console';
+              subtitle.style.color = '';
+            }
+          }
+          const guardEl = document.getElementById('preflight-kpi-guard');
+          const guardSub = document.getElementById('preflight-kpi-guard-sub');
+          if (guardEl) {
+            if (health.execution_mode === 'LIVE') {
+              guardEl.textContent = '⚡ LIVE ARMED';
+              guardEl.style.color = '#EF4444';
+              if (guardSub) guardSub.textContent = 'Two-Factor Live Authorization Active';
+            } else {
+              guardEl.textContent = 'PAPER STRICT';
+              guardEl.style.color = 'var(--green)';
+              if (guardSub) guardSub.textContent = 'assert_paper_mode() Enforced';
+            }
           }
         }
-        // Update preflight guard label
-        const guardEl = document.getElementById('preflight-kpi-guard');
-        const guardSub = document.getElementById('preflight-kpi-guard-sub');
-        if (guardEl) {
-          if (health.execution_mode === 'LIVE') {
-            guardEl.textContent = '⚡ LIVE ARMED';
-            guardEl.style.color = '#EF4444';
-            if (guardSub) guardSub.textContent = 'Two-Factor Live Authorization Active';
-          } else {
-            guardEl.textContent = 'PAPER STRICT';
-            guardEl.style.color = 'var(--green)';
-            if (guardSub) guardSub.textContent = 'assert_paper_mode() Enforced';
-          }
+
+        // Do not fire authenticated endpoints before login
+        if (!_hasAuthCredentials()) {
+          setElText('sync-status', 'Sign in to load portfolio & orders');
+          return;
         }
-      }
 
       // 1. Portfolio & Daily Report
       const portfolio = await fetchJson('/portfolio');
@@ -2835,6 +2873,9 @@
       refreshOptionsEngineData();
 
       setElText('sync-status', 'Last synced at ' + new Date().toLocaleTimeString());
+      } finally {
+        refreshInFlight = false;
+      }
     }
 
     async function refreshOptionsEngineData() {
@@ -4102,16 +4143,18 @@
       }
     }
 
-    // Auto-refresh every 5 seconds
-    setInterval(refreshAllData, 5000);
+    // Auto-refresh every 5 seconds (paused while auth modal is open)
+    setInterval(() => refreshAllData(false), 5000);
     // Initial fetch on load
-    refreshAllData();
-    // M28: Initial recovery status load
-    refreshRecoveryStatus(null);
-    // M29: Initial compliance status load
-    refreshComplianceTelemetry(null);
-    // M30: Initial preflight readiness load
-    refreshPreFlightStatus(null);
+    refreshAllData(true);
+    if (_hasAuthCredentials()) {
+      // M28: Initial recovery status load
+      refreshRecoveryStatus(null);
+      // M29: Initial compliance status load
+      refreshComplianceTelemetry(null);
+      // M30: Initial preflight readiness load
+      refreshPreFlightStatus(null);
+    }
   </script>
 </body>
 </html>
