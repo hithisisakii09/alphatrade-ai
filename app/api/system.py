@@ -75,7 +75,7 @@ def get_burnin_status():
   with _SessionLocal() as db:
     ledger = PortfolioLedger(db, prof.reference_capital)
     reconciled, message = ledger.reconcile()
-    count = db.conn.execute("SELECT COUNT(*) FROM positions WHERE status=?", ("OPEN",)).fetchone()[0]
+    count = len(db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all())
   return {"execution_mode": mode, "fno_paper_only": fno_paper_only, "ledger_reconciled": reconciled,
           "ledger_message": message, "open_positions_count": count,
           "journal": _dispatch_journal.diagnostics(),

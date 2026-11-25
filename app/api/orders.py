@@ -6,6 +6,7 @@ import logging
 import os
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.core.database import MarketCandleRecord
 from app.api.deps import (
     _algo_coordinator,
     _options_resolver,
@@ -356,7 +357,7 @@ def get_execution_impact_endpoint(
     quantity: int = 100,
     price: Decimal | None = None,
 ):
-  db_file = _cfg.database_url.replace("sqlite:///", "")
+  db_file = _cfg.database_url.replace("sqlite:///", "") if _cfg.database_url.startswith("sqlite:///") else ":memory:"
   engine = ExecutionAnalyticsEngine(db_file)
   summary = engine.analyze_historical_executions()
 
@@ -364,10 +365,15 @@ def get_execution_impact_endpoint(
   if symbol:
     if price is None:
       with _SessionLocal() as db:
-        row = db.conn.execute("SELECT close FROM market_candles WHERE symbol=? ORDER BY timestamp_utc DESC LIMIT 1", (symbol.upper(),)).fetchone()
-      if row is None:
+        latest = (
+            db.query(MarketCandleRecord)
+            .filter(MarketCandleRecord.symbol == symbol.upper())
+            .order_by(MarketCandleRecord.timestamp_utc.desc())
+            .first()
+        )
+      if latest is None:
         raise HTTPException(status_code=503, detail="Market price unavailable.")
-      price = Decimal(str(row[0]))
+      price = Decimal(str(latest.close))
     if not price.is_finite() or price <= 0:
       raise HTTPException(status_code=422, detail="Price must be finite and positive.")
     ref_p = price
