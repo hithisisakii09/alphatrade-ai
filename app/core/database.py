@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS risk_decisions (
 );
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
     order_id VARCHAR(64) UNIQUE NOT NULL,
     idempotency_key VARCHAR(128) UNIQUE NOT NULL,
     signal_id VARCHAR(64),
@@ -158,6 +159,7 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE TABLE IF NOT EXISTS fills (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
     fill_id VARCHAR(64) UNIQUE NOT NULL,
     order_id VARCHAR(64) NOT NULL,
     symbol VARCHAR(32) NOT NULL,
@@ -174,6 +176,7 @@ CREATE TABLE IF NOT EXISTS fills (
 );
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
     position_id VARCHAR(64) UNIQUE NOT NULL,
     symbol VARCHAR(32) NOT NULL,
     session_date VARCHAR(16) NOT NULL,
@@ -208,6 +211,7 @@ CREATE TABLE IF NOT EXISTS portfolio_snapshots (
 );
 CREATE TABLE IF NOT EXISTS ledger_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
     entry_id VARCHAR(64) UNIQUE NOT NULL,
     timestamp_utc TIMESTAMP NOT NULL,
     entry_type VARCHAR(32) NOT NULL,
@@ -268,6 +272,22 @@ CREATE TABLE IF NOT EXISTS audit_events (
     event_type VARCHAR(64) NOT NULL,
     severity VARCHAR(16) NOT NULL DEFAULT 'INFO',
     payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    role VARCHAR(16) NOT NULL DEFAULT 'USER',
+    execution_mode VARCHAR(16) NOT NULL DEFAULT 'PAPER',
+    is_active BOOLEAN NOT NULL DEFAULT 1,
+    created_at_utc TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_broker_credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER UNIQUE NOT NULL,
+    broker VARCHAR(32) NOT NULL DEFAULT 'ANGEL_ONE',
+    encrypted_blob TEXT NOT NULL,
+    updated_at_utc TIMESTAMP NOT NULL
 );
 """
 
@@ -372,6 +392,14 @@ class BacktestTradeRecord(BaseRecord):
 
 class AuditEventRecord(BaseRecord):
   __tablename__ = "audit_events"
+
+
+class UserRecord(BaseRecord):
+  __tablename__ = "users"
+
+
+class UserBrokerCredentialRecord(BaseRecord):
+  __tablename__ = "user_broker_credentials"
 
 
 def _serialize_value(val: Any, dialect: str = "sqlite") -> Any:
@@ -583,7 +611,13 @@ class Session:
         }
 
       # 2. Process updates for mutable tracked instances in identity map
-      mutable_models = (PositionRecord, OrderRecord, BacktestRunRecord)
+      mutable_models = (
+          PositionRecord,
+          OrderRecord,
+          BacktestRunRecord,
+          UserRecord,
+          UserBrokerCredentialRecord,
+      )
       for (model_cls, obj_id), obj in list(self._identity_map.items()):
         if not issubclass(model_cls, mutable_models):
           continue
@@ -630,6 +664,25 @@ class Session:
       self.conn.rollback()
 
 
+_TENANT_TABLES = ("orders", "fills", "positions", "ledger_entries")
+
+
+def _ensure_tenant_columns(conn: Any, schema: dict[str, dict[str, str]], dialect: str) -> None:
+  """Safely add nullable user_id column to legacy single-tenant tables if missing."""
+  cur = conn.cursor()
+  added = False
+  for tbl in _TENANT_TABLES:
+    cols = schema.get(tbl)
+    if cols is not None and "user_id" not in cols:
+      ident = f'"{tbl}"' if dialect == "postgresql" else f"[{tbl}]"
+      col_ident = '"user_id"' if dialect == "postgresql" else "[user_id]"
+      cur.execute(f"ALTER TABLE {ident} ADD COLUMN {col_ident} INTEGER")  # nosec B608
+      cols["user_id"] = "INTEGER"
+      added = True
+  if added:
+    conn.commit()
+
+
 def _init_postgres_db(database_url: str):
   import psycopg
 
@@ -668,6 +721,8 @@ def _init_postgres_db(database_url: str):
     else:
       mapped = "TEXT"
     schema.setdefault(table_name, {})[column_name] = mapped
+
+  _ensure_tenant_columns(conn, schema, dialect="postgresql")
 
   def SessionLocal() -> Session:
     return Session(conn, schema, dialect="postgresql")
@@ -714,6 +769,8 @@ def init_db(database_url: str = "sqlite:///:memory:"):
       conn.close()
       raise ValueError("Unsafe SQLite column identifier")
     schema[t] = {c[1]: c[2].upper() for c in cols}
+
+  _ensure_tenant_columns(conn, schema, dialect="sqlite")
 
   def SessionLocal() -> Session:
     return Session(conn, schema)

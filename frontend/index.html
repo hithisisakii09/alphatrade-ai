@@ -499,6 +499,44 @@
     </div>
   </div>
 
+  <!-- Sign In / Register & Angel One Broker Vault Modal -->
+  <div id="account-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+    <div class="modal-card" style="max-width:480px;">
+      <h3 id="account-modal-title" style="margin-bottom:0.5rem;">Account &amp; Angel One Vault</h3>
+      <p style="font-size:0.85rem; color:var(--muted); margin-bottom:0.9rem;">Sign in or register for multi-user paper trading. JWT is stored in <code>sessionStorage</code>; broker secrets are Fernet-encrypted server-side and never echoed.</p>
+
+      <div id="account-auth-section">
+        <div style="display:flex; flex-direction:column; gap:0.55rem; margin-bottom:0.75rem;">
+          <input id="auth-email-input" type="email" placeholder="Email address" style="padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Email" />
+          <input id="auth-password-input" type="password" placeholder="Password (min 8 chars)" style="padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Password" />
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:0.75rem; flex-wrap:wrap;">
+          <button onclick="submitAuthForm('login')" style="padding:0.55rem 0.9rem; border-radius:6px; background:var(--navy); color:#fff; border:none; cursor:pointer; font-weight:600;">Sign In</button>
+          <button onclick="submitAuthForm('register')" style="padding:0.55rem 0.9rem; border-radius:6px; background:var(--teal); color:#fff; border:none; cursor:pointer; font-weight:600;">Register</button>
+          <button onclick="logoutUser()" style="padding:0.55rem 0.9rem; border-radius:6px; background:var(--border); color:var(--text); border:none; cursor:pointer;">Sign Out</button>
+        </div>
+      </div>
+
+      <hr style="border:none; border-top:1px solid var(--border); margin:0.75rem 0;" />
+
+      <div id="broker-vault-section">
+        <h4 style="font-size:0.95rem; margin-bottom:0.45rem;">Angel One SmartAPI Credentials</h4>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem; margin-bottom:0.75rem;">
+          <input id="vault-client-code" type="text" placeholder="Client Code" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Client Code" />
+          <input id="vault-api-key" type="password" placeholder="SmartAPI Key" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel API Key" />
+          <input id="vault-pin" type="password" placeholder="Trading PIN" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Trading PIN" />
+          <input id="vault-totp" type="password" placeholder="TOTP Secret" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel TOTP Secret" />
+        </div>
+        <div style="display:flex; gap:8px; justify-content:space-between; align-items:center;">
+          <button onclick="saveBrokerCredentials()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer; font-weight:600;">Save Encrypted Vault</button>
+          <button onclick="closeAccountModal()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--muted); color:#fff; border:none; cursor:pointer;">Close</button>
+        </div>
+      </div>
+
+      <div id="account-status-msg" style="font-size:0.85rem; margin-top:0.75rem; color:var(--muted);"></div>
+    </div>
+  </div>
+
   <!-- Live Cash Two-Factor Confirmation Modal -->
   <div id="mode-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="mode-modal-title">
     <div class="modal-card" style="border: 1px solid var(--red);">
@@ -532,6 +570,8 @@
     </div>
     <div class="badge-bar">
       <span id="badge-auth" class="badge paper" onclick="openKeyModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 LOCKED (Click to Authenticate)</span>
+      <span id="badge-account" class="badge" onclick="openAccountModal()" style="cursor:pointer;" aria-label="Account and Broker Vault">👤 SIGN IN / VAULT</span>
+      <span id="badge-paper-only-user" class="badge paper" style="display:none;">PAPER ONLY</span>
       <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: CHECKING...</span>
       <button id="mode-toggle-switch" role="switch" aria-checked="false" aria-label="Toggle between Paper Mode and Live Cash Mode" onclick="handleModeSwitchClick(event)" class="mode-slider-btn">
         <span class="mode-slider-track">
@@ -2060,16 +2100,128 @@
     }
 
     // Initialize badge state on load
-    if (getStoredApiKey()) {
+    if (getStoredApiKey() || getStoredJwt()) {
       updateAuthBadge(false);
+    }
+    if (getStoredJwt()) {
+      syncCurrentUser();
+    }
+
+    function getStoredJwt() {
+      return sessionStorage.getItem('ALPHATRADE_JWT') || '';
+    }
+
+    function openAccountModal() {
+      const modal = document.getElementById('account-modal');
+      if (modal) modal.style.display = 'flex';
+    }
+
+    function closeAccountModal() {
+      const modal = document.getElementById('account-modal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function applyUserRoleConstraints(user) {
+      const paperBadge = document.getElementById('badge-paper-only-user');
+      const modeSwitch = document.getElementById('mode-toggle-switch');
+      const acctBadge = document.getElementById('badge-account');
+      if (user && user.email && acctBadge) {
+        acctBadge.textContent = `👤 ${user.email} (${user.role})`;
+      } else if (acctBadge) {
+        acctBadge.textContent = '👤 SIGN IN / VAULT';
+      }
+      const isNonOwnerUser = Boolean(user && user.role === 'USER');
+      if (paperBadge) {
+        paperBadge.style.display = isNonOwnerUser ? 'inline-block' : 'none';
+      }
+      if (modeSwitch) {
+        modeSwitch.disabled = isNonOwnerUser;
+        modeSwitch.style.opacity = isNonOwnerUser ? '0.55' : '';
+        modeSwitch.style.cursor = isNonOwnerUser ? 'not-allowed' : '';
+        modeSwitch.title = isNonOwnerUser ? 'Non-owner accounts are restricted to PAPER mode.' : '';
+      }
+    }
+
+    async function syncCurrentUser() {
+      const me = await fetchJson('/auth/me');
+      if (me && me.email) {
+        applyUserRoleConstraints(me);
+      }
+    }
+
+    async function submitAuthForm(mode) {
+      const email = (document.getElementById('auth-email-input')?.value || '').trim();
+      const password = document.getElementById('auth-password-input')?.value || '';
+      const msgEl = document.getElementById('account-status-msg');
+      const endpoint = mode === 'register' ? '/auth/register' : '/auth/login';
+      try {
+        const resp = await fetch(apiUrl(endpoint), {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({email, password}),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (msgEl) msgEl.textContent = `Auth failed (${resp.status}): ${data.detail || resp.statusText}`;
+          return;
+        }
+        if (mode === 'register') {
+          if (msgEl) msgEl.textContent = `Registered ${data.email} (${data.role}). Signing in...`;
+          return submitAuthForm('login');
+        }
+        if (data.access_token) {
+          sessionStorage.setItem('ALPHATRADE_JWT', data.access_token);
+          updateAuthBadge(false);
+          applyUserRoleConstraints(data.user);
+          if (msgEl) msgEl.textContent = `Signed in as ${data.user.email} (${data.user.role}).`;
+          if (typeof refreshAllData === 'function') refreshAllData();
+        }
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `Network error: ${err.message}`;
+      }
+    }
+
+    function logoutUser() {
+      sessionStorage.removeItem('ALPHATRADE_JWT');
+      applyUserRoleConstraints(null);
+      updateAuthBadge(!getStoredApiKey());
+      const msgEl = document.getElementById('account-status-msg');
+      if (msgEl) msgEl.textContent = 'Signed out.';
+    }
+
+    async function saveBrokerCredentials() {
+      const msgEl = document.getElementById('account-status-msg');
+      const body = {
+        client_code: (document.getElementById('vault-client-code')?.value || '').trim(),
+        api_key: (document.getElementById('vault-api-key')?.value || '').trim(),
+        pin: (document.getElementById('vault-pin')?.value || '').trim(),
+        totp_secret: (document.getElementById('vault-totp')?.value || '').trim(),
+      };
+      const res = await postJson('/auth/broker-credentials', body);
+      if (res && res.configured) {
+        if (msgEl) msgEl.textContent = `Encrypted ${res.broker} credentials saved (${res.updated_at_utc}).`;
+        ['vault-client-code', 'vault-api-key', 'vault-pin', 'vault-totp'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.value = '';
+        });
+      } else if (msgEl) {
+        msgEl.textContent = 'Failed to save credentials. Ensure you are signed in via JWT.';
+      }
     }
 
     // ---------------------------------------------------------------------------
-    // API helpers — sends X-API-Key from sessionStorage
+    // API helpers — sends Authorization: Bearer <jwt> or X-API-Key fallback
     // ---------------------------------------------------------------------------
     function _getApiHeaders() {
+      const headers = {};
+      const jwtToken = getStoredJwt();
       const key = getStoredApiKey();
-      return key ? {'X-API-Key': key} : {};
+      if (jwtToken) {
+        headers['Authorization'] = `Bearer ${jwtToken}`;
+      } else if (key) {
+        headers['X-API-Key'] = key;
+      }
+      return headers;
     }
 
     async function fetchJson(endpoint) {
