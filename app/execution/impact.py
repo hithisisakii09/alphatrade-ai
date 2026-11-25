@@ -201,18 +201,23 @@ class ExecutionAnalyticsEngine:
   def analyze_historical_executions(self) -> ExecutionQualitySummary:
     """Analyzes execution quality across all completed orders in SQLite."""
     conn = sqlite3.connect(self.db_path)
-    c = conn.cursor()
-    c.execute(
-        """
-        SELECT o.symbol, o.side, o.requested_qty, o.filled_qty, o.reference_price, 
-               f.fill_price, f.total_fees_inr
-        FROM orders o
-        JOIN fills f ON o.order_id = f.order_id
-        WHERE o.status = 'FILLED'
-        """
-    )
-    rows = c.fetchall()
-    conn.close()
+    try:
+      c = conn.cursor()
+      try:
+        c.execute(
+            """
+            SELECT o.symbol, o.side, o.requested_qty, o.filled_qty, o.reference_price,
+                   f.fill_price, f.total_fees_inr
+            FROM orders o
+            JOIN fills f ON o.order_id = f.order_id
+            WHERE o.status = 'FILLED'
+            """
+        )
+        rows = c.fetchall()
+      except sqlite3.OperationalError:
+        rows = []
+    finally:
+      conn.close()
 
     if not rows:
       zero = Decimal("0.0")

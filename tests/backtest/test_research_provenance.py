@@ -21,9 +21,12 @@ from app.research.walk_forward import (
 
 
 def _get_historical_test_db() -> str:
-  """Returns path to genuine SQLite database, or seeds a temporary authentic fixture if missing."""
+  """Returns path to genuine SQLite database if it contains HDFCBANK candles, or seeds a temporary authentic fixture."""
   if os.path.exists("./alphatrade_v2.db"):
-    return "sqlite:///./alphatrade_v2.db"
+    _, CheckSession = init_db("sqlite:///./alphatrade_v2.db")
+    with CheckSession() as db:
+      if db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "HDFCBANK").first() is not None:
+        return "sqlite:///./alphatrade_v2.db"
 
   with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
     tmp_path = tf.name
