@@ -90,6 +90,8 @@ class _FakePgCursor:
           ("ledger_entries", "amount_inr", "numeric"),
           ("ledger_entries", "balance_after_inr", "numeric"),
           ("ledger_entries", "description", "character varying"),
+          ("backtest_trades", "id", "integer"),
+          ("backtest_trades", "r_multiple_net", "numeric"),
       ]
     elif upper.startswith("INSERT INTO") and 'RETURNING "id"' in sql:
       self._rows = [(42,)]
@@ -101,6 +103,9 @@ class _FakePgCursor:
       self._rows = []
     elif upper.startswith('SELECT * FROM "LEDGER_ENTRIES"'):
       self.description = [("id",), ("entry_id",), ("amount_inr",), ("balance_after_inr",)]
+      self._rows = []
+    elif upper.startswith('SELECT * FROM "BACKTEST_TRADES"'):
+      self.description = [("id",), ("r_multiple_net",)]
       self._rows = []
     return None
 
@@ -259,3 +264,23 @@ def test_postgres_reconnect_on_closed_connection_and_impact_engine(monkeypatch):
   eng = ExecutionAnalyticsEngine(":memory:", session_factory=PgSessionLocal)
   summary = eng.analyze_historical_executions()
   assert summary.total_orders_analyzed == 0
+
+
+def test_strategy_drift_endpoint_uses_postgres_without_question_marks(monkeypatch):
+  def _fake_connect(dsn: str, **kwargs):
+    return _FakePgConnection(dsn)
+
+  fake_psycopg = types.ModuleType("psycopg")
+  fake_psycopg.connect = _fake_connect  # type: ignore[attr-defined]
+  monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+
+  conn, PgSessionLocal = init_db("postgresql://user:pass@db.example.com:5432/postgres?sslmode=require")
+
+  import app.api.system as system_mod
+
+  monkeypatch.setattr(system_mod, "_SessionLocal", PgSessionLocal)
+  res = system_mod.get_strategy_drift_endpoint(lookback_trades=25)
+  assert isinstance(res, dict)
+  drift_queries = [sql for sql, _ in conn.executed if sql.startswith('SELECT * FROM "backtest_trades"')]
+  assert drift_queries
+  assert all("?" not in sql for sql in drift_queries)

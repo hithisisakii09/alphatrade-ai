@@ -4,6 +4,7 @@ from app.api.deps import require_api_key
 from decimal import Decimal, ROUND_DOWN
 from fastapi import Depends, APIRouter, HTTPException
 
+from app.core.database import MarketCandleRecord
 from app.api.deps import (
     _cfg,
     _SessionLocal,
@@ -120,17 +121,17 @@ def get_risk_allocation_endpoint(
   allocator = RiskParityAllocator(db_path=db_file)
 
   with _SessionLocal() as session:
-    cur = session.conn.cursor()
     prices: dict[str, Decimal] = {}
     for s in sym_list:
-      cur.execute(
-          "SELECT close FROM market_candles WHERE symbol = ? ORDER BY timestamp_utc DESC LIMIT 1",
-          (s,),
+      latest = (
+          session.query(MarketCandleRecord)
+          .filter(MarketCandleRecord.symbol == s)
+          .order_by(MarketCandleRecord.timestamp_utc.desc())
+          .first()
       )
-      row = cur.fetchone()
-      if row is None:
+      if latest is None:
         raise HTTPException(status_code=503, detail=f"Market price unavailable for {s}.")
-      prices[s] = to_decimal(str(row[0]))
+      prices[s] = to_decimal(str(latest.close))
 
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
     ledger = PortfolioLedger(session, prof.reference_capital)
@@ -173,17 +174,17 @@ def get_margin_stress_endpoint(
 
     if not open_positions and symbols:
       sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
-      cur = session.conn.cursor()
       per_sym_notional = (total_eq * Decimal("0.80")) / Decimal(len(sym_list)) if sym_list else Decimal("0")
       for s in sym_list:
-        cur.execute(
-            "SELECT close FROM market_candles WHERE symbol = ? ORDER BY timestamp_utc DESC LIMIT 1",
-            (s,),
+        latest = (
+            session.query(MarketCandleRecord)
+            .filter(MarketCandleRecord.symbol == s)
+            .order_by(MarketCandleRecord.timestamp_utc.desc())
+            .first()
         )
-        row = cur.fetchone()
-        if row is None:
+        if latest is None:
           raise HTTPException(status_code=503, detail=f"Market price unavailable for {s}.")
-        p_val = to_decimal(str(row[0]))
+        p_val = to_decimal(str(latest.close))
         qty = int((per_sym_notional / p_val).to_integral_value(rounding=ROUND_DOWN)) if p_val > Decimal("0") else 1
         open_positions[s] = (max(1, qty), p_val)
 

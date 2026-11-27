@@ -12,25 +12,33 @@
       --navy: #0F172A;
       --teal: #059669;
       --accent: #1D4ED8;
-      --bg: #F8FAFC;
+      --bg: #F6F8FB;
+      --surface: #FFFFFF;
+      --surface-2: #F1F5F9;
       --card: #FFFFFF;
       --border: #E2E8F0;
+      --ink: #0F172A;
       --text: #0F172A;
       --muted: #475569;
       --green: #059669;
       --green-bg: #ECFDF5;
+      --gold: #B45309;
       --amber: #B45309;
       --amber-bg: #FEF3C7;
       --red: #DC2626;
       --red-bg: #FEF2F2;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       background: var(--bg);
-      color: var(--text);
+      color: var(--ink);
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+      transition: background-color 260ms var(--ease-out-expo), color 260ms var(--ease-out-expo);
     }
     button, input, select {
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -40,41 +48,79 @@
       font-variant-numeric: tabular-nums;
     }
     header {
-      background: var(--navy);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(15, 23, 42, 0.96);
+      backdrop-filter: blur(8px);
       color: #F8FAFC;
-      padding: 1rem 2rem;
+      padding: 0.85rem 2rem;
       display: flex;
       justify-content: space-between;
       align-items: center;
       border-bottom: 2px solid var(--accent);
       gap: 1rem;
+      transition: background-color 260ms var(--ease-out-expo), border-color 260ms var(--ease-out-expo);
     }
-    header h1 { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.01em; }
-    header p { font-size: 0.82rem; color: #94A3B8; margin-top: 0.15rem; }
+    .at-logo-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #1D4ED8 0%, #0F172A 100%);
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      color: #FFFFFF;
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 700;
+      font-size: 0.8rem;
+      letter-spacing: 0.03em;
+      flex-shrink: 0;
+    }
+    header h1 { font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }
+    header p { font-size: 0.78rem; color: #94A3B8; margin-top: 0.1rem; }
     .badge-bar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
     .badge {
       padding: 0.28rem 0.65rem;
-      border-radius: 4px;
-      font-size: 0.75rem;
+      border-radius: 6px;
+      font-size: 0.74rem;
       font-weight: 600;
       background: rgba(255,255,255,0.1);
       color: #F8FAFC;
       white-space: nowrap;
       border: 1px solid rgba(255,255,255,0.14);
+      transition: transform 160ms var(--ease-out-expo), opacity 160ms ease;
     }
+    .badge:hover { opacity: 0.92; }
     .badge.paper { background: #064E3B; color: #ECFDF5; border: 1px solid #10B981; }
     .badge.feed { background: #1E3A8A; color: #EFF6FF; border: 1px solid #3B82F6; }
     .badge.live-dot {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 0.35rem;
+      gap: 0.4rem;
     }
     .pulse-dot {
+      position: relative;
       width: 8px;
       height: 8px;
       border-radius: 50%;
       background: #10B981;
-      box-shadow: 0 0 6px #10B981;
+      display: inline-block;
+    }
+    .pulse-dot::after {
+      content: '';
+      position: absolute;
+      inset: -3px;
+      border-radius: 50%;
+      border: 1.5px solid currentColor;
+      color: #10B981;
+      animation: statusPulse 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    }
+    @keyframes statusPulse {
+      0% { transform: scale(0.85); opacity: 0.85; }
+      70% { transform: scale(1.9); opacity: 0; }
+      100% { transform: scale(1.9); opacity: 0; }
     }
     main { max-width: 1280px; margin: 1.25rem auto; padding: 0 1.5rem; }
     .top-controls {
@@ -86,11 +132,23 @@
       flex-wrap: wrap;
     }
     .tabs {
+      position: relative;
       display: flex;
       gap: 0.35rem;
       border-bottom: 1px solid var(--border);
       padding-bottom: 0;
       flex-wrap: wrap;
+    }
+    .tab-indicator {
+      position: absolute;
+      bottom: -1px;
+      left: 0;
+      height: 2px;
+      width: 0;
+      background: var(--accent);
+      border-radius: 2px;
+      transition: left 260ms var(--ease-out-expo), width 260ms var(--ease-out-expo);
+      pointer-events: none;
     }
     .tab-btn {
       padding: 0.55rem 0.95rem;
@@ -99,29 +157,23 @@
       background: transparent;
       color: var(--muted);
       font-weight: 600;
-      font-size: 0.86rem;
-      border-radius: 6px 6px 0 0;
+      font-size: 0.85rem;
+      border-radius: 8px 8px 0 0;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: color 180ms ease, background-color 180ms ease;
       margin-bottom: -1px;
     }
     .tab-btn:hover {
-      color: var(--text);
-      background: rgba(29, 78, 216, 0.04);
+      color: var(--ink);
+      background: rgba(29, 78, 216, 0.05);
     }
     .tab-btn.active {
-      background: var(--card);
       color: var(--accent);
-      border-color: var(--border) var(--border) var(--accent) var(--border);
-      border-bottom: 2px solid var(--accent);
       font-weight: 700;
     }
     body.dark-high-contrast .tab-btn.active,
     [data-theme="dark"] .tab-btn.active {
-      background: var(--card);
       color: #60A5FA;
-      border-color: var(--border) var(--border) #3B82F6 var(--border);
-      border-bottom: 2px solid #3B82F6;
     }
     .sync-bar {
       display: flex;
@@ -171,10 +223,11 @@
     /* Full-Width Horizontal ETF Dual Momentum Status Strip */
     .etf-status-strip {
       width: 100%;
-      background: var(--card);
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 0.75rem 1.25rem;
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
+      padding: 0.8rem 1.25rem;
       margin-bottom: 1.25rem;
       display: flex;
       flex-wrap: wrap;
@@ -182,8 +235,8 @@
       justify-content: space-between;
       gap: 1rem;
       font-size: 0.86rem;
-      color: var(--text);
-      transition: background 0.2s, border-color 0.2s, color 0.2s;
+      color: var(--ink);
+      transition: background-color 260ms var(--ease-out-expo), border-color 260ms var(--ease-out-expo), color 260ms var(--ease-out-expo);
     }
     .etf-strip-left {
       display: flex;
@@ -193,7 +246,7 @@
     }
     .etf-strip-title {
       font-weight: 700;
-      color: var(--text);
+      color: var(--ink);
       letter-spacing: -0.01em;
       font-size: 0.92rem;
     }
@@ -202,19 +255,19 @@
       color: #F8FAFC;
     }
     .etf-pill-variant {
-      background: #EFF6FF;
-      color: var(--accent);
-      border: 1px solid #BFDBFE;
+      background: rgba(180, 83, 9, 0.08);
+      color: var(--gold);
+      border: 1px solid rgba(180, 83, 9, 0.35);
       padding: 0.18rem 0.55rem;
-      border-radius: 4px;
+      border-radius: 6px;
       font-weight: 600;
       font-size: 0.76rem;
     }
     body.dark-high-contrast .etf-pill-variant,
     [data-theme="dark"] .etf-pill-variant {
-      background: #1E3A8A;
-      color: #93C5FD;
-      border: 1px solid #3B82F6;
+      background: rgba(245, 158, 11, 0.14);
+      color: #FBBF24;
+      border: 1px solid rgba(245, 158, 11, 0.4);
     }
     .etf-pill-runner {
       padding: 0.18rem 0.55rem;
@@ -274,7 +327,22 @@
       font-size: 0.78rem;
     }
     .view-panel { display: none; }
-    .view-panel.active { display: block; }
+    .view-panel.active {
+      display: block;
+      animation: panelReveal 260ms var(--ease-out-expo) both;
+    }
+    .view-panel.active .kpi-grid .card {
+      animation: panelReveal 260ms var(--ease-out-expo) both;
+    }
+    .view-panel.active .kpi-grid .card:nth-child(2) { animation-delay: 35ms; }
+    .view-panel.active .kpi-grid .card:nth-child(3) { animation-delay: 70ms; }
+    .view-panel.active .kpi-grid .card:nth-child(4) { animation-delay: 105ms; }
+    .view-panel.active .kpi-grid .card:nth-child(5) { animation-delay: 140ms; }
+    .view-panel.active .kpi-grid .card:nth-child(6) { animation-delay: 175ms; }
+    @keyframes panelReveal {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -282,10 +350,16 @@
       margin-bottom: 1.25rem;
     }
     .card {
-      background: var(--card);
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
       padding: 1.05rem 1.2rem;
+      transition: transform 200ms var(--ease-out-expo), border-color 200ms var(--ease-out-expo), background-color 260ms var(--ease-out-expo);
+    }
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(29, 78, 216, 0.45);
     }
     .card h3 {
       font-size: 0.74rem;
@@ -298,7 +372,8 @@
     .card .val {
       font-size: 1.4rem;
       font-weight: 700;
-      color: var(--text);
+      color: var(--ink);
+      border-radius: 4px;
     }
     .card .sub {
       font-size: 0.78rem;
@@ -306,11 +381,42 @@
       margin-top: 0.25rem;
     }
     .section-card {
-      background: var(--card);
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
       padding: 1.2rem;
       margin-bottom: 1.25rem;
+      transition: background-color 260ms var(--ease-out-expo), border-color 260ms var(--ease-out-expo);
+    }
+    .skeleton {
+      position: relative;
+      overflow: hidden;
+      color: transparent !important;
+      background: var(--surface-2) !important;
+      border-radius: 6px;
+      min-height: 1.4em;
+    }
+    .skeleton::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      transform: translateX(-100%);
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+      animation: shimmerSweep 1.25s infinite;
+    }
+    @keyframes shimmerSweep {
+      100% { transform: translateX(100%); }
+    }
+    .flash-green { animation: flashGreen 520ms var(--ease-out-expo); }
+    .flash-red { animation: flashRed 520ms var(--ease-out-expo); }
+    @keyframes flashGreen {
+      0% { background-color: rgba(5, 150, 105, 0.22); }
+      100% { background-color: transparent; }
+    }
+    @keyframes flashRed {
+      0% { background-color: rgba(220, 38, 38, 0.22); }
+      100% { background-color: transparent; }
     }
     .section-card h2 {
       font-size: 1rem;
@@ -361,22 +467,26 @@
     body.dark-high-contrast,
     [data-theme="dark"] body {
       --navy: #0B0F14;
-      --teal: #14B8A6;
+      --teal: #10B981;
       --accent: #3B82F6;
       --bg: #0B0F14;
+      --surface: #111827;
+      --surface-2: #182132;
       --card: #111827;
       --border: #1F2937;
+      --ink: #F8FAFC;
       --text: #F8FAFC;
       --muted: #94A3B8;
-      --green: #14B8A6;
+      --green: #10B981;
       --green-bg: #042F2E;
-      --amber: #FBBF24;
+      --gold: #F59E0B;
+      --amber: #F59E0B;
       --amber-bg: #451A03;
       --red: #EF4444;
       --red-bg: #450A0A;
     }
     body.dark-high-contrast header,
-    [data-theme="dark"] header { background: #0B0F14; border-bottom-color: #3B82F6; }
+    [data-theme="dark"] header { background: rgba(11, 15, 20, 0.94); border-bottom-color: #3B82F6; }
     body.dark-high-contrast th,
     [data-theme="dark"] th { background: #0F172A; color: #94A3B8; }
     body.dark-high-contrast tr:nth-child(even) td,
@@ -434,20 +544,27 @@
     .modal-overlay {
       position: fixed;
       top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(15, 23, 42, 0.65);
+      background: rgba(15, 23, 42, 0.58);
+      backdrop-filter: blur(6px);
       display: flex;
       justify-content: center;
       align-items: center;
       z-index: 9999;
     }
     .modal-card {
-      background: var(--card);
-      color: var(--text);
+      background: var(--surface);
+      color: var(--ink);
       padding: 1.5rem;
-      border-radius: 8px;
+      border-radius: 12px;
       max-width: 500px;
       width: 90%;
       border: 1px solid var(--border);
+      box-shadow: 0 20px 40px rgba(15, 23, 42, 0.22);
+      animation: modalIn 220ms var(--ease-out-expo) both;
+    }
+    @keyframes modalIn {
+      from { opacity: 0; transform: scale(0.96) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
     }
 
     /* Slide switch styles */
@@ -489,7 +606,7 @@
       position: absolute;
       top: 2px;
       left: 2px;
-      transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+      transition: transform 280ms var(--ease-spring);
     }
     .mode-slider-btn[aria-checked="true"] {
       background: #DC2626;
@@ -573,15 +690,28 @@
       color: #F8FAFC;
       border: 1px solid var(--border);
       border-left: 4px solid var(--accent);
-      border-radius: 6px;
+      border-radius: 8px;
       padding: 0.7rem 0.95rem;
       font-size: 0.83rem;
       font-weight: 500;
-      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22);
+      animation: toastSlideIn 240ms var(--ease-out-expo) both;
+    }
+    @keyframes toastSlideIn {
+      from { opacity: 0; transform: translateX(24px); }
+      to { opacity: 1; transform: translateX(0); }
     }
     .toast-item.ok { border-left-color: var(--green); }
     .toast-item.warn { border-left-color: var(--amber); }
     .toast-item.error { border-left-color: var(--red); }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -668,6 +798,7 @@
   <header>
     <div class="header-zone-left">
       <div class="header-brand-row">
+        <span class="at-logo-badge" aria-hidden="true">AT</span>
         <h1>AlphaTrade AI v2.0</h1>
         <span id="badge-market" class="badge live-dot"><span id="health-dot" class="pulse-dot"></span>CONNECTED</span>
         <span id="badge-feed" class="badge feed">ANGEL_SMARTAPI</span>
@@ -685,6 +816,7 @@
       <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: PAPER-ONLY</span>
     </div>
     <div class="header-zone-right">
+      <button class="badge" onclick="triggerLiveTick(event)" style="cursor:pointer; background:rgba(29,78,216,0.28); border:1px solid rgba(96,165,250,0.45); color:#EFF6FF;" title="Run 1-minute market evaluation tick">&#x26a1; Run 1m Tick</button>
       <span id="badge-auth" class="badge paper" onclick="openAccountModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 SIGN IN / REGISTER</span>
       <span id="badge-account" class="badge" onclick="openAccountModal()" style="cursor:pointer;" aria-label="Account and Broker Vault">👤 VAULT</span>
       <button id="theme-toggle" class="badge" onclick="toggleTheme()" aria-label="Toggle High-Contrast Theme" style="cursor:pointer; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.08); color:#F8FAFC;">🌓 THEME</button>
@@ -706,6 +838,7 @@
         <button class="tab-btn" role="tab" id="tab-5" aria-selected="false" aria-controls="view-runner" onclick="switchView('runner', this)">5. APScheduler Runner</button>
         <button class="tab-btn" role="tab" id="tab-6" aria-selected="false" aria-controls="view-backtest" onclick="switchView('backtest', this)">6. Backtest &amp; Research</button>
         <button class="tab-btn" role="tab" id="tab-7" aria-selected="false" aria-controls="view-options" onclick="switchView('options', this)">7. F&amp;O Options Engine</button>
+        <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
       </div>
       <div class="sync-bar">
         <span id="sync-status">Live polling active (5s)</span>
@@ -1979,14 +2112,55 @@
       if (run) renderBtTrades(Number(run.dataset.runId));
     });
 
+    function _parseNumericValue(str) {
+      if (typeof str !== 'string') return NaN;
+      const cleaned = str.replace(/[^0-9.\-]/g, '');
+      if (!cleaned || cleaned === '-' || cleaned === '.') return NaN;
+      return parseFloat(cleaned);
+    }
+
+    function flashValueChange(el, prevText, nextText) {
+      if (!el || prevText === nextText) return;
+      const prevNum = _parseNumericValue(prevText);
+      const nextNum = _parseNumericValue(nextText);
+      if (Number.isNaN(prevNum) || Number.isNaN(nextNum) || prevNum === nextNum) return;
+      const cls = nextNum > prevNum ? 'flash-green' : 'flash-red';
+      el.classList.remove('flash-green', 'flash-red');
+      void el.offsetWidth;
+      el.classList.add(cls);
+      setTimeout(() => el.classList.remove(cls), 540);
+    }
+
+    function clearSkeletons() {
+      document.querySelectorAll('.skeleton').forEach(el => el.classList.remove('skeleton'));
+    }
+
+    function updateTabIndicator(btn) {
+      const ind = document.getElementById('tab-indicator');
+      const target = btn || document.querySelector('.tabs .tab-btn.active');
+      if (!ind || !target) return;
+      ind.style.left = `${target.offsetLeft}px`;
+      ind.style.width = `${target.offsetWidth}px`;
+    }
+
     function setElText(id, text) {
       const el = document.getElementById(id);
-      if (el) el.textContent = text;
+      if (el) {
+        el.classList.remove('skeleton');
+        const prev = el.textContent;
+        el.textContent = text;
+        if (id && (id.startsWith('kpi-') || id.startsWith('etf-') || id.startsWith('ana-'))) {
+          flashValueChange(el, prev, String(text));
+        }
+      }
     }
 
     function setElHtml(id, html) {
       const el = document.getElementById(id);
-      if (el) el.safeContent = html;
+      if (el) {
+        el.classList.remove('skeleton');
+        el.safeContent = html;
+      }
     }
 
     function setElStyle(id, prop, val) {
@@ -2012,7 +2186,11 @@
         btn.classList.add('active');
         btn.setAttribute('aria-selected', 'true');
       }
+      updateTabIndicator(btn);
     }
+
+    window.addEventListener('resize', () => updateTabIndicator());
+    window.addEventListener('DOMContentLoaded', () => updateTabIndicator());
 
     // Keyboard tab navigation (1 - 7)
     window.addEventListener('keydown', (e) => {
@@ -2414,9 +2592,14 @@
       return headers;
     }
 
-    async function fetchJson(endpoint) {
+    async function fetchJson(endpoint, timeoutMs = 15000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const resp = await fetch(apiUrl(endpoint), {headers: _getApiHeaders()});
+        const resp = await fetch(apiUrl(endpoint), {
+          headers: _getApiHeaders(),
+          signal: controller.signal,
+        });
         if (resp.status === 401) {
           updateAuthBadge(true);
           return null;
@@ -2427,6 +2610,8 @@
       } catch (e) {
         console.warn('Fetch failed for', endpoint, e);
         return null;
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -2450,6 +2635,27 @@
     }
 
     let _wakingRetryTimer = null;
+    let healthCheckInFlight = false;
+    let refreshInFlight = false;
+
+    function _isAccountModalOpen() {
+      const modal = document.getElementById('account-modal');
+      return Boolean(modal && modal.style.display === 'flex');
+    }
+
+    function _hasAuthCredentials() {
+      return Boolean(getStoredJwt() || getStoredApiKey());
+    }
+
+    async function checkHealthOnce() {
+      if (healthCheckInFlight) return null;
+      healthCheckInFlight = true;
+      try {
+        return await fetchJson('/health', 12000);
+      } finally {
+        healthCheckInFlight = false;
+      }
+    }
 
     function setServerWakingState(isWaking) {
       const banner = document.getElementById('waking-banner');
@@ -2465,13 +2671,14 @@
       }
       if (isWaking && !_wakingRetryTimer) {
         _wakingRetryTimer = setInterval(async () => {
-          const probe = await fetchJson('/health');
+          if (_isAccountModalOpen() || healthCheckInFlight) return;
+          const probe = await checkHealthOnce();
           if (probe) {
             clearInterval(_wakingRetryTimer);
             _wakingRetryTimer = null;
             setServerWakingState(false);
             showToast('Cloud backend connected.', 'ok');
-            refreshAllData();
+            refreshAllData(true);
           }
         }, 5000);
       } else if (!isWaking && _wakingRetryTimer) {
@@ -2480,45 +2687,54 @@
       }
     }
 
-    async function refreshAllData() {
-      setElText('sync-status', 'Fetching data...');
+    async function refreshAllData(force = false) {
+      if (!force && _isAccountModalOpen()) return;
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      try {
+        setElText('sync-status', 'Fetching data...');
 
-      // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
-      const health = await fetchJson('/health');
-      if (!health) {
-        setServerWakingState(true);
-        setElText('sync-status', 'Waking cloud server...');
-        return;
-      }
-      setServerWakingState(false);
-      if (health) {
-        const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
-        updateModeSwitchUI(isLive);
-        const subtitle = document.getElementById('dashboard-subtitle');
-        if (subtitle) {
-          if (isLive) {
-            subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
-            subtitle.style.color = '#FCA5A5';
-          } else {
-            subtitle.textContent = 'Deterministic Quantitative Research & Paper-Trading Dashboard • Read-Only Console';
-            subtitle.style.color = '';
+        // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
+        const health = await checkHealthOnce();
+        if (!health) {
+          setServerWakingState(true);
+          setElText('sync-status', 'Waking cloud server...');
+          return;
+        }
+        setServerWakingState(false);
+        if (health) {
+          const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
+          updateModeSwitchUI(isLive);
+          const subtitle = document.getElementById('dashboard-subtitle');
+          if (subtitle) {
+            if (isLive) {
+              subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
+              subtitle.style.color = '#FCA5A5';
+            } else {
+              subtitle.textContent = 'Deterministic Quantitative Research & Paper-Trading Dashboard • Read-Only Console';
+              subtitle.style.color = '';
+            }
+          }
+          const guardEl = document.getElementById('preflight-kpi-guard');
+          const guardSub = document.getElementById('preflight-kpi-guard-sub');
+          if (guardEl) {
+            if (health.execution_mode === 'LIVE') {
+              guardEl.textContent = '⚡ LIVE ARMED';
+              guardEl.style.color = '#EF4444';
+              if (guardSub) guardSub.textContent = 'Two-Factor Live Authorization Active';
+            } else {
+              guardEl.textContent = 'PAPER STRICT';
+              guardEl.style.color = 'var(--green)';
+              if (guardSub) guardSub.textContent = 'assert_paper_mode() Enforced';
+            }
           }
         }
-        // Update preflight guard label
-        const guardEl = document.getElementById('preflight-kpi-guard');
-        const guardSub = document.getElementById('preflight-kpi-guard-sub');
-        if (guardEl) {
-          if (health.execution_mode === 'LIVE') {
-            guardEl.textContent = '⚡ LIVE ARMED';
-            guardEl.style.color = '#EF4444';
-            if (guardSub) guardSub.textContent = 'Two-Factor Live Authorization Active';
-          } else {
-            guardEl.textContent = 'PAPER STRICT';
-            guardEl.style.color = 'var(--green)';
-            if (guardSub) guardSub.textContent = 'assert_paper_mode() Enforced';
-          }
+
+        // Do not fire authenticated endpoints before login
+        if (!_hasAuthCredentials()) {
+          setElText('sync-status', 'Sign in to load portfolio & orders');
+          return;
         }
-      }
 
       // 1. Portfolio & Daily Report
       const portfolio = await fetchJson('/portfolio');
@@ -2835,6 +3051,10 @@
       refreshOptionsEngineData();
 
       setElText('sync-status', 'Last synced at ' + new Date().toLocaleTimeString());
+      clearSkeletons();
+      } finally {
+        refreshInFlight = false;
+      }
     }
 
     async function refreshOptionsEngineData() {
@@ -4102,16 +4322,22 @@
       }
     }
 
-    // Auto-refresh every 5 seconds
-    setInterval(refreshAllData, 5000);
-    // Initial fetch on load
-    refreshAllData();
-    // M28: Initial recovery status load
-    refreshRecoveryStatus(null);
-    // M29: Initial compliance status load
-    refreshComplianceTelemetry(null);
-    // M30: Initial preflight readiness load
-    refreshPreFlightStatus(null);
+    // Auto-refresh every 5 seconds (paused while auth modal is open)
+    setInterval(() => refreshAllData(false), 5000);
+    // Initial fetch on load (apply subtle shimmer until first response)
+    document.querySelectorAll('.kpi-grid .card .val').forEach(el => {
+      if (el.textContent.trim() === '—' || el.textContent.trim() === '--') el.classList.add('skeleton');
+    });
+    updateTabIndicator();
+    refreshAllData(true);
+    if (_hasAuthCredentials()) {
+      // M28: Initial recovery status load
+      refreshRecoveryStatus(null);
+      // M29: Initial compliance status load
+      refreshComplianceTelemetry(null);
+      // M30: Initial preflight readiness load
+      refreshPreFlightStatus(null);
+    }
   </script>
 </body>
 </html>

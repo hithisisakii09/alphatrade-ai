@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.market.microstructure import analyze_order_book
 from app.market.regime import VolatilityRegimeClassifier
 
+from app.core.database import MarketCandleRecord
 from app.api.deps import (
     require_api_key,
     _calendar,
@@ -108,26 +109,26 @@ def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int =
   regime_state = get_regime_state(symbol, lookback_bars)
 
   with _SessionLocal() as session:
-    cur = session.conn.cursor()
-    cur.execute(
-        "SELECT timestamp_utc, open, high, low, close, volume FROM market_candles "
-        "WHERE symbol = ? ORDER BY timestamp_utc DESC LIMIT ?",
-        (symbol.upper(), lookback_bars),
+    recs = (
+        session.query(MarketCandleRecord)
+        .filter(MarketCandleRecord.symbol == symbol.upper())
+        .order_by(MarketCandleRecord.timestamp_utc.desc())
+        .limit(lookback_bars)
+        .all()
     )
-    rows = cur.fetchall()
 
   bars: list[CandleBar] = []
-  if rows:
-    for r in reversed(rows):
-      ts = datetime.fromisoformat(r[0]) if isinstance(r[0], str) else r[0]
+  if recs:
+    for r in reversed(recs):
+      ts = datetime.fromisoformat(r.timestamp_utc) if isinstance(r.timestamp_utc, str) else r.timestamp_utc
       bars.append(CandleBar(
           symbol=symbol.upper(),
           timestamp_utc=ts,
-          open=to_decimal(str(r[1])),
-          high=to_decimal(str(r[2])),
-          low=to_decimal(str(r[3])),
-          close=to_decimal(str(r[4])),
-          volume=int(r[5]),
+          open=to_decimal(str(r.open)),
+          high=to_decimal(str(r.high)),
+          low=to_decimal(str(r.low)),
+          close=to_decimal(str(r.close)),
+          volume=int(r.volume),
       ))
 
   synthesized_orders = _meta_ensemble.evaluate_ensemble(
@@ -171,16 +172,15 @@ def get_order_book_depth_endpoint(symbol: str):
 def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = 60):
   """M19 — HMM Volatility Regime: classify current market regime from recent 1-min candle bars."""
   with _SessionLocal() as session:
-    cur = session.conn.cursor()
-    cur.execute(
-        "SELECT open, high, low, close, volume FROM market_candles "
-        "WHERE symbol = ? AND interval_minutes = 1 "
-        "ORDER BY timestamp_utc DESC LIMIT ?",
-        (symbol, lookback_bars),
+    recs = (
+        session.query(MarketCandleRecord)
+        .filter(MarketCandleRecord.symbol == symbol, MarketCandleRecord.interval_minutes == 1)
+        .order_by(MarketCandleRecord.timestamp_utc.desc())
+        .limit(lookback_bars)
+        .all()
     )
-    rows = cur.fetchall()
 
-  if not rows:
+  if not recs:
     return {
         "symbol": symbol,
         "regime": "NEUTRAL",
@@ -194,10 +194,10 @@ def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = 60):
         "message": "Insufficient data — defaulting to NEUTRAL.",
     }
 
-  rows = list(reversed(rows))
-  closes = [float(r[3]) for r in rows]
-  highs = [float(r[1]) for r in rows]
-  lows = [float(r[2]) for r in rows]
+  recs = list(reversed(recs))
+  closes = [float(r.close) for r in recs]
+  highs = [float(r.high) for r in recs]
+  lows = [float(r.low) for r in recs]
 
   clf = VolatilityRegimeClassifier(min_bars=20)
   clf.fit(closes, highs, lows)
@@ -206,7 +206,7 @@ def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = 60):
 
   return {
       "symbol": symbol,
-      "lookback_bars": len(rows),
+      "lookback_bars": len(recs),
       "regime": state.regime.value,
       "confidence": round(state.confidence, 4),
       "bull_prob": round(state.bull_prob, 4),

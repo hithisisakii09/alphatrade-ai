@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from app.core.database import BacktestTradeRecord
 from app.api.deps import (
     _worm_logger,
     _dispatch_journal,
@@ -161,14 +162,14 @@ def get_strategy_drift_endpoint(
   engine = StatisticalDriftEngine(baseline=baseline)
 
   with _SessionLocal() as session:
-    cur = session.conn.cursor()
-    cur.execute(
-        "SELECT r_multiple_net FROM backtest_trades ORDER BY id DESC LIMIT ?",
-        (lookback_trades,),
+    recs = (
+        session.query(BacktestTradeRecord)
+        .order_by(BacktestTradeRecord.id.desc())
+        .limit(lookback_trades)
+        .all()
     )
-    rows = cur.fetchall()
 
-  r_multiples = [to_decimal(str(r[0])) for r in reversed(rows)] if rows else []
+  r_multiples = [to_decimal(str(r.r_multiple_net)) for r in reversed(recs)] if recs else []
   report = engine.analyze_trades(r_multiples)
   return report.to_dict()
 
