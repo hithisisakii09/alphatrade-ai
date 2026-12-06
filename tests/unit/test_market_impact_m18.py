@@ -146,7 +146,15 @@ def test_risk_engine_participation_rate_limit_gate():
 
 
 def test_execution_analytics_engine_historical_aggregation():
-  engine = ExecutionAnalyticsEngine("alphatrade_v2.db")
+  import tempfile
+  from app.core.database import init_db
+
+  with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+    tmp_db = tf.name
+  conn, _ = init_db(f"sqlite:///{tmp_db}")
+  conn.close()
+
+  engine = ExecutionAnalyticsEngine(tmp_db)
   summary = engine.analyze_historical_executions()
   assert summary.total_orders_analyzed >= 0
   assert summary.avg_slippage_bps >= Decimal("0.0")

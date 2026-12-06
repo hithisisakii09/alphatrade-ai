@@ -2,10 +2,11 @@
 
 from datetime import datetime, date, timezone
 import os
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from app.core.database import BacktestTradeRecord
 from app.api.deps import (
     _worm_logger,
     _dispatch_journal,
@@ -34,10 +35,16 @@ class ExecutionModeRequest(BaseModel):
 
 
 @router.post("/system/execution-mode", dependencies=[Depends(require_api_key)])
-def switch_execution_mode(payload: ExecutionModeRequest):
+def switch_execution_mode(payload: ExecutionModeRequest, request: Request):
   """Switches runtime execution mode between PAPER and LIVE_CASH."""
   target_mode = (payload.mode or "").strip().upper()
   if target_mode == "LIVE_CASH":
+    principal = getattr(request.state, "auth_principal", None)
+    if principal and principal.get("auth_type") == "jwt" and principal.get("role") != "OWNER":
+      raise HTTPException(
+          status_code=403,
+          detail="Non-owner accounts are restricted to PAPER mode.",
+      )
     if (payload.confirmation or "").strip() != "LIVE CASH":
       raise HTTPException(
           status_code=403,
@@ -69,7 +76,7 @@ def get_burnin_status():
   with _SessionLocal() as db:
     ledger = PortfolioLedger(db, prof.reference_capital)
     reconciled, message = ledger.reconcile()
-    count = db.conn.execute("SELECT COUNT(*) FROM positions WHERE status=?", ("OPEN",)).fetchone()[0]
+    count = len(db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all())
   return {"execution_mode": mode, "fno_paper_only": fno_paper_only, "ledger_reconciled": reconciled,
           "ledger_message": message, "open_positions_count": count,
           "journal": _dispatch_journal.diagnostics(),
@@ -155,14 +162,14 @@ def get_strategy_drift_endpoint(
   engine = StatisticalDriftEngine(baseline=baseline)
 
   with _SessionLocal() as session:
-    cur = session.conn.cursor()
-    cur.execute(
-        "SELECT r_multiple_net FROM backtest_trades ORDER BY id DESC LIMIT ?",
-        (lookback_trades,),
+    recs = (
+        session.query(BacktestTradeRecord)
+        .order_by(BacktestTradeRecord.id.desc())
+        .limit(lookback_trades)
+        .all()
     )
-    rows = cur.fetchall()
 
-  r_multiples = [to_decimal(str(r[0])) for r in reversed(rows)] if rows else []
+  r_multiples = [to_decimal(str(r.r_multiple_net)) for r in reversed(recs)] if recs else []
   report = engine.analyze_trades(r_multiples)
   return report.to_dict()
 

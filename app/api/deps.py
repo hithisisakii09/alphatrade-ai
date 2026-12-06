@@ -17,13 +17,17 @@ from app.core.config import load_app_config
 from app.core.database import (
     BacktestTradeRecord,
     DataQualityEventRecord,
+    MarketCandleRecord,
     OrderRecord,
     PortfolioSnapshotRecord,
     PositionRecord,
     TradeSignalRecord,
+    UserRecord,
     init_db,
     _db_lock,
 )
+from app.core.security import SecurityConfigError, decode_access_token
+from jwt import InvalidTokenError
 from app.core.execution_guard import is_live_mode_authorized
 from app.core.money import to_decimal, round_paise
 from app.data.models import CandleBar
@@ -90,14 +94,43 @@ _api_key_header_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 def require_api_key(request: Request, api_key: str | None = Security(_api_key_header_scheme)) -> None:
-  """Reject missing configuration and invalid credentials on protected routes."""
+  """Authenticate via legacy X-API-Key / operator Bearer token or per-user JWT."""
   expected = os.environ.get("ALPHATRADE_API_KEY", "").strip()
   authorization = request.headers.get("Authorization", "")
-  bearer = authorization[7:] if authorization.lower().startswith("bearer ") else ""
+  bearer = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
   supplied = api_key or bearer
-  if not expected or not supplied or not secrets.compare_digest(supplied.encode(), expected.encode()):
-    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid or missing API credentials.")
+
+  if expected and supplied and secrets.compare_digest(supplied.encode(), expected.encode()):
+    request.state.auth_principal = {
+        "auth_type": "api_key",
+        "role": "OPERATOR",
+        "user_id": None,
+        "email": None,
+    }
+    return
+
+  if bearer:
+    try:
+      claims = decode_access_token(bearer)
+      user_id = int(claims["sub"])
+      with _SessionLocal() as db:
+        user = db.query(UserRecord).filter(UserRecord.id == user_id).first()
+        if user is not None and getattr(user, "is_active", True):
+          request.state.auth_principal = {
+              "auth_type": "jwt",
+              "user_id": user.id,
+              "email": user.email,
+              "role": user.role,
+              "execution_mode": user.execution_mode,
+          }
+          return
+    except (InvalidTokenError, SecurityConfigError, KeyError, ValueError):
+      pass
+
+  raise HTTPException(
+      status_code=status.HTTP_401_UNAUTHORIZED,
+      detail="Invalid or missing API credentials.",
+  )
 
 
 # ---------------------------------------------------------------------------
@@ -316,22 +349,21 @@ _worm_logger = _RuntimeRef("_worm_logger")
 def get_regime_state(symbol: str, lookback_bars: int = 60) -> RegimeState | None:
   with _db_lock:
     with _SessionLocal() as session:
-      cur = session.conn.cursor()
-      cur.execute(
-          "SELECT open, high, low, close, volume FROM market_candles "
-          "WHERE symbol = ? AND interval_minutes = 1 "
-          "ORDER BY timestamp_utc DESC LIMIT ?",
-          (symbol, lookback_bars),
+      recs = (
+          session.query(MarketCandleRecord)
+          .filter(MarketCandleRecord.symbol == symbol, MarketCandleRecord.interval_minutes == 1)
+          .order_by(MarketCandleRecord.timestamp_utc.desc())
+          .limit(lookback_bars)
+          .all()
       )
-      rows = cur.fetchall()
 
-    if not rows or len(rows) < 20:
+    if not recs or len(recs) < 20:
       return None
 
-    rows = list(reversed(rows))
-    closes = [float(r["close"] if isinstance(r, sqlite3.Row) else r[3]) for r in rows]
-    highs = [float(r["high"] if isinstance(r, sqlite3.Row) else r[1]) for r in rows]
-    lows = [float(r["low"] if isinstance(r, sqlite3.Row) else r[2]) for r in rows]
+    recs = list(reversed(recs))
+    closes = [float(r.close) for r in recs]
+    highs = [float(r.high) for r in recs]
+    lows = [float(r.low) for r in recs]
 
     clf = VolatilityRegimeClassifier(min_bars=20)
     clf.fit(closes, highs, lows)
