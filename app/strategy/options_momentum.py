@@ -112,7 +112,7 @@ class NiftyOptionsMomentumEngine:
   """Systematic Intraday NIFTY Options Breakout Trading Engine."""
 
   COMPOUNDING_CAP_INR = Decimal("20000.00")
-  MIN_OPTION_PREMIUM_INR = Decimal("8.00")
+  MIN_OPTION_PREMIUM_INR = Decimal("3.00")
   MAX_OPTION_PREMIUM_INR = Decimal("50.00")
 
   def __init__(

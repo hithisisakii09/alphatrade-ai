@@ -266,3 +266,61 @@ def test_smart_order_router_routes_to_live_gateway(monkeypatch):
   routed_resp = sor.route_order(req)
   assert routed_resp.status == "ACCEPTED"
   assert routed_resp.broker_order_id == "ROUTED_ORD_999"
+
+
+def test_find_budget_option_handles_non_dict_data_and_reauth(monkeypatch, tmp_path):
+  """find_budget_option must not raise AttributeError on non-dict 'data' and should re-auth once on invalid token."""
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "LIVE")
+  monkeypatch.setenv("ALPHATRADE_LIVE_CONFIRMATION", "I_ACCEPT_FINANCIAL_RISK")
+
+  from types import SimpleNamespace
+
+  quote_calls = {"count": 0}
+  login_calls = {"count": 0}
+
+  def mock_handler(request: httpx.Request) -> httpx.Response:
+    url_str = str(request.url)
+    if "loginByPassword" in url_str:
+      login_calls["count"] += 1
+      return httpx.Response(
+          200,
+          json={"status": True, "message": "SUCCESS", "data": {"jwtToken": "REFRESHED_JWT"}},
+      )
+    if "quote" in url_str:
+      quote_calls["count"] += 1
+      if quote_calls["count"] == 1:
+        return httpx.Response(
+            200,
+            json={"status": False, "message": "Invalid Token", "errorcode": "AG8001", "data": ""},
+        )
+      return httpx.Response(
+          200,
+          json={"status": False, "message": "Empty", "errorcode": "", "data": ""},
+      )
+    return httpx.Response(404)
+
+  client = httpx.Client(transport=httpx.MockTransport(mock_handler))
+  gw = LiveAngelSmartAPIGateway(
+      api_key="KEY",
+      client_code="S1",
+      totp_secret="PQQNAFSM44DJQV2HFVF33LBCPQ",
+      password="1234",
+      jwt_token="EXPIRED_JWT",
+      http_client=client,
+      order_journal_path=str(tmp_path / "journal.sqlite3"),
+  )
+  gw._rate_limiter.wait = lambda: None
+  resolver = SimpleNamespace(
+      _contracts=[
+          {"name": "NIFTY", "expiry": "08DEC2026", "symbol": "NIFTY08DEC2626100CE", "strike": "26100", "token": "202", "lotsize": 65},
+      ],
+      get_nearest_expiry=lambda u: "08DEC2026",
+      resolve_strike=lambda *a, **kw: None,
+  )
+
+  con, ltp = gw.find_budget_option(resolver, available_cash=Decimal("1000.00"), spot=Decimal("26000"))
+  assert login_calls["count"] == 1
+  assert quote_calls["count"] == 2
+  assert con is None
+  assert ltp == Decimal("0.00")
+  gw.close()

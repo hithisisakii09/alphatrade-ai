@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
 import os
 from fastapi import APIRouter, Depends, HTTPException, status
 
@@ -22,6 +23,7 @@ from app.api.deps import (
 )
 
 router = APIRouter(tags=["F&O Options"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/options/status", dependencies=[Depends(require_api_key)])
@@ -87,12 +89,14 @@ def get_options_engine_status():
   morning_budget = _options_engine.morning_budget_inr
   cap_inr = _options_engine.COMPOUNDING_CAP_INR
   surplus_inr = Decimal("0.00")
+  margin_error: str | None = None
   if _daily_runner.live_gateway is not None and _daily_runner.live_gateway.is_connected():
     try:
       live_cash = _daily_runner.live_gateway.get_margins().available_cash
       morning_budget, surplus_inr = _options_engine.compute_compounding_budget(live_cash)
-    except Exception:
-      pass
+    except Exception as exc:
+      margin_error = str(exc)
+      logger.warning("Failed to fetch live Angel One margin for /options/status: %s", exc)
 
   return {
       "strategy": "NIFTY_WEEKLY_OPTION_ORB_MOMENTUM",
@@ -108,6 +112,7 @@ def get_options_engine_status():
       "compounding_cap_inr": str(cap_inr),
       "trading_budget_inr": str(morning_budget) if morning_budget is not None else None,
       "surplus_above_cap_inr": str(surplus_inr),
+      "margin_error": margin_error,
       "last_weekly_sweep": _daily_runner.last_weekly_sweep,
       "active_position": pos_data,
       "trade_history_count": trades_count,

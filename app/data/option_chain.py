@@ -43,7 +43,12 @@ class AngelOptionChainResolver:
     os.makedirs(self.cache_dir, exist_ok=True)
     self.cache_file = os.path.join(self.cache_dir, "angel_nfo_options.json")
     self._contracts: list[dict] = []
-    self._load_or_fetch()
+    self._loaded: bool = False
+
+  def _ensure_loaded(self) -> None:
+    if not self._loaded and not self._contracts:
+      self._load_or_fetch()
+      self._loaded = True
 
   def _is_cache_valid(self) -> bool:
     if not os.path.exists(self.cache_file):
@@ -107,6 +112,7 @@ class AngelOptionChainResolver:
 
   def get_nearest_expiry(self, underlying: str = "NIFTY") -> str | None:
     """Finds the nearest active weekly expiry string (e.g. '23NOV2026')."""
+    self._ensure_loaded()
     expiries = set(
         c["expiry"] for c in self._contracts if c["name"] == underlying and c["expiry"]
     )
@@ -134,6 +140,7 @@ class AngelOptionChainResolver:
       expiry: str | None = None,
   ) -> OptionContract | None:
     """Selects target OTM option contract based on underlying spot price."""
+    self._ensure_loaded()
     opt_type = option_type.upper()
     target_exp = expiry or self.get_nearest_expiry(underlying)
     if not target_exp:
@@ -206,6 +213,7 @@ class AngelOptionChainResolver:
       spot_price: Decimal | None = None,
   ) -> tuple[OptionContract | None, Decimal]:
     """Finds an OTM option contract whose lot cost is strictly within max_budget_inr using live quotes."""
+    self._ensure_loaded()
     target_exp = self.get_nearest_expiry(underlying)
     if not target_exp:
       return None, Decimal("0.00")
@@ -230,7 +238,8 @@ class AngelOptionChainResolver:
     )
     resp.raise_for_status()
     data = resp.json()
-    fetched = (data.get("data") or {}).get("fetched", [])
+    data_block = data.get("data")
+    fetched = data_block.get("fetched", []) if isinstance(data_block, dict) else []
     if not data.get("status") or not fetched:
       raise RuntimeError("Broker returned no usable option quotes.")
     valid = []
@@ -248,6 +257,7 @@ class AngelOptionChainResolver:
 
   def get_contract_by_symbol(self, symbol: str) -> OptionContract | None:
     """Resolves an OptionContract directly by its trading symbol."""
+    self._ensure_loaded()
     sym = symbol.strip().upper()
     for c in self._contracts:
       if c["symbol"].upper() == sym:

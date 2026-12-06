@@ -298,8 +298,8 @@ def test_find_budget_option_enforces_min_premium_and_weekly_sweep(monkeypatch, t
               "status": True,
               "data": {
                   "fetched": [
-                      {"symbolToken": "201", "ltp": "3.50"},
-                      {"symbolToken": "202", "ltp": "11.50"},
+                      {"symbolToken": "201", "ltp": "2.10"},
+                      {"symbolToken": "202", "ltp": "4.20"},
                   ]
               },
           },
@@ -320,10 +320,10 @@ def test_find_budget_option_enforces_min_premium_and_weekly_sweep(monkeypatch, t
       get_nearest_expiry=lambda u: exp_str,
   )
 
-  # Sub-Rs.8 option (3.50) is skipped; Rs.11.50 option is selected
+  # Sub-Rs.3 option (2.10) is skipped; Rs.4.20 option is selected
   con, ltp = gw.find_budget_option(resolver, available_cash=Decimal("1000.00"), spot=Decimal("26000"))
   assert con.token == "202"
-  assert ltp == Decimal("11.50")
+  assert ltp == Decimal("4.20")
 
   # Weekly sweep computes surplus above Rs.20,000 cap
   engine = NiftyOptionsMomentumEngine(resolver=resolver)

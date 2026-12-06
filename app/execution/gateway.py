@@ -1267,7 +1267,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       target_price: Decimal | None = None,
       option_type: str = "CE",
       expiry: str | None = None,
-      min_premium: Decimal = Decimal("8.00"),
+      min_premium: Decimal = Decimal("3.00"),
       max_premium: Decimal = Decimal("50.00"),
   ) -> tuple[Any, Decimal]:
     """Finds an affordable NIFTY option contract within [min_premium, max_premium] for available cash."""
@@ -1275,6 +1275,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     step = Decimal("50")
     spot_dec = to_decimal(spot)
     opt_type = option_type.strip().upper()
+    if hasattr(resolver, "_ensure_loaded"):
+      resolver._ensure_loaded()
     target_expiry = expiry or resolver.get_nearest_expiry("NIFTY") or "23NOV2026"
 
     from app.data.option_chain import OptionContract
@@ -1311,25 +1313,51 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       affordable: list[tuple[Any, Decimal]] = []
       try:
         client = self._get_client()
+        reauth_attempted = False
         for idx in range(0, min(len(candidate_tokens), 100), 50):
           batch = candidate_tokens[idx : idx + 50]
-          self._rate_limiter.wait()
-          resp = client.post(
-              "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
-              json={"mode": "LTP", "exchangeTokens": {"NFO": batch}},
-              headers=self._get_auth_headers(),
-          )
-          if resp.status_code == 200:
-            quotes_fetched = True
-            fetched = resp.json().get("data", {}).get("fetched", [])
-            for item in fetched:
-              p = to_decimal(str(item.get("ltp") or 0))
-              tok = str(item.get("symbolToken"))
-              con = token_to_contract.get(tok)
-              if con and min_premium <= p <= max_premium:
-                buffered_cost = p * Decimal(con.lotsize) * Decimal("1.10")
-                if buffered_cost <= available_cash:
-                  affordable.append((con, p))
+          for _attempt in range(2):
+            self._rate_limiter.wait()
+            resp = client.post(
+                "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
+                json={"mode": "LTP", "exchangeTokens": {"NFO": batch}},
+                headers=self._get_auth_headers(),
+            )
+            payload = resp.json() if resp.status_code == 200 else {}
+            err_msg = str(payload.get("message", "")).lower() if isinstance(payload, dict) else ""
+            err_code = str(payload.get("errorcode", "")) if isinstance(payload, dict) else ""
+            token_invalid = resp.status_code == 401 or (
+                isinstance(payload, dict)
+                and payload.get("status") is False
+                and ("invalid token" in err_msg or err_code == "AG8001")
+            )
+            if token_invalid and not reauth_attempted:
+              reauth_attempted = True
+              logger.warning("Angel One token expired/invalid during option quote scan; re-authenticating once...")
+              self._connected = False
+              self.jwt_token = None
+              self.connect()
+              continue
+            if resp.status_code == 200 and isinstance(payload, dict):
+              data_block = payload.get("data")
+              if isinstance(data_block, dict):
+                quotes_fetched = True
+                fetched = data_block.get("fetched", [])
+                if isinstance(fetched, list):
+                  for item in fetched:
+                    if not isinstance(item, dict):
+                      continue
+                    p = to_decimal(str(item.get("ltp") or 0))
+                    tok = str(item.get("symbolToken"))
+                    con = token_to_contract.get(tok)
+                    if con and min_premium <= p <= max_premium:
+                      buffered_cost = p * Decimal(con.lotsize) * Decimal("1.10")
+                      if buffered_cost <= available_cash:
+                        affordable.append((con, p))
+              else:
+                quotes_fetched = True
+                logger.warning("Angel One option quote scan returned non-dict data payload: %r", data_block)
+            break
       except Exception as exc:
         logger.warning("Error scanning candidate option quotes: %s", exc)
 
