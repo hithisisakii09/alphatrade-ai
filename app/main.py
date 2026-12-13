@@ -28,6 +28,8 @@ _raw_origins = os.environ.get(
     "http://localhost:8000,http://127.0.0.1:8000,http://localhost:8080,http://127.0.0.1:8080",
 )
 _allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+if "*" in _allowed_origins:
+  raise RuntimeError("Wildcard '*' in ALPHATRADE_CORS_ORIGINS is prohibited when allow_credentials=True.")
 
 # ---------------------------------------------------------------------------
 # App
@@ -44,7 +46,7 @@ app.add_middleware(
     allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
 
 app.include_router(router)

@@ -40,6 +40,7 @@ def translate_ddl_for_postgres(ddl: str) -> str:
   )
   pg_ddl = re.sub(r"\bBOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+0\b", "BOOLEAN NOT NULL DEFAULT FALSE", pg_ddl)
   pg_ddl = re.sub(r"\bBOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+1\b", "BOOLEAN NOT NULL DEFAULT TRUE", pg_ddl)
+  pg_ddl = re.sub(r"\bTIMESTAMP\b", "TIMESTAMPTZ", pg_ddl)
   return pg_ddl
 
 
@@ -200,6 +201,7 @@ CREATE TABLE IF NOT EXISTS positions (
 );
 CREATE TABLE IF NOT EXISTS portfolio_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
     timestamp_utc TIMESTAMP NOT NULL,
     starting_capital_inr NUMERIC(14, 2) NOT NULL,
     cash_balance_inr NUMERIC(14, 2) NOT NULL,
@@ -429,9 +431,12 @@ def _deserialize_value(val: Any, col_type: str) -> Any:
   if "TIMESTAMP" in col_type:
     if isinstance(val, str):
       try:
-        return datetime.fromisoformat(val)
+        dt = datetime.fromisoformat(val)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
       except Exception:
         return val
+    if isinstance(val, datetime):
+      return val.replace(tzinfo=timezone.utc) if val.tzinfo is None else val
     return val
   return val
 
@@ -706,7 +711,7 @@ class Session:
           self.conn = self._reconnect_fn()
 
 
-_TENANT_TABLES = ("orders", "fills", "positions", "ledger_entries")
+_TENANT_TABLES = ("orders", "fills", "positions", "ledger_entries", "portfolio_snapshots")
 
 
 def _ensure_tenant_columns(conn: Any, schema: dict[str, dict[str, str]], dialect: str) -> None:

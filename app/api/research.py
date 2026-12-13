@@ -2,12 +2,13 @@
 
 from datetime import datetime, date, timezone
 from decimal import Decimal
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 
 from app.api.deps import (
     _cfg,
     _SessionLocal,
     require_api_key,
+    get_tenant_user_id,
     is_live_mode_authorized,
     to_decimal,
     to_ist,
@@ -87,14 +88,15 @@ def get_trade_journal_csv_endpoint(session_date: date | None = None):
 
 
 @router.get("/reports/daily", dependencies=[Depends(require_api_key)])
-def get_daily_report_endpoint(session_date: str | None = None):
+def get_daily_report_endpoint(request: Request, session_date: str | None = None):
   if not session_date:
     session_date = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+  tenant_uid = get_tenant_user_id(request)
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
     rep = generate_daily_report(db, ledger, session_date)
-    if is_live_mode_authorized():
+    if is_live_mode_authorized() and tenant_uid is None:
       rep["execution_mode"] = "LIVE"
     return rep
 
@@ -131,15 +133,20 @@ def trigger_backtest_run(symbols: str | None = None, dataset_id: str = "WEB_DASH
 
 @router.get("/research/monte-carlo", dependencies=[Depends(require_api_key)])
 def get_monte_carlo_endpoint(
+    request: Request,
     source: str = "ALL",
     iterations: int = 2000,
     ruin_drawdown_pct: float = 0.10,
     seed: int = 42,
 ):
+  tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
     pnls: list[Decimal] = []
     if source.upper() in ("LIVE", "ALL"):
-      positions = db.query(PositionRecord).filter(PositionRecord.status == "CLOSED").all()
+      pq = db.query(PositionRecord).filter(PositionRecord.status == "CLOSED")
+      if tenant_uid is not None:
+        pq = pq.filter(PositionRecord.user_id == tenant_uid)
+      positions = pq.all()
       pnls.extend(to_decimal(p.realized_pnl_inr) for p in positions)
     if source.upper() in ("BACKTEST", "ALL"):
       bt_trades = db.query(BacktestTradeRecord).all()

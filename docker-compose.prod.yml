@@ -18,6 +18,7 @@ services:
       - DEMO_MODE=false
       - ALPHATRADE_ENABLE_INTRADAY_POLLER=true
       - ALPHATRADE_ORDER_JOURNAL_PATH=/app/data/order_dispatch.sqlite3
+      - ALPHATRADE_DATABASE_URL=${ALPHATRADE_DATABASE_URL:-sqlite:////app/data/alphatrade_v2.db}
       - TZ=Asia/Kolkata
       - HOST=0.0.0.0
       - PORT=8000

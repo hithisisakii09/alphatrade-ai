@@ -306,37 +306,53 @@ def compute_diversification_ratio(
 class RiskParityAllocator:
   """Institutional Dynamic Risk Parity & Capital Allocator for NSE Equities."""
 
-  def __init__(self, db_path: str = "./alphatrade_v2.db"):
+  def __init__(self, db_path: str = "./alphatrade_v2.db", session_factory: Any = None):
     assert_safe_execution_mode()
     self.db_path = db_path
+    self.session_factory = session_factory
 
   def get_minute_returns(
       self,
       symbols: list[str],
       lookback_bars: int = 1500,
   ) -> dict[str, list[Decimal]]:
-    """Loads aligned 1-minute historical returns from genuine SQLite database."""
-    conn = sqlite3.connect(self.db_path)
-    c = conn.cursor()
+    """Loads aligned 1-minute historical returns from database."""
     by_timestamp: dict[str, dict[str, Decimal]] = {}
     fetch_limit = lookback_bars + 100 if lookback_bars > 0 else 50000
 
-    for s in symbols:
-      c.execute(
-          """
-          SELECT timestamp_utc, close
-          FROM market_candles
-          WHERE symbol = ? AND interval_minutes = 1
-          ORDER BY timestamp_utc DESC
-          LIMIT ?
-          """,
-          (s, fetch_limit),
-      )
-      rows = c.fetchall()
-      for ts, cl in rows:
-        by_timestamp.setdefault(ts, {})[s] = Decimal(str(cl))
-
-    conn.close()
+    if self.session_factory is not None or str(self.db_path).startswith("postgresql"):
+      from app.core.database import MarketCandleRecord, init_db
+      _, sf = init_db(self.db_path) if self.session_factory is None else (None, self.session_factory)
+      with sf() as db:
+        for s in symbols:
+          recs = (
+              db.query(MarketCandleRecord)
+              .filter(MarketCandleRecord.symbol == s, MarketCandleRecord.interval_minutes == 1)
+              .order_by(MarketCandleRecord.timestamp_utc.desc())
+              .limit(fetch_limit)
+              .all()
+          )
+          for r in recs:
+            ts_key = r.timestamp_utc.isoformat() if hasattr(r.timestamp_utc, "isoformat") else str(r.timestamp_utc)
+            by_timestamp.setdefault(ts_key, {})[s] = Decimal(str(r.close))
+    else:
+      conn = sqlite3.connect(self.db_path)
+      c = conn.cursor()
+      for s in symbols:
+        c.execute(
+            """
+            SELECT timestamp_utc, close
+            FROM market_candles
+            WHERE symbol = ? AND interval_minutes = 1
+            ORDER BY timestamp_utc DESC
+            LIMIT ?
+            """,
+            (s, fetch_limit),
+        )
+        rows = c.fetchall()
+        for ts, cl in rows:
+          by_timestamp.setdefault(ts, {})[s] = Decimal(str(cl))
+      conn.close()
 
     aligned_ts = sorted([
         ts for ts, val_dict in by_timestamp.items()
@@ -366,9 +382,26 @@ class RiskParityAllocator:
       symbols: list[str],
       lookback_bars: int = 1500,
   ) -> dict[str, list[Decimal]]:
+    returns_by_symbol: dict[str, list[Decimal]] = {}
+    if self.session_factory is not None or str(self.db_path).startswith("postgresql"):
+      from app.core.database import MarketCandleRecord, init_db
+      _, sf = init_db(self.db_path) if self.session_factory is None else (None, self.session_factory)
+      with sf() as db:
+        for s in symbols:
+          recs = (
+              db.query(MarketCandleRecord)
+              .filter(MarketCandleRecord.symbol == s)
+              .order_by(MarketCandleRecord.timestamp_utc.asc())
+              .all()
+          )
+          prices = [Decimal(str(r.close)) for r in recs]
+          if lookback_bars > 0 and len(prices) > lookback_bars:
+            prices = prices[-lookback_bars:]
+          returns_by_symbol[s] = compute_returns_from_prices(prices)
+      return returns_by_symbol
+
     conn = sqlite3.connect(self.db_path)
     c = conn.cursor()
-    returns_by_symbol: dict[str, list[Decimal]] = {}
     for s in symbols:
       c.execute(
           "SELECT close FROM market_candles WHERE symbol = ? ORDER BY timestamp_utc ASC",

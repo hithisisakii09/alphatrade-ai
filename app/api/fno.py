@@ -13,6 +13,7 @@ from app.api.deps import (
     _options_resolver,
     _SessionLocal,
     require_api_key,
+    require_owner,
     round_paise,
     to_decimal,
     to_ist,
@@ -119,7 +120,7 @@ def get_options_engine_status():
   }
 
 
-@router.post("/options/tick", dependencies=[Depends(require_api_key)])
+@router.post("/options/tick", dependencies=[Depends(require_owner)])
 def trigger_options_tick(
     spot_price: Decimal | None = None,
     rvol: Decimal = Decimal("1.35"),
@@ -327,7 +328,7 @@ def trigger_options_tick(
   }
 
 
-@router.post("/options/exit", dependencies=[Depends(require_api_key)])
+@router.post("/options/exit", dependencies=[Depends(require_owner)])
 def exit_active_option(exit_price: Decimal | None = None):
   """Exits the active NIFTY option position at live LTP or explicit exit_price."""
   pos = _options_engine.active_position

@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 import logging
 import os
+import threading
 import time as timemod
 from typing import Any
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -246,7 +247,12 @@ class ScheduledDailyRunner:
       ]
     self.prev_daily_closes: dict[str, Decimal] = {}
     self.candle_cache = LiveCandleCache(orb_minutes=self.config.strategy.opening_range_minutes)
-    self.scheduler = BackgroundScheduler(timezone=IST, daemon=True)
+    self._execution_lock = threading.RLock()
+    self.scheduler = BackgroundScheduler(
+        timezone=IST,
+        daemon=True,
+        job_defaults={"max_instances": 1, "coalesce": True},
+    )
     self._is_active = False
     self.recent_tick_latencies: list[dict[str, Any]] = []
     self.total_ticks_executed: int = 0
@@ -389,10 +395,12 @@ class ScheduledDailyRunner:
       return
     self.scheduler.add_job(
         self.job_intraday_tick,
-        CronTrigger(day_of_week="mon-fri", hour="9-14", minute="*", timezone=IST),
+        CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*", timezone=IST),
         id="nse_intraday_tick",
         name="Live Market 1-Minute Candle Ingestion & ORB Breakout Evaluation",
         replace_existing=True,
+        max_instances=1,
+        coalesce=True,
     )
 
   def disable_intraday_tick_job(self) -> None:
@@ -469,6 +477,12 @@ class ScheduledDailyRunner:
 
   def job_market_open(self, now_utc: datetime | None = None) -> str:
     ts = now_utc or datetime.now(timezone.utc)
+    if not self.calendar.is_trading_day(ts):
+      return f"Skipped non-trading day at {ts.isoformat()}"
+    with self._execution_lock:
+      return self._job_market_open_locked(ts)
+
+  def _job_market_open_locked(self, ts: datetime) -> str:
     self.risk_engine.reset_kill_switch()
     with self.SessionLocal() as db:
       ledger = PortfolioLedger(db, self.risk_profile.reference_capital)
@@ -488,7 +502,7 @@ class ScheduledDailyRunner:
                   entry_type="RMS_CASH_SYNC",
                   amount_inr=diff,
                   symbol=None,
-                  reference_id=f"RMS_{int(time.time())}",
+                  reference_id=f"RMS_{int(timemod.time())}",
                   description=f"Synchronized available cash with Angel One RMS: Rs. {margins.available_cash}",
               )
               db.commit()
@@ -530,8 +544,13 @@ class ScheduledDailyRunner:
     ts = now_utc or datetime.now(timezone.utc)
     dt_ist = to_ist(ts)
     session_date = dt_ist.strftime("%Y-%m-%d")
-    closed: list[dict[str, str]] = []
+    if not self.calendar.is_trading_day(ts):
+      return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": session_date}
+    with self._execution_lock:
+      return self._job_eod_liquidation_locked(ts, dt_ist, session_date)
 
+  def _job_eod_liquidation_locked(self, ts: datetime, dt_ist: datetime, session_date: str) -> dict[str, Any]:
+    closed: list[dict[str, str]] = []
     with self.SessionLocal() as db:
       ledger = PortfolioLedger(db, self.risk_profile.reference_capital)
       broker = PaperBroker(
@@ -541,6 +560,37 @@ class ScheduledDailyRunner:
       open_positions = ledger.get_open_positions()
 
       for pos in open_positions:
+        if pos.symbol.endswith(("CE", "PE")) and self.options_engine is not None and self.live_gateway is not None:
+          from app.strategy.options_momentum import OptionPositionTracker
+          con = (
+              self.options_resolver.get_contract_by_symbol(pos.symbol)
+              if self.options_resolver and hasattr(self.options_resolver, "get_contract_by_symbol")
+              else None
+          )
+          tracker = OptionPositionTracker(
+              position_id=pos.position_id,
+              symbol=pos.symbol,
+              token=con.token if con else "",
+              option_type="CE" if pos.symbol.endswith("CE") else "PE",
+              strike=con.strike if con else Decimal("0"),
+              expiry=con.expiry if con else "",
+              quantity=pos.quantity,
+              entry_price=to_decimal(pos.entry_price),
+              entry_time=pos.opened_at_utc,
+              initial_stop_price=to_decimal(pos.initial_stop_price),
+              current_stop_price=to_decimal(pos.current_stop_price),
+              trailing_activation_price=to_decimal(pos.trailing_activation_price),
+              trailing_activated=bool(pos.trailing_activated),
+              highest_price_since_entry=to_decimal(pos.highest_price_since_entry),
+          )
+          opt_res = self._manage_open_option_position(tracker, ts, dt_ist, session_date)
+          if opt_res.get("status") == "CLOSED":
+            closed.append({
+                "symbol": pos.symbol,
+                "exit_price": str(opt_res.get("exit_price", pos.entry_price)),
+                "reason": str(opt_res.get("exit_reason", "EOD_FORCED_LIQUIDATION_1510")),
+            })
+          continue
         ref_price = to_decimal(pos.current_stop_price or pos.entry_price)
         order, _ = broker.submit_order(
             idempotency_key=f"EOD_LIQ_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
@@ -619,9 +669,21 @@ class ScheduledDailyRunner:
       symbols: list[str] | None = None,
   ) -> dict[str, Any]:
     """Live 1m candle ingestion, validation, ORB calculation, breakout execution, and trailing stop management."""
+    with self._execution_lock:
+      return self._job_intraday_tick_locked(
+          now_utc=now_utc,
+          custom_bars_by_symbol=custom_bars_by_symbol,
+          symbols=symbols,
+      )
+
+  def _job_intraday_tick_locked(
+      self,
+      now_utc: datetime | None = None,
+      custom_bars_by_symbol: dict[str, list[CandleBar]] | None = None,
+      symbols: list[str] | None = None,
+  ) -> dict[str, Any]:
     start_perf = timemod.perf_counter()
     ts = now_utc or datetime.now(timezone.utc)
-    self.watchdog.record_tick(ts)
     dt_ist = to_ist(ts)
     session_date = dt_ist.strftime("%Y-%m-%d")
 
@@ -1051,6 +1113,12 @@ class ScheduledDailyRunner:
           logger.warning("Options runner tick failed: %s", opt_err)
           summary["options_tick"] = {"status": "ERROR", "error": str(opt_err)}
 
+      if summary["symbols_evaluated"] > 0 or (
+          isinstance(summary.get("options_tick"), dict)
+          and summary["options_tick"].get("status") not in (None, "NO_NIFTY_DATA", "ERROR")
+      ):
+        self.watchdog.record_tick(ts)
+
       return summary
 
   def _manage_open_option_position(
@@ -1164,6 +1232,21 @@ class ScheduledDailyRunner:
       expiry: str | None = None,
   ) -> dict[str, Any]:
     """Evaluates NIFTY options trend/ORB entry and manages active trailing-stop exits."""
+    with self._execution_lock:
+      return self._job_options_tick_locked(
+          now_utc=now_utc,
+          custom_nifty_bars=custom_nifty_bars,
+          option_ltp_override=option_ltp_override,
+          expiry=expiry,
+      )
+
+  def _job_options_tick_locked(
+      self,
+      now_utc: datetime | None = None,
+      custom_nifty_bars: list[CandleBar] | None = None,
+      option_ltp_override: Decimal | None = None,
+      expiry: str | None = None,
+  ) -> dict[str, Any]:
     ts = now_utc or datetime.now(timezone.utc)
     dt_ist = to_ist(ts)
     session_date = dt_ist.strftime("%Y-%m-%d")
@@ -1473,6 +1556,8 @@ class ScheduledDailyRunner:
 
   def job_reconcile_and_report(self, now_utc: datetime | None = None) -> dict[str, Any]:
     ts = now_utc or datetime.now(timezone.utc)
+    if not self.calendar.is_trading_day(ts):
+      return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": to_ist(ts).strftime("%Y-%m-%d")}
     session_date = to_ist(ts).strftime("%Y-%m-%d")
     with self.SessionLocal() as db:
       prof = self.config.strategy.risk_profiles[self.config.active_risk_profile]
@@ -1512,6 +1597,8 @@ class ScheduledDailyRunner:
     """Computes weekly surplus above the Rs. 20,000 compounding cap for withdrawal or SIP."""
     ts = now_utc or datetime.now(timezone.utc)
     session_date = to_ist(ts).strftime("%Y-%m-%d")
+    if not self.calendar.is_trading_day(ts):
+      return {"status": "SKIPPED_NON_TRADING_DAY", "session_date": session_date}
     if self.live_gateway is None or self.options_engine is None:
       return {"status": "SKIPPED_NO_LIVE_GATEWAY", "session_date": session_date}
     try:
@@ -1756,6 +1843,14 @@ class ScheduledDailyRunner:
   ) -> dict[str, Any]:
     """Executes queued ETF action at market open with zero lookahead."""
     assert_safe_execution_mode()
+    with self._execution_lock:
+      return self._execute_pending_etf_action_locked(now_utc=now_utc, open_prices=open_prices)
+
+  def _execute_pending_etf_action_locked(
+      self,
+      now_utc: datetime | None = None,
+      open_prices: dict[str, Decimal] | None = None,
+  ) -> dict[str, Any]:
 
     if not self.pending_etf_action:
       return {"status": "NO_PENDING_ACTION"}

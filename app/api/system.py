@@ -18,6 +18,7 @@ from app.api.deps import (
     _SessionLocal,
     _sor,
     require_api_key,
+    require_owner,
     set_runtime_execution_mode,
     to_decimal,
     PortfolioLedger,
@@ -34,17 +35,11 @@ class ExecutionModeRequest(BaseModel):
   confirmation: str | None = None
 
 
-@router.post("/system/execution-mode", dependencies=[Depends(require_api_key)])
+@router.post("/system/execution-mode", dependencies=[Depends(require_owner)])
 def switch_execution_mode(payload: ExecutionModeRequest, request: Request):
-  """Switches runtime execution mode between PAPER and LIVE_CASH."""
+  """Switches runtime execution mode between PAPER and LIVE_CASH (OWNER/operator only)."""
   target_mode = (payload.mode or "").strip().upper()
   if target_mode == "LIVE_CASH":
-    principal = getattr(request.state, "auth_principal", None)
-    if principal and principal.get("auth_type") == "jwt" and principal.get("role") != "OWNER":
-      raise HTTPException(
-          status_code=403,
-          detail="Non-owner accounts are restricted to PAPER mode.",
-      )
     if (payload.confirmation or "").strip() != "LIVE CASH":
       raise HTTPException(
           status_code=403,
@@ -83,32 +78,41 @@ def get_burnin_status():
           "kill_switch_active": _daily_runner.risk_engine.kill_switch_active}
 
 
-@router.post("/system/kill-switch/reset", dependencies=[Depends(require_api_key)])
+@router.post("/system/kill-switch/reset", dependencies=[Depends(require_owner)])
 def reset_kill_switch():
   """Resets the risk engine kill switch after operational verification."""
   _daily_runner.risk_engine.reset_kill_switch()
   if hasattr(_daily_runner, "watchdog") and _daily_runner.watchdog:
     _daily_runner.watchdog.is_stalled = False
     _daily_runner.watchdog.last_tick_time_utc = datetime.now(timezone.utc)
+  _worm_logger.append_entry(
+      event_type="KILL_SWITCH_RESET",
+      cl_ord_id=f"KSR_{int(datetime.now(timezone.utc).timestamp())}",
+      symbol="SYSTEM",
+      side="RESET",
+      quantity=0,
+      price="0.00",
+      reason="OPERATIONAL_RESET",
+  )
   return {
       "status": "RESET",
       "kill_switch_active": _daily_runner.risk_engine.kill_switch_active,
   }
 
 
-@router.post("/runner/start", dependencies=[Depends(require_api_key)])
+@router.post("/runner/start", dependencies=[Depends(require_owner)])
 def start_runner():
   _daily_runner.start()
   return {"status": "STARTED", "is_running": _daily_runner.is_running}
 
 
-@router.post("/runner/stop", dependencies=[Depends(require_api_key)])
+@router.post("/runner/stop", dependencies=[Depends(require_owner)])
 def stop_runner():
   _daily_runner.stop()
   return {"status": "STOPPED", "is_running": _daily_runner.is_running}
 
 
-@router.post("/runner/poller/enable", dependencies=[Depends(require_api_key)])
+@router.post("/runner/poller/enable", dependencies=[Depends(require_owner)])
 def enable_runner_poller():
   _daily_runner.enable_intraday_tick_job()
   return {
@@ -118,7 +122,7 @@ def enable_runner_poller():
   }
 
 
-@router.post("/runner/poller/disable", dependencies=[Depends(require_api_key)])
+@router.post("/runner/poller/disable", dependencies=[Depends(require_owner)])
 def disable_runner_poller():
   _daily_runner.disable_intraday_tick_job()
   return {
@@ -128,7 +132,7 @@ def disable_runner_poller():
   }
 
 
-@router.post("/runner/tick", dependencies=[Depends(require_api_key)])
+@router.post("/runner/tick", dependencies=[Depends(require_owner)])
 def trigger_runner_tick(symbols: str | None = None):
   sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
   summary = _daily_runner.job_intraday_tick(symbols=sym_list)
@@ -174,14 +178,14 @@ def get_strategy_drift_endpoint(
   return report.to_dict()
 
 
-@router.get("/compliance/audit-trail", dependencies=[Depends(require_api_key)])
+@router.get("/compliance/audit-trail", dependencies=[Depends(require_owner)])
 def get_compliance_audit_trail(limit: int = 20):
   stats = _worm_logger.get_stats()
   stats["recent_entries"] = _worm_logger.get_recent_entries(limit=limit)
   return stats
 
 
-@router.get("/compliance/drop-copy/status", dependencies=[Depends(require_api_key)])
+@router.get("/compliance/drop-copy/status", dependencies=[Depends(require_owner)])
 def get_compliance_drop_copy_status(limit: int = 20):
   stats = _drop_copy_feed.get_stats()
   stats["recent_messages"] = _drop_copy_feed.get_recent_messages(limit=limit)
@@ -243,9 +247,10 @@ def trigger_preflight_audit():
 @router.get("/dashboard/", response_class=HTMLResponse)
 def get_dashboard_html():
   base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-  dash_path = os.path.join(base, "dashboard/index.html")
-  if os.path.exists(dash_path):
-    with open(dash_path, "r", encoding="utf-8") as f:
-      html = f.read()
-    return HTMLResponse(content=html)
+  for rel in ("frontend/index.html", "dashboard/index.html"):
+    dash_path = os.path.join(base, rel)
+    if os.path.exists(dash_path):
+      with open(dash_path, "r", encoding="utf-8") as f:
+        html = f.read()
+      return HTMLResponse(content=html)
   return "<h1>AlphaTrade AI v2.0 Read-Only Dashboard</h1>"
