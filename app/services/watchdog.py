@@ -6,6 +6,7 @@ Trips the dead-man's switch if market ticks stall for longer than staleness_thre
 
 from datetime import datetime, time, timezone
 import logging
+import threading
 from typing import Any, Callable
 
 from app.core.clock import NSECalendar, to_ist
@@ -34,19 +35,23 @@ class FeedWatchdog:
     self.is_stalled: bool = False
     self.stall_event_count: int = 0
     self.last_alert_time_utc: datetime | None = None
+    self._lock = threading.Lock()
 
   def record_tick(self, tick_time_utc: datetime | None = None) -> None:
     """Invoked by the runner or data feeder whenever a valid market tick is processed."""
     ts = tick_time_utc or datetime.now(timezone.utc)
-    self.last_tick_time_utc = ts
-    if self.is_stalled:
-      logger.info("Watchdog: Feed recovered from stalled state at %s", ts.isoformat())
-      self.is_stalled = False
-      if self.on_recovery_callback:
-        try:
-          self.on_recovery_callback()
-        except Exception as e:
-          logger.warning("Error executing watchdog on_recovery_callback: %s", e)
+    should_notify_recovery = False
+    with self._lock:
+      self.last_tick_time_utc = ts
+      if self.is_stalled:
+        logger.info("Watchdog: Feed recovered from stalled state at %s", ts.isoformat())
+        self.is_stalled = False
+        should_notify_recovery = True
+    if should_notify_recovery and self.on_recovery_callback:
+      try:
+        self.on_recovery_callback()
+      except Exception as e:
+        logger.warning("Error executing watchdog on_recovery_callback: %s", e)
 
   def is_in_active_window(self, now_utc: datetime | None = None) -> bool:
     """Checks if current time is within active NSE trading window (09:15 - 15:30 IST on a trading day)."""
@@ -57,37 +62,82 @@ class FeedWatchdog:
     t = dt_ist.time()
     return time(9, 15) <= t < time(15, 30)
 
-  def check_health(self, now_utc: datetime | None = None) -> dict[str, Any]:
-    """Evaluates feed health against staleness threshold and triggers fail-closed actions if stalled."""
+  def _compute_elapsed_seconds(self, ts: datetime, last_tick: datetime | None) -> float:
+    if last_tick is None:
+      return float("inf")
+    dt_ist = to_ist(ts)
+    session_open_utc = dt_ist.replace(hour=9, minute=15, second=0, microsecond=0).astimezone(timezone.utc)
+    anchor = max(last_tick, session_open_utc)
+    return max(0.0, (ts - anchor).total_seconds())
+
+  def get_health_snapshot(self, now_utc: datetime | None = None) -> dict[str, Any]:
+    """Read-only feed health snapshot without mutating stall state or firing callbacks."""
     ts = now_utc or datetime.now(timezone.utc)
     active = self.is_in_active_window(ts)
-
+    with self._lock:
+      last_tick = self.last_tick_time_utc
+      stalled = self.is_stalled
     if not active:
       return {
           "status": "IDLE_OFF_HOURS",
           "is_healthy": True,
           "active_window": False,
           "seconds_since_last_tick": (
-              (ts - self.last_tick_time_utc).total_seconds() if self.last_tick_time_utc else None
+              (ts - last_tick).total_seconds() if last_tick else None
           ),
           "staleness_threshold_seconds": self.staleness_threshold_seconds,
-          "last_tick_time": self.last_tick_time_utc.isoformat() if self.last_tick_time_utc else None,
+          "last_tick_time": last_tick.isoformat() if last_tick else None,
+      }
+    elapsed = self._compute_elapsed_seconds(ts, last_tick)
+    is_stalled_now = stalled or elapsed > self.staleness_threshold_seconds
+    return {
+        "status": "FEED_STALLED" if is_stalled_now else "HEALTHY",
+        "is_healthy": not is_stalled_now,
+        "active_window": True,
+        "seconds_since_last_tick": (
+            round(elapsed, 2) if elapsed != float("inf") else 999999.0
+        ),
+        "staleness_threshold_seconds": self.staleness_threshold_seconds,
+        "last_tick_time": last_tick.isoformat() if last_tick else None,
+    }
+
+  def check_health(self, now_utc: datetime | None = None) -> dict[str, Any]:
+    """Evaluates feed health against staleness threshold and triggers fail-closed actions if stalled."""
+    ts = now_utc or datetime.now(timezone.utc)
+    active = self.is_in_active_window(ts)
+
+    if not active:
+      with self._lock:
+        last_tick = self.last_tick_time_utc
+      return {
+          "status": "IDLE_OFF_HOURS",
+          "is_healthy": True,
+          "active_window": False,
+          "seconds_since_last_tick": (
+              (ts - last_tick).total_seconds() if last_tick else None
+          ),
+          "staleness_threshold_seconds": self.staleness_threshold_seconds,
+          "last_tick_time": last_tick.isoformat() if last_tick else None,
       }
 
     # Within active trading window
-    if self.last_tick_time_utc is None:
-      elapsed = float("inf")
-    else:
-      elapsed = (ts - self.last_tick_time_utc).total_seconds()
+    should_trip = False
+    reason = ""
+    with self._lock:
+      last_tick = self.last_tick_time_utc
+      elapsed = self._compute_elapsed_seconds(ts, last_tick)
+      if elapsed > self.staleness_threshold_seconds:
+        if not self.is_stalled:
+          self.is_stalled = True
+          self.stall_event_count += 1
+          should_trip = True
+          reason = (
+              f"DEAD_MAN_SWITCH: Feed stalled! No market ticks received for {elapsed:.1f}s "
+              f"(threshold: {self.staleness_threshold_seconds}s) during active trading hours."
+          )
 
     if elapsed > self.staleness_threshold_seconds:
-      if not self.is_stalled:
-        self.is_stalled = True
-        self.stall_event_count += 1
-        reason = (
-            f"DEAD_MAN_SWITCH: Feed stalled! No market ticks received for {elapsed:.1f}s "
-            f"(threshold: {self.staleness_threshold_seconds}s) during active trading hours."
-        )
+      if should_trip:
         logger.error(reason)
 
         # Dispatch notification
@@ -114,7 +164,7 @@ class FeedWatchdog:
           "active_window": True,
           "seconds_since_last_tick": elapsed if elapsed != float("inf") else 999999.0,
           "staleness_threshold_seconds": self.staleness_threshold_seconds,
-          "last_tick_time": self.last_tick_time_utc.isoformat() if self.last_tick_time_utc else None,
+          "last_tick_time": last_tick.isoformat() if last_tick else None,
       }
 
     return {
@@ -123,5 +173,5 @@ class FeedWatchdog:
         "active_window": True,
         "seconds_since_last_tick": round(elapsed, 2),
         "staleness_threshold_seconds": self.staleness_threshold_seconds,
-        "last_tick_time": self.last_tick_time_utc.isoformat() if self.last_tick_time_utc else None,
+        "last_tick_time": last_tick.isoformat() if last_tick else None,
     }

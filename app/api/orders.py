@@ -108,13 +108,48 @@ def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_A
       ref_price = cached_bars[-1].close
     else:
       raise HTTPException(status_code=503, detail="Current market price unavailable; no exit submitted.")
+    pos_id = pos.position_id
+    pos_qty = pos.quantity
+
+  if is_live_mode_authorized() and _daily_runner.live_gateway:
+    is_nfo = _options_resolver.get_contract_by_symbol(sym_upper) is not None
+    live_req = BrokerOrderRequest(
+        symbol=sym_upper,
+        side="SELL",
+        quantity=pos_qty,
+        price=ref_price,
+        order_type="MARKET",
+        exchange="NFO" if is_nfo else "NSE",
+        product_type="INTRADAY" if is_nfo else "MIS",
+        idempotency_key=f"ASAP_EXIT_{pos_id}_{dt_ist.strftime('%H%M%S')}",
+    )
+    try:
+      live_resp = _daily_runner.live_gateway.place_order(live_req)
+    except Exception as e:
+      logger.warning(f"Error placing live exit order for {sym_upper}: {e}")
+      raise HTTPException(status_code=503, detail=f"Live broker exit failed for {sym_upper}: {e}") from e
+    if live_resp.status not in ("ACCEPTED", "FILLED"):
+      raise HTTPException(
+          status_code=502,
+          detail=f"Live broker rejected exit for {sym_upper}: {live_resp.status} ({live_resp.rejection_reason})",
+      )
+
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    broker = PaperBroker(
+        db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
+    )
+    broker.recover_state_after_restart()
+    pos = ledger.get_open_position_by_symbol(sym_upper)
+    if not pos:
+      return {"status": "NOT_FOUND", "message": f"No open position found for {sym_upper}"}
 
     order, _ = broker.submit_order(
-        idempotency_key=f"ASAP_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+        idempotency_key=f"ASAP_EXIT_{pos_id}_{dt_ist.strftime('%H%M%S')}",
         symbol=sym_upper,
         session_date=session_date,
         side="SELL",
-        quantity=pos.quantity,
+        quantity=pos_qty,
         reference_price=ref_price,
         timestamp_utc=now_utc,
     )
@@ -125,30 +160,13 @@ def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_A
         timestamp_utc=now_utc,
     )
 
-    if is_live_mode_authorized() and _daily_runner.live_gateway:
-      try:
-        is_nfo = _options_resolver.get_contract_by_symbol(sym_upper) is not None
-        live_req = BrokerOrderRequest(
-            symbol=sym_upper,
-            side="SELL",
-            quantity=pos.quantity,
-            price=ref_price,
-            order_type="MARKET",
-            exchange="NFO" if is_nfo else "NSE",
-            product_type="INTRADAY" if is_nfo else "MIS",
-            idempotency_key=f"ASAP_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
-        )
-        _daily_runner.live_gateway.place_order(live_req)
-      except Exception as e:
-        logger.warning(f"Error placing live exit order for {sym_upper}: {e}")
-
     reconciled, msg = ledger.reconcile()
     cash_bal = ledger.get_cash_balance()
 
     return {
         "status": "SUCCESS",
         "symbol": sym_upper,
-        "quantity": pos.quantity,
+        "quantity": pos_qty,
         "exit_price": str(fill.fill_price) if fill else str(ref_price),
         "realized_pnl_inr": str(pos.realized_pnl_inr),
         "new_cash_balance_inr": str(cash_bal),
@@ -173,51 +191,79 @@ def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
     )
     broker.recover_state_after_restart()
     open_positions = ledger.get_open_positions()
-
+    exit_targets: list[tuple[str, str, int, Decimal]] = []
     for pos in open_positions:
       cached_bars = _daily_runner.candle_cache.get_bars(pos.symbol)
       if not cached_bars:
         raise HTTPException(status_code=503, detail="Current market price unavailable; no exit submitted.")
-      ref_price = cached_bars[-1].close
+      exit_targets.append((pos.position_id, pos.symbol, pos.quantity, cached_bars[-1].close))
+
+  approved_targets: list[tuple[str, str, int, Decimal]] = []
+  failed_symbols: list[str] = []
+  live_active = is_live_mode_authorized() and _daily_runner.live_gateway is not None
+  for pos_id, sym, qty, ref_price in exit_targets:
+    if live_active:
+      is_nfo = _options_resolver.get_contract_by_symbol(sym) is not None
+      live_req = BrokerOrderRequest(
+          symbol=sym,
+          side="SELL",
+          quantity=qty,
+          price=ref_price,
+          order_type="MARKET",
+          exchange="NFO" if is_nfo else "NSE",
+          product_type="INTRADAY" if is_nfo else "MIS",
+          idempotency_key=f"ASAP_EXIT_ALL_{pos_id}_{dt_ist.strftime('%H%M%S')}",
+      )
+      try:
+        live_resp = _daily_runner.live_gateway.place_order(live_req)
+        if live_resp.status not in ("ACCEPTED", "FILLED"):
+          logger.warning(f"Live exit-all rejected for {sym}: {live_resp.status} ({live_resp.rejection_reason})")
+          failed_symbols.append(sym)
+          continue
+      except Exception as e:
+        logger.warning(f"Error in live exit-all for {sym}: {e}")
+        failed_symbols.append(sym)
+        continue
+    approved_targets.append((pos_id, sym, qty, ref_price))
+
+  if live_active and failed_symbols and not approved_targets:
+    raise HTTPException(
+        status_code=502,
+        detail=f"Live broker exit-all failed for: {', '.join(failed_symbols)}",
+    )
+
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital)
+    broker = PaperBroker(
+        db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
+    )
+    broker.recover_state_after_restart()
+    for pos_id, sym, qty, ref_price in approved_targets:
+      pos = ledger.get_open_position_by_symbol(sym)
+      if not pos:
+        continue
       order, _ = broker.submit_order(
-          idempotency_key=f"ASAP_EXIT_ALL_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
-          symbol=pos.symbol,
+          idempotency_key=f"ASAP_EXIT_ALL_{pos_id}_{dt_ist.strftime('%H%M%S')}",
+          symbol=sym,
           session_date=session_date,
           side="SELL",
-          quantity=pos.quantity,
+          quantity=qty,
           reference_price=ref_price,
           timestamp_utc=now_utc,
       )
       order.reason = reason
       fill = broker.execute_fill_on_bar(order, bar_open_price=ref_price, timestamp_utc=now_utc)
-
-      if is_live_mode_authorized() and _daily_runner.live_gateway:
-        try:
-          is_nfo = _options_resolver.get_contract_by_symbol(pos.symbol) is not None
-          live_req = BrokerOrderRequest(
-              symbol=pos.symbol,
-              side="SELL",
-              quantity=pos.quantity,
-              price=ref_price,
-              order_type="MARKET",
-              exchange="NFO" if is_nfo else "NSE",
-              product_type="INTRADAY" if is_nfo else "MIS",
-              idempotency_key=f"ASAP_EXIT_ALL_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
-          )
-          _daily_runner.live_gateway.place_order(live_req)
-        except Exception as e:
-          logger.warning(f"Error in live exit-all for {pos.symbol}: {e}")
-
       results.append({
-          "symbol": pos.symbol,
+          "symbol": sym,
           "exit_price": str(fill.fill_price) if fill else str(ref_price),
           "realized_pnl_inr": str(pos.realized_pnl_inr),
       })
 
     cash_bal = ledger.get_cash_balance()
     return {
-        "status": "SUCCESS",
+        "status": "SUCCESS" if not failed_symbols else "PARTIAL",
         "positions_closed": results,
+        "failed_symbols": failed_symbols,
         "total_closed": len(results),
         "available_cash_inr": str(cash_bal),
         "freed_for_next_trade": True,
@@ -227,17 +273,20 @@ def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
 @router.get("/portfolio", dependencies=[Depends(require_api_key)])
 def get_portfolio():
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  rms = None
+  if is_live_mode_authorized():
+    if _daily_runner.live_gateway is None:
+      raise HTTPException(status_code=503, detail="Live broker gateway unavailable.")
+    try:
+      rms = _daily_runner.live_gateway.get_margins()
+    except Exception as exc:
+      raise HTTPException(status_code=503, detail="Live broker balance unavailable.") from exc
+
   with _SessionLocal() as db:
     ledger = PortfolioLedger(db, prof.reference_capital)
     unrealized = ledger.get_daily_unrealized_pnl()
 
-    if is_live_mode_authorized():
-      if _daily_runner.live_gateway is None:
-        raise HTTPException(status_code=503, detail="Live broker gateway unavailable.")
-      try:
-        rms = _daily_runner.live_gateway.get_margins()
-      except Exception as exc:
-        raise HTTPException(status_code=503, detail="Live broker balance unavailable.") from exc
+    if rms is not None:
       return {
           "starting_capital_inr": str(prof.reference_capital),
           "cash_balance_inr": str(rms.available_cash),

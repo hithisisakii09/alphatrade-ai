@@ -31,16 +31,33 @@ class NSECalendar:
   """Versioned NSE trading calendar handling holidays, weekends, and special sessions."""
 
   def __init__(self, calendar_path: str | None = None):
+    self.holidays: set[str] = set()
+    self.special_sessions: dict[str, dict] = {}
     if calendar_path is None:
       base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-      calendar_path = os.path.join(base, "config/calendar/nse_calendar_2026.json")
-    with open(calendar_path, "r") as f:
-      data = json.load(f)
+      cal_dir = os.path.join(base, "config", "calendar")
+      cal_files = sorted(
+          os.path.join(cal_dir, f)
+          for f in os.listdir(cal_dir)
+          if f.startswith("nse_calendar_") and f.endswith(".json")
+      )
+      if not cal_files:
+        cal_files = [os.path.join(cal_dir, "nse_calendar_2026.json")]
+    else:
+      cal_files = [calendar_path]
+
+    data: dict = {}
+    for path in cal_files:
+      with open(path, "r") as f:
+        year_data = json.load(f)
+      data = year_data
+      for k, v in year_data.items():
+        if k == "holidays" or k.startswith("holidays_"):
+          self.holidays.update(v or [])
+      for s in year_data.get("special_sessions", []):
+        self.special_sessions[s["date"]] = s
+
     self.version: str = data["version"]
-    self.holidays: set[str] = set(data.get("holidays_2026", []))
-    self.special_sessions: dict[str, dict] = {
-        s["date"]: s for s in data.get("special_sessions", [])
-    }
     self.regular_open = time.fromisoformat(data["regular_session"]["open"])
     self.regular_close = time.fromisoformat(data["regular_session"]["close"])
     self.orb_start = time.fromisoformat(data["orb_window"]["start"])

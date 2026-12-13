@@ -7,7 +7,7 @@ class LiveTradingProhibitedError(RuntimeError):
   """Raised when any component attempts to initialize or execute in LIVE mode without proper authorization."""
 
 
-class LiveTradingUnauthorizedError(RuntimeError):
+class LiveTradingUnauthorizedError(LiveTradingProhibitedError):
   """Raised when live trading is attempted without strict two-factor environment authorization."""
 
 
@@ -55,6 +55,7 @@ def is_live_mode_authorized() -> bool:
 
 def assert_safe_execution_mode(mode: str | None = None) -> str:
   """Verifies that the execution mode is valid: PAPER (by default) or LIVE (if two-factor authorized)."""
-  if is_live_mode_authorized():
-    return assert_live_mode_authorized(mode)
-  return assert_paper_mode(mode)
+  effective_mode = (mode or os.environ.get("ALPHATRADE_EXECUTION_MODE", "PAPER")).strip().upper()
+  if effective_mode == "PAPER":
+    return "PAPER"
+  return assert_live_mode_authorized(effective_mode)

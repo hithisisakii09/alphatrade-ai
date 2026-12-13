@@ -13,6 +13,8 @@ import os
 import httpx
 from typing import Any
 
+from app.core.clock import to_ist
+
 logger = logging.getLogger(__name__)
 
 SCRIP_MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
@@ -125,8 +127,8 @@ class AngelOptionChainResolver:
       except ValueError:
         return datetime.max
 
-    now = datetime.now()
-    valid = [e for e in expiries if _parse_exp(e).date() >= now.date()]
+    ist_today = to_ist(datetime.now(timezone.utc)).date()
+    valid = [e for e in expiries if _parse_exp(e).date() >= ist_today]
     if not valid:
       return sorted(list(expiries), key=_parse_exp)[0]
     return sorted(valid, key=_parse_exp)[0]

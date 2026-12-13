@@ -31,7 +31,7 @@ def get_health():
   runner = _runtime.get("_daily_runner")
   cfg = _runtime.get("_cfg")
   if runner is not None and getattr(runner, "watchdog", None) is not None:
-    watchdog_health = runner.watchdog.check_health()
+    watchdog_health = runner.watchdog.get_health_snapshot()
   else:
     watchdog_health = {"status": "INITIALIZING", "is_healthy": True, "active_window": False}
   mode = os.environ.get(

@@ -7,6 +7,7 @@ from fastapi import Depends, APIRouter, HTTPException
 from app.core.database import MarketCandleRecord
 from app.api.deps import (
     _cfg,
+    _daily_runner,
     _SessionLocal,
     round_paise,
     to_decimal,
@@ -38,7 +39,7 @@ def get_risk_status():
         "deployed_exposure_inr": str(ledger.get_deployed_exposure()),
         "ledger_reconciled": reconciled,
         "reconciliation_status": msg,
-        "kill_switch_active": not reconciled,
+        "kill_switch_active": bool(not reconciled or _daily_runner.risk_engine.kill_switch_active),
     }
 
 

@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Any
 import uuid
 import logging
+import sqlite3
 from app.core.database import Session
 from app.core.database import FillRecord, OrderRecord, PositionRecord
 from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
@@ -93,8 +94,26 @@ class PaperBroker:
         created_at_utc=timestamp_utc,
         updated_at_utc=timestamp_utc,
     )
-    self.db.add(order)
-    self.db.flush()
+    try:
+      self.db.add(order)
+      self.db.flush()
+    except sqlite3.IntegrityError:
+      self.db.rollback()
+      existing = (
+          self.db.query(OrderRecord).filter(OrderRecord.idempotency_key == idempotency_key).first()
+      )
+      if existing is not None:
+        return existing, False
+      raise
+    except Exception as exc:
+      if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
+        self.db.rollback()
+        existing = (
+            self.db.query(OrderRecord).filter(OrderRecord.idempotency_key == idempotency_key).first()
+        )
+        if existing is not None:
+          return existing, False
+      raise
 
     if quantity <= 0:
       self.transition_order(order, "REJECTED", timestamp_utc, reason="INVALID_ZERO_OR_NEGATIVE_QTY")
@@ -141,6 +160,18 @@ class PaperBroker:
     cost_bd = self.cost_engine.compute_leg_costs(
         order.side, exec_qty, raw_p, custom_slippage_pct=custom_slippage_pct
     )
+
+    if order.side == "BUY":
+      required_cash = cost_bd.turnover_inr + cost_bd.total_fees_inr
+      if self.ledger.get_cash_balance() < required_cash:
+        self.transition_order(
+            order,
+            "REJECTED" if order.filled_qty == 0 else "EXPIRED",
+            timestamp_utc,
+            "INSUFFICIENT_CASH",
+        )
+        self.db.commit()
+        return None
 
     fill = FillRecord(
         fill_id=f"FIL_{uuid.uuid4().hex[:12]}",
@@ -277,19 +308,32 @@ class PaperBroker:
     pos = self.ledger.get_open_position_by_symbol(order.symbol)
     if pos is None:
       raise RuntimeError(f"Cannot process SELL fill for {order.symbol}: no open position found")
-    gross_pnl = (to_decimal(fill.fill_price) - to_decimal(pos.entry_price)) * Decimal(fill.quantity)
-    total_fees = to_decimal(pos.entry_fees_inr) + to_decimal(fill.total_fees_inr)
-    net_pnl = round_paise(gross_pnl - total_fees)
+    orig_qty = int(pos.quantity)
+    sell_qty = min(orig_qty, int(fill.quantity))
+    prorated_entry_fees = (
+        round_paise(to_decimal(pos.entry_fees_inr) * Decimal(sell_qty) / Decimal(orig_qty))
+        if orig_qty > 0
+        else Decimal("0.00")
+    )
+    gross_pnl = (to_decimal(fill.fill_price) - to_decimal(pos.entry_price)) * Decimal(sell_qty)
+    leg_net_pnl = round_paise(gross_pnl - prorated_entry_fees - to_decimal(fill.total_fees_inr))
 
-    pos.exit_price = fill.fill_price
-    pos.exit_fees_inr = fill.total_fees_inr
-    pos.realized_pnl_inr = net_pnl
-    pos.unrealized_pnl_inr = Decimal("0.00")
-    pos.status = "CLOSED"
-    pos.exit_reason = order.reason or "STRATEGY_EXIT"
-    pos.closed_at_utc = fill.timestamp_utc
-    self.db.flush()
-    self.ledger.register_closed_position(pos)
+    pos.realized_pnl_inr = round_paise(to_decimal(pos.realized_pnl_inr) + leg_net_pnl)
+    pos.exit_fees_inr = round_paise(to_decimal(pos.exit_fees_inr) + to_decimal(fill.total_fees_inr))
+    pos.entry_fees_inr = round_paise(max(Decimal("0.00"), to_decimal(pos.entry_fees_inr) - prorated_entry_fees))
+    remaining_qty = orig_qty - sell_qty
+
+    if remaining_qty <= 0:
+      pos.exit_price = fill.fill_price
+      pos.unrealized_pnl_inr = Decimal("0.00")
+      pos.status = "CLOSED"
+      pos.exit_reason = order.reason or "STRATEGY_EXIT"
+      pos.closed_at_utc = fill.timestamp_utc
+      self.db.flush()
+      self.ledger.register_closed_position(pos)
+    else:
+      pos.quantity = remaining_qty
+      self.db.flush()
     return pos
 
   def recover_state_after_restart(self) -> dict[str, PositionRecord]:
