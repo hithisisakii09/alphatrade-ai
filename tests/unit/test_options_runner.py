@@ -329,7 +329,7 @@ def test_find_budget_option_enforces_min_premium_and_weekly_sweep(monkeypatch, t
   engine = NiftyOptionsMomentumEngine(resolver=resolver)
   runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False, options_engine=engine, options_resolver=resolver, enable_options_runner=True)
   runner.live_gateway = gw
-  sweep = runner.job_weekly_sweep()
+  sweep = runner.job_weekly_sweep(now_utc=ist_datetime(2026, 12, 11, 15, 20))
   assert sweep["status"] == "SWEEP_COMPUTED"
   assert Decimal(sweep["locked_trading_budget_inr"]) == Decimal("20000.00")
   assert Decimal(sweep["weekly_withdrawable_surplus_inr"]) == Decimal("3450.00")

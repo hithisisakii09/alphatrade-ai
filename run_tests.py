@@ -78,9 +78,19 @@ class _MonkeyPatch:
 
 
 def run_all() -> int:
+  from fastapi import Request
   from app.main import app
   from app.api.deps import require_api_key
-  app.dependency_overrides[require_api_key] = lambda: None
+
+  def _legacy_test_principal(request: Request) -> None:
+    request.state.auth_principal = {
+        "auth_type": "api_key",
+        "role": "OPERATOR",
+        "user_id": None,
+        "email": None,
+    }
+
+  app.dependency_overrides[require_api_key] = _legacy_test_principal
   suites = [
       ("unit/test_core_and_indicators.py", [
           t_core.test_decimal_rejects_binary_float,

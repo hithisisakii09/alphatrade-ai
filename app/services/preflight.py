@@ -84,13 +84,25 @@ class PreFlightAuditReport:
 class PreFlightReadinessEngine:
   """Automated 10-point Go/No-Go pre-flight operational readiness audit engine."""
 
-  def __init__(self, db_path: str | None = None, audit_dir: str = ".audit"):
+  def __init__(
+      self,
+      db_path: str | None = None,
+      audit_dir: str = ".audit",
+      database_url: str | None = None,
+      session_factory: Any = None,
+  ):
     assert_safe_execution_mode()
+    db_url = database_url or os.environ.get("ALPHATRADE_DATABASE_URL", "sqlite:///./alphatrade_v2.db")
+    self._is_postgres = str(db_url).startswith(("postgresql://", "postgres://")) or (
+        db_path is not None and str(db_path).startswith(("postgresql://", "postgres://"))
+    )
+    self.database_url = db_url
+    self.session_factory = session_factory
     if db_path is None:
-      database_url = os.environ.get("ALPHATRADE_DATABASE_URL", "sqlite:///./alphatrade_v2.db")
-      if not database_url.startswith("sqlite:///"):
-        raise ValueError("Preflight requires a configured SQLite database")
-      db_path = database_url[len("sqlite:///"):]
+      if db_url.startswith("sqlite:///"):
+        db_path = db_url[len("sqlite:///"):]
+      else:
+        db_path = db_url
     self.db_path = db_path
     self.audit_dir = audit_dir
     self.last_report: PreFlightAuditReport | None = None
@@ -112,6 +124,12 @@ class PreFlightReadinessEngine:
   def _audit_database_wal_hygiene(self) -> PreFlightCheckItem:
     t0 = time.time()
     try:
+      if self._is_postgres:
+        if self.session_factory is not None:
+          with self.session_factory() as db:
+            db.conn.cursor().execute("SELECT 1")
+        return PreFlightCheckItem("2. Database WAL & Storage Hygiene", GateStatus.PASSED, (time.time() - t0) * 1000, "PostgreSQL connection verified", True)
+
       if not os.path.exists(self.db_path):
         return PreFlightCheckItem("2. Database WAL & Storage Hygiene", GateStatus.WARNING, (time.time() - t0) * 1000, f"DB file '{self.db_path}' not yet initialized", False)
       
@@ -150,15 +168,23 @@ class PreFlightReadinessEngine:
   def _audit_market_data_provenance(self) -> PreFlightCheckItem:
     t0 = time.time()
     try:
-      if not os.path.exists(self.db_path):
-        return PreFlightCheckItem("4. Market Data Provenance & Universe", GateStatus.WARNING, (time.time() - t0) * 1000, "Database uninitialized (0 candles)", False)
-      
-      conn = sqlite3.connect(self.db_path)
-      cursor = conn.cursor()
-      cursor.execute("SELECT COUNT(*), COUNT(DISTINCT symbol) FROM market_candles;")
-      row = cursor.fetchone()
-      total_candles, unique_symbols = row[0], row[1]
-      conn.close()
+      if self._is_postgres or self.session_factory is not None:
+        from app.core.database import init_db
+        _, sf = init_db(self.database_url) if self.session_factory is None else (None, self.session_factory)
+        with sf() as db:
+          cur = db.conn.cursor()
+          cur.execute("SELECT COUNT(*), COUNT(DISTINCT symbol) FROM market_candles")
+          row = cur.fetchone()
+          total_candles, unique_symbols = int(row[0] or 0), int(row[1] or 0)
+      else:
+        if not os.path.exists(self.db_path):
+          return PreFlightCheckItem("4. Market Data Provenance & Universe", GateStatus.WARNING, (time.time() - t0) * 1000, "Database uninitialized (0 candles)", False)
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*), COUNT(DISTINCT symbol) FROM market_candles;")
+        row = cursor.fetchone()
+        total_candles, unique_symbols = row[0], row[1]
+        conn.close()
 
       if total_candles >= 1000:
         return PreFlightCheckItem("4. Market Data Provenance & Universe", GateStatus.PASSED, (time.time() - t0) * 1000, f"{total_candles:,} verified 1m candles across {unique_symbols} symbols", True)

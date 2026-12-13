@@ -69,7 +69,7 @@ def get_portfolio_var_endpoint(
         holdings[p.symbol] = holdings.get(p.symbol, Decimal("0")) + notional
 
     db_file = _cfg.database_url.replace("sqlite:///", "")
-    engine = PortfolioVaREngine(db_file)
+    engine = PortfolioVaREngine(db_file, session_factory=_SessionLocal)
     report = engine.compute_portfolio_risk(
         holdings=holdings,
         total_equity_inr=total_eq,
@@ -119,7 +119,7 @@ def get_risk_allocation_endpoint(
 ):
   sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
   db_file = _cfg.database_url.replace("sqlite:///", "")
-  allocator = RiskParityAllocator(db_path=db_file)
+  allocator = RiskParityAllocator(db_path=db_file, session_factory=_SessionLocal)
 
   with _SessionLocal() as session:
     prices: dict[str, Decimal] = {}

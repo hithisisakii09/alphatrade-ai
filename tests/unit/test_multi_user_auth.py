@@ -99,6 +99,7 @@ def test_multi_user_registration_vault_and_owner_live_guard(monkeypatch):
 
   _, TestSessionLocal = init_db("sqlite:///:memory:")
   monkeypatch.delitem(app.dependency_overrides, deps.require_api_key, raising=False)
+  monkeypatch.delitem(app.dependency_overrides, deps.require_owner, raising=False)
   monkeypatch.setattr(deps, "_SessionLocal", TestSessionLocal)
   import app.api.auth as auth_mod
   monkeypatch.setattr(auth_mod, "_SessionLocal", TestSessionLocal)
@@ -111,8 +112,12 @@ def test_multi_user_registration_vault_and_owner_live_guard(monkeypatch):
   assert r_user.json()["role"] == "USER"
   assert r_user.json()["execution_mode"] == "PAPER"
 
-  # 2. Register OWNER (matches ALPHATRADE_OWNER_EMAIL)
-  r_owner = client.post("/auth/register", json={"email": "OWNER@alphatrade.in", "password": "OwnerPass123!"})
+  # 2. Register OWNER (matches ALPHATRADE_OWNER_EMAIL + bootstrap secret)
+  r_owner = client.post(
+      "/auth/register",
+      headers={"X-Bootstrap-Secret": "legacy_operator_key"},
+      json={"email": "OWNER@alphatrade.in", "password": "OwnerPass123!"},
+  )
   assert r_owner.status_code == 201
   assert r_owner.json()["role"] == "OWNER"
 
@@ -148,7 +153,10 @@ def test_multi_user_registration_vault_and_owner_live_guard(monkeypatch):
       json={"mode": "LIVE_CASH", "confirmation": "LIVE CASH"},
   )
   assert live_attempt.status_code == 403
-  assert "Non-owner accounts are restricted to PAPER mode" in live_attempt.json()["detail"]
+  assert (
+      "Owner or operator privileges" in live_attempt.json()["detail"]
+      or "Non-owner accounts are restricted to PAPER mode" in live_attempt.json()["detail"]
+  )
 
   # 5. OWNER passes the role check (reaches runtime execution-mode switch)
   login_owner = client.post("/auth/login", json={"email": "owner@alphatrade.in", "password": "OwnerPass123!"})

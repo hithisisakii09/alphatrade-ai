@@ -1,6 +1,7 @@
 """Multi-user authentication and encrypted Angel One credential vault router."""
 
 import os
+import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
@@ -35,14 +36,19 @@ class BrokerCredentialsRequest(BaseModel):
   broker: str = "ANGEL_ONE"
 
 
+_DUMMY_PASSWORD_HASH = hash_password("alphatrade-timing-dummy-password")
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-def register_user(payload: RegisterRequest):
-  """Register a new user in PAPER mode; OWNER role is restricted to ALPHATRADE_OWNER_EMAIL."""
+def register_user(payload: RegisterRequest, request: Request):
+  """Register a new user in PAPER mode; OWNER role requires ALPHATRADE_OWNER_EMAIL + bootstrap secret."""
   email_norm = (payload.email or "").strip().lower()
   if "@" not in email_norm or len(email_norm) < 5:
     raise HTTPException(status_code=400, detail="Valid email address is required.")
   if not payload.password or len(payload.password) < 8:
     raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
+  if len(payload.password) > 128:
+    raise HTTPException(status_code=400, detail="Password must be at most 128 characters.")
 
   with _SessionLocal() as db:
     existing = db.query(UserRecord).filter(UserRecord.email == email_norm).first()
@@ -50,8 +56,20 @@ def register_user(payload: RegisterRequest):
       raise HTTPException(status_code=409, detail="An account with this email already exists.")
 
     owner_email = os.environ.get("ALPHATRADE_OWNER_EMAIL", "").strip().lower()
+    expected_bootstrap = os.environ.get("ALPHATRADE_API_KEY", "").strip()
+    supplied_bootstrap = (
+        request.headers.get("X-Bootstrap-Secret")
+        or request.headers.get("X-API-Key")
+        or ""
+    ).strip()
     assigned_role = "USER"
-    if owner_email and email_norm == owner_email:
+    if (
+        owner_email
+        and email_norm == owner_email
+        and expected_bootstrap
+        and supplied_bootstrap
+        and secrets.compare_digest(supplied_bootstrap.encode(), expected_bootstrap.encode())
+    ):
       existing_owner = db.query(UserRecord).filter(UserRecord.role == "OWNER").first()
       if existing_owner is None:
         assigned_role = "OWNER"
@@ -78,11 +96,15 @@ def register_user(payload: RegisterRequest):
 def login_user(payload: LoginRequest):
   """Authenticate user credentials and issue a signed HS256 JWT."""
   email_norm = (payload.email or "").strip().lower()
+  pwd = payload.password or ""
+  if len(pwd) > 128:
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
   with _SessionLocal() as db:
     user = db.query(UserRecord).filter(UserRecord.email == email_norm).first()
     if user is None or not getattr(user, "is_active", True):
+      verify_password(pwd, _DUMMY_PASSWORD_HASH)
       raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
-    if not verify_password(payload.password or "", user.password_hash):
+    if not verify_password(pwd, user.password_hash):
       raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
 
     try:

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import logging
 import os
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.database import MarketCandleRecord
 from app.api.deps import (
@@ -17,6 +17,8 @@ from app.api.deps import (
     _shadow_reconciler,
     _sor,
     require_api_key,
+    require_owner,
+    get_tenant_user_id,
     is_live_mode_authorized,
     round_paise,
     to_decimal,
@@ -36,9 +38,13 @@ router = APIRouter(tags=["Orders & Execution"])
 
 
 @router.get("/orders", dependencies=[Depends(require_api_key)])
-def get_orders():
+def get_orders(request: Request):
+  tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
-    orders = db.query(OrderRecord).order_by(OrderRecord.id.desc()).limit(100).all()
+    q = db.query(OrderRecord)
+    if tenant_uid is not None:
+      q = q.filter(OrderRecord.user_id == tenant_uid)
+    orders = q.order_by(OrderRecord.id.desc()).limit(100).all()
     return {
         "orders": [
             {
@@ -58,9 +64,13 @@ def get_orders():
 
 
 @router.get("/positions", dependencies=[Depends(require_api_key)])
-def get_positions():
+def get_positions(request: Request):
+  tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
-    positions = db.query(PositionRecord).order_by(PositionRecord.id.desc()).limit(100).all()
+    q = db.query(PositionRecord)
+    if tenant_uid is not None:
+      q = q.filter(PositionRecord.user_id == tenant_uid)
+    positions = q.order_by(PositionRecord.id.desc()).limit(100).all()
     return {
         "positions": [
             {
@@ -84,7 +94,7 @@ def get_positions():
     }
 
 
-@router.post("/positions/{symbol}/exit", dependencies=[Depends(require_api_key)])
+@router.post("/positions/{symbol}/exit", dependencies=[Depends(require_owner)])
 def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_ASAP"):
   """Autonomously closes an open position at latest market price, immediately credits wallet margin, and allows cycling to the next trade."""
   sym_upper = symbol.strip().upper()
@@ -175,7 +185,7 @@ def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_A
     }
 
 
-@router.post("/positions/exit-all", dependencies=[Depends(require_api_key)])
+@router.post("/positions/exit-all", dependencies=[Depends(require_owner)])
 def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
   """Autonomously closes all open positions at market price to immediately free 100% of capital for new trades."""
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
@@ -271,10 +281,11 @@ def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
 
 
 @router.get("/portfolio", dependencies=[Depends(require_api_key)])
-def get_portfolio():
+def get_portfolio(request: Request):
+  tenant_uid = get_tenant_user_id(request)
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   rms = None
-  if is_live_mode_authorized():
+  if is_live_mode_authorized() and tenant_uid is None:
     if _daily_runner.live_gateway is None:
       raise HTTPException(status_code=503, detail="Live broker gateway unavailable.")
     try:
@@ -283,7 +294,7 @@ def get_portfolio():
       raise HTTPException(status_code=503, detail="Live broker balance unavailable.") from exc
 
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
     unrealized = ledger.get_daily_unrealized_pnl()
 
     if rms is not None:
@@ -315,16 +326,19 @@ def get_portfolio():
 
 
 @router.get("/portfolio/summary", dependencies=[Depends(require_api_key)])
-def get_portfolio_summary():
-  return get_portfolio()
+def get_portfolio_summary(request: Request):
+  return get_portfolio(request)
 
 
 @router.get("/portfolio/snapshots", dependencies=[Depends(require_api_key)])
-def get_portfolio_snapshots(limit: int = 150):
+def get_portfolio_snapshots(request: Request, limit: int = 150):
+  tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
+    q = db.query(PortfolioSnapshotRecord)
+    if tenant_uid is not None:
+      q = q.filter(PortfolioSnapshotRecord.user_id == tenant_uid)
     snaps = (
-        db.query(PortfolioSnapshotRecord)
-        .order_by(PortfolioSnapshotRecord.id.desc())
+        q.order_by(PortfolioSnapshotRecord.id.desc())
         .limit(limit)
         .all()
     )

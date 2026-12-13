@@ -2063,8 +2063,8 @@
   <script>
     // Rebuild display markup using a strict tag/attribute allowlist. API strings
     // never become executable DOM, event handlers, URLs, or arbitrary attributes.
-    const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON SVG G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
-    const displayAttrs = new Set('class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox x y x1 y1 x2 y2 width height d points fill stroke stroke-width text-anchor dominant-baseline font-size opacity'.split(' '));
+    const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON CODE SVG DEFS LINEARGRADIENT STOP G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
+    const displayAttrs = new Set('id class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox x y x1 y1 x2 y2 cx cy r offset stop-color stop-opacity width height d points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin text-anchor dominant-baseline font-size opacity'.split(' '));
     Object.defineProperty(Element.prototype, 'safeContent', {
       set(markup) {
         const context = this.tagName.toLowerCase();
@@ -2086,7 +2086,8 @@
               const svg = insideSvg || child.tagName.toUpperCase() === 'SVG';
               const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', child.tagName.toLowerCase()) : document.createElement(child.tagName.toLowerCase());
               for (const attr of child.attributes) {
-                if (displayAttrs.has(attr.name) && !/url\s*\(|javascript:/i.test(attr.value)) node.setAttribute(attr.name, attr.value);
+                const isSafeInternalUrl = attr.name === 'fill' && /^url\(#[\w-]+\)$/i.test(attr.value.trim());
+                if (displayAttrs.has(attr.name) && (isSafeInternalUrl || !/url\s*\(|javascript:/i.test(attr.value))) node.setAttribute(attr.name, attr.value);
               }
               for (const property of child.style) {
                 const value = child.style.getPropertyValue(property);
@@ -2601,7 +2602,11 @@
           signal: controller.signal,
         });
         if (resp.status === 401) {
+          sessionStorage.removeItem('ALPHATRADE_JWT');
+          applyUserRoleConstraints(null);
           updateAuthBadge(true);
+          setElText('sync-status', 'Sign in to load portfolio & orders');
+          clearSkeletons();
           return null;
         }
         if (!resp.ok) return null;
@@ -2623,7 +2628,11 @@
           body: body !== undefined ? JSON.stringify(body) : undefined,
         });
         if (resp.status === 401) {
+          sessionStorage.removeItem('ALPHATRADE_JWT');
+          applyUserRoleConstraints(null);
           updateAuthBadge(true);
+          setElText('sync-status', 'Sign in to load portfolio & orders');
+          clearSkeletons();
           return null;
         }
         if (getStoredApiKey()) updateAuthBadge(false);
@@ -2733,6 +2742,7 @@
         // Do not fire authenticated endpoints before login
         if (!_hasAuthCredentials()) {
           setElText('sync-status', 'Sign in to load portfolio & orders');
+          clearSkeletons();
           return;
         }
 
@@ -4325,9 +4335,11 @@
     // Auto-refresh every 5 seconds (paused while auth modal is open)
     setInterval(() => refreshAllData(false), 5000);
     // Initial fetch on load (apply subtle shimmer until first response)
-    document.querySelectorAll('.kpi-grid .card .val').forEach(el => {
-      if (el.textContent.trim() === '—' || el.textContent.trim() === '--') el.classList.add('skeleton');
-    });
+    if (_hasAuthCredentials()) {
+      document.querySelectorAll('.kpi-grid .card .val').forEach(el => {
+        if (el.textContent.trim() === '—' || el.textContent.trim() === '--') el.classList.add('skeleton');
+      });
+    }
     updateTabIndicator();
     refreshAllData(true);
     if (_hasAuthCredentials()) {

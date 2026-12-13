@@ -29,8 +29,18 @@ def default_paper_test_environment(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def authorized_legacy_api_tests():
+    from fastapi import Request
     from app.main import app
     from app.api.deps import require_api_key
-    app.dependency_overrides[require_api_key] = lambda: None
+
+    def _legacy_test_principal(request: Request) -> None:
+        request.state.auth_principal = {
+            "auth_type": "api_key",
+            "role": "OPERATOR",
+            "user_id": None,
+            "email": None,
+        }
+
+    app.dependency_overrides[require_api_key] = _legacy_test_principal
     yield
     app.dependency_overrides.pop(require_api_key, None)

@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from typing import Any
 
-from fastapi import HTTPException, Request, Security, status
+from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader
 
 from app.core.clock import NSECalendar, to_ist
@@ -133,6 +133,28 @@ def require_api_key(request: Request, api_key: str | None = Security(_api_key_he
   )
 
 
+def require_owner(request: Request, _: None = Depends(require_api_key)) -> dict[str, Any]:
+  """Allow only operator X-API-Key/Bearer or OWNER JWTs; return 403 for USER JWTs."""
+  principal = getattr(request.state, "auth_principal", None)
+  if principal is None or (
+      principal.get("auth_type") != "api_key" and principal.get("role") != "OWNER"
+  ):
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Owner or operator privileges are required for this operation.",
+    )
+  return principal
+
+
+def get_tenant_user_id(request: Request) -> int | None:
+  """Returns user_id for non-owner USER JWTs so queries are strictly tenant-scoped."""
+  principal = getattr(request.state, "auth_principal", None)
+  if principal and principal.get("auth_type") == "jwt" and principal.get("role") != "OWNER":
+    uid = principal.get("user_id")
+    return int(uid) if uid is not None else None
+  return None
+
+
 # ---------------------------------------------------------------------------
 # Core Singletons & Configuration
 # ---------------------------------------------------------------------------
@@ -174,7 +196,7 @@ def initialize_runtime() -> None:
     if _runtime:
       return
     _cfg = load_app_config()
-    _dispatch_journal = OrderDispatchJournal(_cfg.order_journal_path)
+    _dispatch_journal = OrderDispatchJournal(_cfg.order_journal_path, database_url=_cfg.database_url)
     _engine, _SessionLocal = init_db(_cfg.database_url)
     _calendar = NSECalendar()
 
@@ -301,7 +323,11 @@ def initialize_runtime() -> None:
     from app.compliance.drop_copy import FIXDropCopyFeed
     _drop_copy_feed = FIXDropCopyFeed()
 
-    _preflight_engine = PreFlightReadinessEngine(db_path=_cfg.database_url.removeprefix("sqlite:///"))
+    _preflight_engine = PreFlightReadinessEngine(
+        db_path=_cfg.database_url.removeprefix("sqlite:///"),
+        database_url=_cfg.database_url,
+        session_factory=_SessionLocal,
+    )
 
     _options_resolver = AngelOptionChainResolver()
     _options_engine = NiftyOptionsMomentumEngine()
