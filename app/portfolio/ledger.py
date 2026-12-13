@@ -17,8 +17,9 @@ from app.core.money import round_paise, to_decimal
 class PortfolioLedger:
   """Maintains cash balance, positions, ledger entries, and reconciliation."""
 
-  def __init__(self, db: Session, starting_capital_inr: Decimal):
+  def __init__(self, db: Session, starting_capital_inr: Decimal, user_id: int | None = None):
     self.db = db
+    self.user_id = user_id
     self.starting_capital_inr = round_paise(starting_capital_inr)
     self._cash_balance: Decimal | None = None
     self._open_positions_cache: dict[str, PositionRecord] | None = None
@@ -27,11 +28,24 @@ class PortfolioLedger:
     self._daily_realized_pnl: dict[str, Decimal] = {}
     self._ensure_initialized()
 
+  def _ledger_query(self):
+    q = self.db.query(LedgerEntryRecord)
+    if self.user_id is not None:
+      q = q.filter(LedgerEntryRecord.user_id == self.user_id)
+    return q
+
+  def _position_query(self):
+    q = self.db.query(PositionRecord)
+    if self.user_id is not None:
+      q = q.filter(PositionRecord.user_id == self.user_id)
+    return q
+
   def _ensure_initialized(self) -> None:
-    first_entry = self.db.query(LedgerEntryRecord).order_by(LedgerEntryRecord.id.asc()).first()
+    first_entry = self._ledger_query().order_by(LedgerEntryRecord.id.asc()).first()
     if first_entry is None:
       now = datetime.now(timezone.utc)
       init_rec = LedgerEntryRecord(
+          user_id=self.user_id,
           entry_id=f"LED_{uuid.uuid4().hex[:12]}",
           timestamp_utc=now,
           entry_type="INITIAL_DEPOSIT",
@@ -45,19 +59,19 @@ class PortfolioLedger:
       self.db.commit()
       self._cash_balance = self.starting_capital_inr
     else:
-      last_entry = self.db.query(LedgerEntryRecord).order_by(LedgerEntryRecord.id.desc()).first()
+      last_entry = self._ledger_query().order_by(LedgerEntryRecord.id.desc()).first()
       self._cash_balance = round_paise(last_entry.balance_after_inr) if last_entry else self.starting_capital_inr
 
   def get_cash_balance(self) -> Decimal:
     if self._cash_balance is not None:
       return self._cash_balance
-    last_entry = self.db.query(LedgerEntryRecord).order_by(LedgerEntryRecord.id.desc()).first()
+    last_entry = self._ledger_query().order_by(LedgerEntryRecord.id.desc()).first()
     self._cash_balance = round_paise(last_entry.balance_after_inr) if last_entry else self.starting_capital_inr
     return self._cash_balance
 
   def _load_open_positions_cache(self) -> dict[str, PositionRecord]:
     if self._open_positions_cache is None:
-      open_list = self.db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+      open_list = self._position_query().filter(PositionRecord.status == "OPEN").all()
       self._open_positions_cache = {p.symbol: p for p in open_list}
     return self._open_positions_cache
 
@@ -91,7 +105,7 @@ class PortfolioLedger:
     if session_date in self._daily_realized_pnl:
       return self._daily_realized_pnl[session_date]
     closed_today = (
-        self.db.query(PositionRecord)
+        self._position_query()
         .filter(PositionRecord.session_date == session_date, PositionRecord.status == "CLOSED")
         .all()
     )
@@ -128,6 +142,7 @@ class PortfolioLedger:
     if entry_type in ("ENTRY_FEES", "EXIT_FEES"):
       self._total_fees = round_paise(self._total_fees + abs(amt))
     entry = LedgerEntryRecord(
+        user_id=self.user_id,
         entry_id=f"LED_{uuid.uuid4().hex[:12]}",
         timestamp_utc=timestamp_utc,
         entry_type=entry_type,
@@ -143,7 +158,7 @@ class PortfolioLedger:
 
   def reconcile(self) -> tuple[bool, str]:
     """Reconciles ledger cash balance against sum of all ledger entries and fill records."""
-    entries = self.db.query(LedgerEntryRecord).order_by(LedgerEntryRecord.id.asc()).all()
+    entries = self._ledger_query().order_by(LedgerEntryRecord.id.asc()).all()
     if not entries:
       return False, "EMPTY_LEDGER"
     running = Decimal("0.00")
@@ -167,14 +182,17 @@ class PortfolioLedger:
     unrealized = self.get_daily_unrealized_pnl(mark_prices)
 
     if self._total_realized_pnl == Decimal("0.00"):
-      closed_all = self.db.query(PositionRecord).filter(PositionRecord.status == "CLOSED").all()
+      closed_all = self._position_query().filter(PositionRecord.status == "CLOSED").all()
       realized = round_paise(sum((to_decimal(p.realized_pnl_inr) for p in closed_all), Decimal("0.00")))
       self._total_realized_pnl = realized
     else:
       realized = self._total_realized_pnl
 
     if self._total_fees == Decimal("0.00"):
-      fills = self.db.query(FillRecord).all()
+      fq = self.db.query(FillRecord)
+      if self.user_id is not None:
+        fq = fq.filter(FillRecord.user_id == self.user_id)
+      fills = fq.all()
       total_fees = round_paise(sum((to_decimal(f.total_fees_inr) for f in fills), Decimal("0.00")))
       self._total_fees = total_fees
     else:
@@ -184,6 +202,7 @@ class PortfolioLedger:
     net_eq = round_paise(cash + open_market_val)
 
     snap = PortfolioSnapshotRecord(
+        user_id=self.user_id,
         timestamp_utc=timestamp_utc,
         starting_capital_inr=self.starting_capital_inr,
         cash_balance_inr=cash,
