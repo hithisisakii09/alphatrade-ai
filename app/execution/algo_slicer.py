@@ -121,17 +121,25 @@ class ExecutionAlgorithm(ABC):
     now = timestamp_utc or datetime.now(timezone.utc)
     for s in self.slices:
       if s.slice_id == slice_id:
-        s.filled_quantity = filled_quantity
-        s.executed_price = average_price
+        prev_qty = int(s.filled_quantity or 0)
+        prev_px = to_decimal(s.executed_price or Decimal("0.00"))
+        add_qty = int(filled_quantity)
+        add_px = to_decimal(average_price)
+        new_qty = prev_qty + add_qty
+        if new_qty > 0:
+          s.executed_price = round_price(((prev_px * Decimal(prev_qty)) + (add_px * Decimal(add_qty))) / Decimal(new_qty))
+        else:
+          s.executed_price = add_px
+        s.filled_quantity = new_qty
         s.executed_time_utc = now
         s.broker_order_id = broker_order_id
-        s.status = "FILLED" if filled_quantity >= s.quantity else "PARTIALLY_FILLED"
+        s.status = "FILLED" if s.filled_quantity >= s.quantity else "PARTIALLY_FILLED"
 
         self.fills.append(
             ExecutionSliceFill(
                 slice_id=slice_id,
-                quantity=filled_quantity,
-                price=average_price,
+                quantity=add_qty,
+                price=add_px,
                 timestamp_utc=now,
                 fee_inr=fee_inr,
             )
@@ -222,8 +230,8 @@ class TWAPExecutionEngine(ExecutionAlgorithm):
   """Time-Weighted Average Price (TWAP) Execution Engine."""
 
   def _init_schedule(self) -> None:
-    N = max(1, self.parent.num_slices)
     total_qty = self.parent.total_quantity
+    N = min(max(1, self.parent.num_slices), max(1, total_qty))
     base_qty = total_qty // N
     remainder = total_qty % N
 
@@ -274,8 +282,8 @@ class DynamicVWAPExecutionEngine(ExecutionAlgorithm):
   ]
 
   def _init_schedule(self) -> None:
-    N = max(1, self.parent.num_slices)
     total_qty = self.parent.total_quantity
+    N = min(max(1, self.parent.num_slices), max(1, total_qty))
 
     # Interpolate or match volume weights
     if N == len(self.CANONICAL_INTRADAY_VOLUME_WEIGHTS):
@@ -396,8 +404,8 @@ class AlgoExecutionCoordinator:
     slice_item.status = "SUBMITTED"
     resp = gateway.place_order(order_req)
 
-    # 5. Record fill state
-    if resp.status == "FILLED":
+    # 5. Record fill / lifecycle state
+    if resp.status == "FILLED" or (resp.status == "PARTIALLY_FILLED" and resp.filled_quantity > 0):
       algo.record_slice_fill(
           slice_id=slice_item.slice_id,
           filled_quantity=resp.filled_quantity,
@@ -405,5 +413,11 @@ class AlgoExecutionCoordinator:
           broker_order_id=resp.broker_order_id,
           timestamp_utc=resp.timestamp_utc,
       )
+    elif resp.status == "ACCEPTED":
+      slice_item.status = "SUBMITTED"
+      slice_item.broker_order_id = resp.broker_order_id
+    elif resp.status in ("REJECTED", "CANCELLED"):
+      slice_item.status = resp.status
+      slice_item.rejection_reason = resp.rejection_reason
 
     return resp

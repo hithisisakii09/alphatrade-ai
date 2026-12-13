@@ -136,21 +136,19 @@ def compute_implementation_shortfall(
     avg_exec_p = arr_p
     first_p = arr_p
 
-  # Monetary breakdown (INR)
-  # 1. Market Impact / Execution Cost: (AvgExec - Arrival) * FilledQty * side_mult
-  market_impact_inr = round_paise((avg_exec_p - arr_p) * Decimal(total_filled) * side_mult)
+  # Monetary breakdown (INR) — Perold Implementation Shortfall decomposition:
+  # 1. Delay Cost: (Arrival - Decision) * FilledQty * side_mult
+  delay_cost_inr = round_paise((arr_p - dec_p) * Decimal(total_filled) * side_mult)
 
-  # 2. Delay Cost: (FirstFill - Decision) * FilledQty * side_mult
-  delay_cost_inr = round_paise((first_p - dec_p) * Decimal(total_filled) * side_mult)
+  # 2. Market Impact / Execution Cost: (AvgExec - Arrival) * FilledQty * side_mult
+  market_impact_inr = round_paise((avg_exec_p - arr_p) * Decimal(total_filled) * side_mult)
 
   # 3. Opportunity Cost: (Final - Decision) * UnfilledQty * side_mult
   opportunity_cost_inr = round_paise((fin_p - dec_p) * Decimal(unfilled_qty) * side_mult)
 
-  # 4. Total Implementation Shortfall
+  # 4. Total Implementation Shortfall (exact Perold identity sum)
   total_shortfall_inr = round_paise(
-      ((avg_exec_p - dec_p) * Decimal(total_filled) * side_mult)
-      + opportunity_cost_inr
-      + total_fees
+      delay_cost_inr + market_impact_inr + opportunity_cost_inr + total_fees
   )
 
   # Basis points relative to Decision Notional

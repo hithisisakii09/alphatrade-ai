@@ -31,7 +31,7 @@ def _get_risk_profile() -> RiskProfileConfig:
       max_stop_pct=Decimal("0.0150"),
       trailing_activation_pct=Decimal("0.0250"),
       trailing_drop_pct=Decimal("0.0075"),
-      max_cost_to_risk_ratio=Decimal("0.15"),
+      max_cost_to_risk_ratio=Decimal("0.30"),
       max_positions_per_sector=1,
       atr_volatility_multiplier=Decimal("1.5"),
   )

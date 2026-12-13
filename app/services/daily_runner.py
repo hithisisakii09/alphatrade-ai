@@ -162,6 +162,7 @@ def run_benchmark_simulation(db_url: str = "sqlite:///./alphatrade_v2.db") -> di
     summary = bt.run_backtest(
         bars_1m_by_symbol={"RELIANCE": bars_reliance, "TCS": bars_tcs},
         prev_closes_by_symbol={"RELIANCE": Decimal("1245.00"), "TCS": Decimal("4080.00")},
+        historical_minute_volumes={"RELIANCE": [50000], "TCS": [50000]},
         dataset_id="NSE_BENCHMARK_2026_11_10",
     )
     daily_rep = generate_daily_report(db, bt.ledger, "2026-11-10")

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import struct
+import threading
 import time
 from typing import Any, Protocol
 import httpx
@@ -47,12 +48,15 @@ class _RateLimiter:
   def __init__(self, min_interval_sec: float = 0.35):
     self.min_interval = min_interval_sec
     self.last_call = 0.0
+    self._lock = threading.Lock()
 
   def wait(self) -> None:
-    elapsed = time.time() - self.last_call
-    if elapsed < self.min_interval:
-      time.sleep(self.min_interval - elapsed)
-    self.last_call = time.time()
+    with self._lock:
+      now = time.monotonic()
+      elapsed = now - self.last_call
+      if self.last_call > 0.0 and elapsed < self.min_interval:
+        time.sleep(self.min_interval - elapsed)
+      self.last_call = time.monotonic()
 
 
 # Built-in symbol token dictionary for top liquid NSE cash equities
@@ -89,6 +93,8 @@ def _parse_iso_or_ist_timestamp(raw_ts: str) -> datetime:
   raw_ts = str(raw_ts).strip()
   if "T" in raw_ts:
     ts = datetime.fromisoformat(raw_ts)
+    if ts.tzinfo is None:
+      ts = ts.replace(tzinfo=IST)
   else:
     try:
       ts = datetime.strptime(raw_ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
@@ -277,16 +283,20 @@ class AngelSmartAPIDataProvider:
         "Authorization": auth_header,
     }
 
+    reauthenticated = False
     for attempt in range(max_retries):
       self._rate_limiter.wait()
       try:
         client = self._get_client()
         resp = client.post(url, json=payload, headers=headers)
         if resp.status_code == 429 or (resp.status_code == 403 and "exceeding access rate" in resp.text.lower()):
-          time.sleep(2.0 * (2**attempt))
-          continue
+          if attempt < max_retries - 1:
+            time.sleep(2.0 * (2**attempt))
+            continue
+          raise ProviderDataError(f"Angel SmartAPI rate limit (429) exhausted after {max_retries} attempts.")
         if resp.status_code == 401:
-          if self.password and attempt == 0:
+          if self.password and not reauthenticated:
+            reauthenticated = True
             self.login()
             headers["Authorization"] = (
                 self.jwt_token if self.jwt_token.startswith("Bearer ") else f"Bearer {self.jwt_token}"
@@ -300,7 +310,8 @@ class AngelSmartAPIDataProvider:
         if not data.get("status"):
           msg = str(data.get("message", data))
           err_code = str(data.get("errorcode", ""))
-          if ("token" in msg.lower() or "invalid" in msg.lower() or err_code == "AG8001") and self.password and attempt == 0:
+          if ("token" in msg.lower() or "invalid" in msg.lower() or err_code == "AG8001") and self.password and not reauthenticated:
+            reauthenticated = True
             logger.info("Angel One session token expired or invalid; re-authenticating via TOTP...")
             self.login()
             headers["Authorization"] = (
@@ -314,7 +325,7 @@ class AngelSmartAPIDataProvider:
         if attempt == max_retries - 1:
           raise ProviderDataError(f"Angel SmartAPI network failure after {max_retries} attempts: {e}") from e
         time.sleep(1.0 * (2**attempt))
-    return []
+    raise ProviderDataError(f"Angel SmartAPI failed to fetch candles for {symbol} after {max_retries} attempts.")
 
 
 class FyersV3DataProvider:
@@ -372,8 +383,10 @@ class FyersV3DataProvider:
         with httpx.Client(timeout=10.0) as client:
           resp = client.get(url, params=params, headers=headers)
           if resp.status_code == 429:
-            time.sleep(1.0 * (2**attempt))
-            continue
+            if attempt < max_retries - 1:
+              time.sleep(1.0 * (2**attempt))
+              continue
+            raise ProviderDataError(f"FYERS rate limit (429) exhausted after {max_retries} attempts.")
           resp.raise_for_status()
           data = resp.json()
           if data.get("s") != "ok":
@@ -383,7 +396,7 @@ class FyersV3DataProvider:
         if attempt == max_retries - 1:
           raise ProviderDataError(f"FYERS network failure after {max_retries} attempts: {e}") from e
         time.sleep(1.0 * (2**attempt))
-    return []
+    raise ProviderDataError(f"FYERS failed to fetch candles for {symbol} after {max_retries} attempts.")
 
 
 class UpstoxV3DataProvider:
@@ -398,7 +411,10 @@ class UpstoxV3DataProvider:
   def parse_upstox_response(self, symbol: str, raw_candles: list[list]) -> list[CandleBar]:
     bars: list[CandleBar] = []
     for row in raw_candles:
-      ts_utc = datetime.fromisoformat(str(row[0])).astimezone(timezone.utc)
+      ts = datetime.fromisoformat(str(row[0]))
+      if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=IST)
+      ts_utc = ts.astimezone(timezone.utc)
       bars.append(
           CandleBar(
               symbol=symbol,
@@ -437,8 +453,10 @@ class UpstoxV3DataProvider:
         with httpx.Client(timeout=10.0) as client:
           resp = client.get(url, headers=headers)
           if resp.status_code == 429:
-            time.sleep(0.5 * (2**attempt))
-            continue
+            if attempt < max_retries - 1:
+              time.sleep(0.5 * (2**attempt))
+              continue
+            raise ProviderDataError(f"Upstox rate limit (429) exhausted after {max_retries} attempts.")
           resp.raise_for_status()
           data = resp.json()
           return self.parse_upstox_response(symbol, data.get("data", {}).get("candles", []))
@@ -446,7 +464,7 @@ class UpstoxV3DataProvider:
         if attempt == max_retries - 1:
           raise ProviderDataError(f"Upstox network failure after {max_retries} attempts: {e}") from e
         time.sleep(0.5 * (2**attempt))
-    return []
+    raise ProviderDataError(f"Upstox failed to fetch candles for {symbol} after {max_retries} attempts.")
 
 
 class LocalCsvDataProvider:

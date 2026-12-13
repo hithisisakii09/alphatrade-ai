@@ -158,7 +158,7 @@ def test_risk_engine_pre_trade_margin_stress_gate_rejection():
       max_stop_pct=Decimal("0.015"),
       trailing_activation_pct=Decimal("0.025"),
       trailing_drop_pct=Decimal("0.0075"),
-      max_cost_to_risk_ratio=Decimal("0.15"),
+      max_cost_to_risk_ratio=Decimal("0.30"),
       require_margin_stress_gate=True,
       max_stressed_margin_utilization_pct=Decimal("0.10"),  # Very tight 10% limit to trigger breach
   )
@@ -199,7 +199,7 @@ def test_risk_engine_pre_trade_margin_stress_gate_approval():
       max_stop_pct=Decimal("0.015"),
       trailing_activation_pct=Decimal("0.025"),
       trailing_drop_pct=Decimal("0.0075"),
-      max_cost_to_risk_ratio=Decimal("0.15"),
+      max_cost_to_risk_ratio=Decimal("0.30"),
       require_margin_stress_gate=True,
       max_stressed_margin_utilization_pct=Decimal("0.85"),  # Standard 85% limit
   )

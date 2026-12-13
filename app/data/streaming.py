@@ -98,7 +98,10 @@ class BinaryPacketParser:
       - Each entry: flag (int16), quantity (int64), price_paise (int64), order_count (int16) -> 20 bytes
   """
 
-  HEADER_FORMAT = "<BB25sqqqqqqqqqqqq"
+  LTP_FORMAT = "<BB25sqqq"
+  LTP_SIZE = struct.calcsize(LTP_FORMAT)  # 51 bytes
+
+  HEADER_FORMAT = "<BB25sqqqqqqddqqqq"
   HEADER_SIZE = struct.calcsize(HEADER_FORMAT)  # 123 bytes
 
   DEPTH_ENTRY_FORMAT = "<hqqh"
@@ -106,8 +109,40 @@ class BinaryPacketParser:
 
   @classmethod
   def parse_packet(cls, buffer: bytes) -> StreamingTickPacket:
-    """Parses binary buffer into a StreamingTickPacket."""
+    """Parses binary buffer into a StreamingTickPacket, dispatching by buffer[0] subscription mode."""
     assert_safe_execution_mode()
+    if len(buffer) < cls.LTP_SIZE:
+      raise ValueError(f"Buffer too short for binary tick header: {len(buffer)} < {cls.LTP_SIZE}")
+
+    def _paise_to_decimal(val_paise: int) -> Decimal:
+      return round_price(Decimal(val_paise) / Decimal("100"))
+
+    sub_mode = buffer[0]
+    if sub_mode == SUBSCRIPTION_MODE_LTP and len(buffer) < cls.HEADER_SIZE:
+      mode, exch, token_bytes, seq, ts_ms, ltp_p = struct.unpack_from(cls.LTP_FORMAT, buffer, 0)
+      token = token_bytes.decode("ascii", errors="ignore").rstrip("\x00").strip()
+      ts_utc = datetime.fromtimestamp(ts_ms / 1000.0, timezone.utc)
+      ltp = _paise_to_decimal(ltp_p)
+      return StreamingTickPacket(
+          subscription_mode=mode,
+          exchange_type=exch,
+          token=token,
+          sequence_number=seq,
+          exchange_timestamp_utc=ts_utc,
+          last_traded_price=ltp,
+          last_traded_quantity=0,
+          average_traded_price=ltp,
+          volume_traded_today=0,
+          total_buy_quantity=0,
+          total_sell_quantity=0,
+          open_price=ltp,
+          high_price=ltp,
+          low_price=ltp,
+          close_price=ltp,
+          bids=[],
+          asks=[],
+      )
+
     if len(buffer) < cls.HEADER_SIZE:
       raise ValueError(f"Buffer too short for binary tick header: {len(buffer)} < {cls.HEADER_SIZE}")
 
@@ -121,8 +156,8 @@ class BinaryPacketParser:
         ltq,
         atp_p,
         vol,
-        tot_buy,
-        tot_sell,
+        tot_buy_f,
+        tot_sell_f,
         open_p,
         high_p,
         low_p,
@@ -132,9 +167,8 @@ class BinaryPacketParser:
     token = token_bytes.decode("ascii", errors="ignore").rstrip("\x00").strip()
     ts_utc = datetime.fromtimestamp(ts_ms / 1000.0, timezone.utc)
 
-    # Convert paise (int64) to Decimal INR with zero float drift
-    def _paise_to_decimal(val_paise: int) -> Decimal:
-      return round_price(Decimal(val_paise) / Decimal("100"))
+    tot_buy = int(tot_buy_f) if (tot_buy_f == tot_buy_f and abs(tot_buy_f) != float("inf")) else 0
+    tot_sell = int(tot_sell_f) if (tot_sell_f == tot_sell_f and abs(tot_sell_f) != float("inf")) else 0
 
     ltp = _paise_to_decimal(ltp_p)
     atp = _paise_to_decimal(atp_p)
@@ -203,8 +237,8 @@ class BinaryPacketParser:
         packet.last_traded_quantity,
         _dec_to_paise(packet.average_traded_price),
         packet.volume_traded_today,
-        packet.total_buy_quantity,
-        packet.total_sell_quantity,
+        float(packet.total_buy_quantity),
+        float(packet.total_sell_quantity),
         _dec_to_paise(packet.open_price),
         _dec_to_paise(packet.high_price),
         _dec_to_paise(packet.low_price),
@@ -310,14 +344,16 @@ class StreamingFeedHandler:
 
   def register_instrument(self, symbol: str, token: str) -> None:
     """Registers an instrument token for live tracking."""
-    self.token_to_symbol[token] = symbol
-    self.symbol_to_token[symbol] = token
-    if token not in self.books:
-      self.books[token] = LiveOrderBook(symbol=symbol, token=token)
+    with self._lock:
+      self.token_to_symbol[token] = symbol
+      self.symbol_to_token[symbol] = token
+      if token not in self.books:
+        self.books[token] = LiveOrderBook(symbol=symbol, token=token)
 
   def add_tick_callback(self, cb: Callable[[StreamingTickPacket, OrderBookDepth], None]) -> None:
     """Registers an asynchronous callback to receive real-time tick and depth events."""
-    self.callbacks.append(cb)
+    with self._lock:
+      self.callbacks.append(cb)
 
   def handle_binary_frame(self, frame_bytes: bytes, arrival_time: float | None = None) -> StreamingTickPacket:
     """Parses binary frame, updates local order book, and dispatches callbacks."""
@@ -330,12 +366,12 @@ class StreamingFeedHandler:
 
       book = self.books.get(packet.token)
       if not book:
-        sym = self.token_to_symbol.get(packet.token, f"SYM_{packet.token}")
-        book = LiveOrderBook(symbol=sym, token=packet.token)
-        self.books[packet.token] = book
+        self.dropped_frames += 1
+        return packet
 
       book.update_from_tick(packet)
       depth_snapshot = book.get_snapshot()
+      callbacks_snapshot = list(self.callbacks)
 
       # Profile processing latency (ms)
       latency_ms = (time.time() - t_start) * 1000.0
@@ -343,8 +379,8 @@ class StreamingFeedHandler:
       if len(self._latencies_ms) > 10000:
         self._latencies_ms = self._latencies_ms[-5000:]
 
-    # Dispatch callbacks
-    for cb in self.callbacks:
+    # Dispatch callbacks outside lock using thread-safe snapshot
+    for cb in callbacks_snapshot:
       try:
         cb(packet, depth_snapshot)
       except Exception:

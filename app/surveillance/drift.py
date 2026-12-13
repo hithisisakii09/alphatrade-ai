@@ -354,8 +354,9 @@ class StatisticalDriftEngine:
         score = max(0.0, min(100.0, score))
         health_dec = round_price(Decimal(str(score)))
 
-        # Tri-state status determination
-        if health_dec < Decimal("50.00") or cusum_st.is_change_detected or p_val < 0.01:
+        # Tri-state status determination: gate CRITICAL_DRIFT on downside expectancy degradation + min sample size
+        is_downside_degradation = n_trades >= 10 and float(forward_mean_r) < float(self.baseline.mean_r)
+        if is_downside_degradation and (health_dec < Decimal("50.00") or cusum_st.is_change_detected or p_val < 0.01):
             status = "CRITICAL_DRIFT"
             recs.append("CRITICAL: Statistical bounds violated. Risk engine kill-switch intervention triggered.")
         elif health_dec < Decimal("75.00") or p_val < 0.05 or (c_val >= 0.70 * h_val):

@@ -146,8 +146,12 @@ def _baum_welch_step(
     for t in range(T):
         log_g = [alpha[t][s] + beta[t][s] for s in range(S)]
         log_norm = _log_sum_exp(log_g)
-        for s in range(S):
-            gamma[t][s] = math.exp(log_g[s] - log_norm)
+        if not math.isfinite(log_norm):
+            for s in range(S):
+                gamma[t][s] = 1.0 / S
+        else:
+            for s in range(S):
+                gamma[t][s] = math.exp(log_g[s] - log_norm)
 
     # --- Xi (posterior transition probabilities) ---
     xi = [[[0.0] * S for _ in range(S)] for _ in range(T-1)]
@@ -287,7 +291,7 @@ class VolatilityRegimeClassifier:
                             lows: Sequence[float]) -> List[Tuple[float, float]]:
         obs = []
         for i in range(1, len(closes)):
-            if closes[i-1] <= 0:
+            if closes[i] <= 0 or closes[i-1] <= 0:
                 continue
             lr = math.log(closes[i] / closes[i-1])
             nr = (highs[i] - lows[i]) / closes[i-1]
@@ -433,7 +437,10 @@ class VolatilityRegimeClassifier:
 
         log_g_last = alpha[-1]
         log_norm = _log_sum_exp(log_g_last)
-        posteriors = [math.exp(lg - log_norm) for lg in log_g_last]
+        if not math.isfinite(log_norm):
+            posteriors = [1.0 / _N_STATES] * _N_STATES
+        else:
+            posteriors = [math.exp(lg - log_norm) for lg in log_g_last]
 
         # Map to BULL/NEUTRAL/BEAR using state_map
         probs = {MarketRegime.BULL: 0.0, MarketRegime.NEUTRAL: 0.0, MarketRegime.BEAR: 0.0}
@@ -441,7 +448,7 @@ class VolatilityRegimeClassifier:
             probs[self._params.state_map[s]] += posteriors[s]
 
         current_regime = max(probs, key=lambda r: probs[r])
-        current_state  = self._state_sequence[-1]
+        current_state  = max(range(_N_STATES), key=lambda s: posteriors[s])
 
         return RegimeState(
             regime=current_regime,

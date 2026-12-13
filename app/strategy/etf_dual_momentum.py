@@ -96,7 +96,10 @@ class ETFDualMomentumStrategy:
 
         c = closes[-1]
         sma = self.calculate_sma(closes, 200)
-        c_126 = closes[-126]
+        c_126 = closes[-127]
+        if c <= Decimal("0") or c_126 <= Decimal("0"):
+          results[s] = {"eligible": False, "reason": "INVALID_NON_POSITIVE_PRICE"}
+          continue
         r_6m = (c / c_126) - Decimal("1.0")
 
         trend_ok = (sma is not None and c > sma)
@@ -153,7 +156,7 @@ class ETFDualMomentumStrategy:
       raw_weight = self.target_vol / vol_20d
       target_weight = min(Decimal("1.00"), raw_weight)
     else:
-      target_weight = Decimal("1.00")
+      target_weight = Decimal("0.00")
 
     sig = ETFRebalanceSignal(
         signal_date=sig_date,
@@ -164,14 +167,18 @@ class ETFDualMomentumStrategy:
         is_trend_qualified=True,
         notes=f"Selected {symbol} (6M: {winner['return_6m']*100:.2f}%, Vol20d: {vol_20d*100:.2f}%). Target weight: {target_weight*100:.1f}%.",
     )
+    prev_symbol = self.current_symbol
     self.last_signal = sig
     self.current_symbol = symbol
     self.current_weight = target_weight
     self.cash_weight = Decimal("1.00") - target_weight
 
     latest_price = history[symbol][-1]
-    self.peak_price = latest_price
-    self.active_stop_level = latest_price * (Decimal("1.00") - self.trailing_stop_pct)
+    if prev_symbol != symbol or self.peak_price <= Decimal("0.00"):
+      self.peak_price = latest_price
+    elif latest_price > self.peak_price:
+      self.peak_price = latest_price
+    self.active_stop_level = self.peak_price * (Decimal("1.00") - self.trailing_stop_pct)
     return sig
 
   def check_trailing_stop(self, current_close: Decimal) -> bool:
@@ -182,11 +189,13 @@ class ETFDualMomentumStrategy:
       self.peak_price = current_close
       self.active_stop_level = self.peak_price * (Decimal("1.00") - self.trailing_stop_pct)
 
-    if current_close < self.active_stop_level:
+    if current_close <= self.active_stop_level:
       # Breached! Exit position to cash
       self.current_symbol = None
       self.current_weight = Decimal("0.00")
       self.cash_weight = Decimal("1.00")
+      self.peak_price = Decimal("0.00")
+      self.active_stop_level = Decimal("0.00")
       return True
     return False
 
@@ -212,7 +221,7 @@ class ETFDualMomentumStrategy:
             "selected_symbol": self.last_signal.selected_symbol,
             "target_weight": str(round(self.last_signal.target_weight, 4)),
             "realized_vol_20d_ann": str(round(self.last_signal.realized_vol_20d_ann, 4)),
-            "momentum_score_6m": str(round(self.last_signal.momentum_score_6m, 4)) if self.last_signal.momentum_score_6m else None,
+            "momentum_score_6m": str(round(self.last_signal.momentum_score_6m, 4)) if self.last_signal.momentum_score_6m is not None else None,
             "is_trend_qualified": self.last_signal.is_trend_qualified,
             "notes": self.last_signal.notes,
         } if self.last_signal else None,

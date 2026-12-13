@@ -251,8 +251,19 @@ def run_100_trade_out_of_sample_study(
   cfg = load_app_config(database_url=db_url, risk_profile_name="STANDARD_RESEARCH_100K")
 
   target_symbols = symbols or ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN"]
-  # Generate 58 trading days across 6 liquid symbols (41 days IS, 17 days OOS -> 102 OOS trades)
-  all_bars_by_symbol, prev_closes = generate_multi_day_dataset(target_symbols, total_days=58)
+  prof = cfg.strategy.risk_profiles[cfg.active_risk_profile].model_copy(
+      update={
+          "max_open_positions": len(target_symbols),
+          "max_positions_per_sector": len(target_symbols),
+          "max_daily_loss_pct": Decimal("0.05"),
+          "reference_capital": Decimal("1000000.00"),
+      }
+  )
+  cfg = cfg.model_copy(
+      update={"strategy": cfg.strategy.model_copy(update={"risk_profiles": {**cfg.strategy.risk_profiles, cfg.active_risk_profile: prof}})}
+  )
+  # Generate 75 trading days across 6 liquid symbols (52 days IS, 23 days OOS -> >= 100 OOS trades)
+  all_bars_by_symbol, prev_closes = generate_multi_day_dataset(target_symbols, total_days=75)
 
   # Chronological split: 70% In-Sample, 30% Out-of-Sample
   is_bars: dict[str, list[CandleBar]] = {}
@@ -268,6 +279,7 @@ def run_100_trade_out_of_sample_study(
       summary = bt.run_backtest(
           bars_1m_by_symbol=bars_dict,
           prev_closes_by_symbol=prev_closes,
+          historical_minute_volumes={s: [100000] for s in target_symbols},
           dataset_id=label,
           custom_slippage_pct=slip_pct,
       )
@@ -396,6 +408,7 @@ def run_real_historical_walk_forward(
       summary = bt.run_backtest(
           bars_1m_by_symbol=bars_dict,
           prev_closes_by_symbol=prev_closes,
+          historical_minute_volumes={s: [100000] for s in target_symbols},
           dataset_id=label,
           custom_slippage_pct=slip_pct,
       )

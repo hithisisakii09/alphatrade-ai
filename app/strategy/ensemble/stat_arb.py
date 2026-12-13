@@ -52,16 +52,20 @@ class PairsSpreadReversionStrategy(AbstractAlphaStrategy):
     Returns:
       (latest_zscore, rolling_mean, rolling_std)
     """
-    n = min(len(bars_a), len(bars_b), self.lookback_window)
-    if n < 10:
+    map_b = {b.timestamp_utc: b.close for b in bars_b}
+    aligned: list[tuple[float, float]] = []
+    for bar_a in sorted(bars_a, key=lambda b: b.timestamp_utc):
+      if bar_a.timestamp_utc in map_b:
+        p_a = float(bar_a.close)
+        p_b = float(map_b[bar_a.timestamp_utc])
+        if p_b > 0:
+          aligned.append((p_a, p_b))
+
+    windowed = aligned[-self.lookback_window :]
+    if len(windowed) < 10:
       return Decimal("0.00"), Decimal("0.00"), Decimal("0.00")
 
-    ratios: list[float] = []
-    for i in range(-n, 0):
-      p_a = float(bars_a[i].close)
-      p_b = float(bars_b[i].close)
-      if p_b > 0:
-        ratios.append(p_a / p_b)
+    ratios: list[float] = [p_a / p_b for p_a, p_b in windowed]
 
     if len(ratios) < 10:
       return Decimal("0.00"), Decimal("0.00"), Decimal("0.00")
@@ -105,11 +109,18 @@ class PairsSpreadReversionStrategy(AbstractAlphaStrategy):
     if z_score <= -self.z_threshold:
       latest_bar = session_bars[-1]
       ref_p = latest_bar.close
+      map_b = {b.timestamp_utc: b.close for b in pair_bars}
+      p_b_curr = map_b.get(latest_bar.timestamp_utc, pair_bars[-1].close)
 
-      # Stop loss at 3.0σ spread divergence (~1.5% below current price)
-      stop_loss_p = round_price(ref_p * Decimal("0.9850"))
-      # Target profit at mean ratio
-      target_p = round_price(ref_p * Decimal("1.0250"))
+      if std_ratio > Decimal("0") and p_b_curr > Decimal("0"):
+        stop_loss_p = round_price(max(Decimal("0.01"), ref_p - (Decimal("3") * std_ratio * p_b_curr)))
+      else:
+        stop_loss_p = round_price(ref_p * Decimal("0.9850"))
+      if mean_ratio > Decimal("0") and p_b_curr > Decimal("0"):
+        mean_target = round_price(mean_ratio * p_b_curr)
+        target_p = mean_target if mean_target > ref_p else round_price(ref_p * Decimal("1.0250"))
+      else:
+        target_p = round_price(ref_p * Decimal("1.0250"))
 
       base_conf = Decimal("0.65")
       if regime_state:
