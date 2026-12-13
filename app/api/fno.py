@@ -6,6 +6,8 @@ import logging
 import os
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.core.execution_guard import is_live_mode_authorized
+from app.core.money import round_to_tick
 from app.api.deps import (
     _cfg,
     _daily_runner,
@@ -25,6 +27,11 @@ from app.api.deps import (
 
 router = APIRouter(tags=["F&O Options"])
 logger = logging.getLogger(__name__)
+
+
+def _is_option_symbol(symbol: str) -> bool:
+  s = (symbol or "").strip().upper()
+  return len(s) > 3 and s[-2:] in ("CE", "PE") and s[-3].isdigit()
 
 
 @router.get("/options/status", dependencies=[Depends(require_api_key)])
@@ -50,8 +57,9 @@ def get_options_engine_status():
     }
   elif not pos_data:
     with _SessionLocal() as db:
-      open_db_pos = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").first()
-      if open_db_pos and ("CE" in open_db_pos.symbol or "PE" in open_db_pos.symbol):
+      open_db_positions = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+      open_db_pos = next((p for p in open_db_positions if _is_option_symbol(p.symbol)), None)
+      if open_db_pos:
         contract = _options_resolver.get_contract_by_symbol(open_db_pos.symbol)
         pos_data = {
             "position_id": open_db_pos.position_id,
@@ -73,7 +81,7 @@ def get_options_engine_status():
   today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
   with _SessionLocal() as db:
     opt_positions = db.query(PositionRecord).filter(PositionRecord.session_date == today_ist).all()
-    opt_closed = [p for p in opt_positions if "CE" in p.symbol or "PE" in p.symbol]
+    opt_closed = [p for p in opt_positions if p.status == "CLOSED" and _is_option_symbol(p.symbol)]
     if opt_closed:
       trades_count = len(opt_closed)
       session_pnl = sum([to_decimal(p.realized_pnl_inr) for p in opt_closed], Decimal("0.00"))
@@ -129,6 +137,9 @@ def trigger_options_tick(
     expiry: str | None = None,
 ):
   """Evaluates NIFTY options ORB breakout and routes budget-aware live order to Angel One."""
+  option_type = option_type.strip().upper()
+  if option_type not in ("CE", "PE"):
+    raise HTTPException(status_code=422, detail="option_type must be 'CE' or 'PE'.")
   if _daily_runner.risk_engine.kill_switch_active:
     raise HTTPException(status_code=422, detail="Trading kill switch is active.")
   now_utc = datetime.now(timezone.utc)
@@ -136,13 +147,19 @@ def trigger_options_tick(
   if gateway is None:
     raise HTTPException(status_code=503, detail="Broker gateway unavailable; no order placed.")
 
-  # Gate 1: F&O paper-only enforcement
+  # Gate 1: F&O paper-only enforcement & live mode authorization
   fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
-  if fno_paper_only and not getattr(gateway, "fno_paper_mode_only", False):
-    raise HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        detail="F&O live execution is blocked. Set ALPHATRADE_FNO_PAPER_ONLY=false to enable (after thorough testing).",
-    )
+  if not getattr(gateway, "fno_paper_mode_only", False):
+    if fno_paper_only:
+      raise HTTPException(
+          status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+          detail="F&O live execution is blocked. Set ALPHATRADE_FNO_PAPER_ONLY=false to enable (after thorough testing).",
+      )
+    if not is_live_mode_authorized():
+      raise HTTPException(
+          status_code=status.HTTP_403_FORBIDDEN,
+          detail="Live trading is not authorized (missing ALPHATRADE_EXECUTION_MODE=LIVE or confirmation).",
+      )
 
   # Gate 2: Ensure gateway connected
   if not gateway.is_connected():
@@ -240,7 +257,8 @@ def trigger_options_tick(
       exchange="NFO",
       symbol_token=contract.token,
       product_type="INTRADAY",
-      tag="NIFTY_OPT_ORB_CE",
+      idempotency_key=f"FNO_ENTRY_{contract.symbol}_{to_ist(now_utc).strftime('%Y%m%d_%H%M')}",
+      tag=f"NIFTY_OPT_ORB_{option_type}",
   )
 
   resp = gateway.place_order(order_req)
@@ -274,7 +292,7 @@ def trigger_options_tick(
             filled_qty=pos.quantity if resp.status == "FILLED" else 0,
             reference_price=pos.entry_price,
             status=resp.status,
-            reason="NIFTY_ORB_HIGH_BREAKOUT_CE",
+            reason=f"NIFTY_ORB_HIGH_BREAKOUT_{option_type}",
             created_at_utc=now_utc,
             updated_at_utc=now_utc,
         )
@@ -314,10 +332,10 @@ def trigger_options_tick(
       },
       "target_levels": {
           "entry_price": str(pos.entry_price) if pos else str(ltp),
-          "stop_loss_price_25pct": str(pos.initial_stop_price) if pos else str((ltp * Decimal("0.75")).quantize(Decimal("0.05"))),
-          "breakeven_activation_30pct": str(pos.trailing_activation_price) if pos else str((ltp * Decimal("1.30")).quantize(Decimal("0.05"))),
-          "target_price_1_50pct": str(pos.target_price_1) if pos else str((ltp * Decimal("1.50")).quantize(Decimal("0.05"))),
-          "super_target_100pct": str((pos.entry_price * Decimal("2.00")).quantize(Decimal("0.05"))) if pos else str((ltp * Decimal("2.00")).quantize(Decimal("0.05"))),
+          "stop_loss_price_25pct": str(pos.initial_stop_price) if pos else str(round_to_tick(ltp * Decimal("0.75"), Decimal("0.05"))),
+          "breakeven_activation_30pct": str(pos.trailing_activation_price) if pos else str(round_to_tick(ltp * Decimal("1.30"), Decimal("0.05"))),
+          "target_price_1_50pct": str(pos.target_price_1) if pos else str(round_to_tick(ltp * Decimal("1.50"), Decimal("0.05"))),
+          "super_target_100pct": str(round_to_tick(pos.entry_price * Decimal("2.00"), Decimal("0.05"))) if pos else str(round_to_tick(ltp * Decimal("2.00"), Decimal("0.05"))),
       },
       "position": {
           "symbol": pos.symbol if pos else None,
@@ -331,6 +349,8 @@ def trigger_options_tick(
 @router.post("/options/exit", dependencies=[Depends(require_owner)])
 def exit_active_option(exit_price: Decimal | None = None):
   """Exits the active NIFTY option position at live LTP or explicit exit_price."""
+  if _daily_runner.risk_engine.kill_switch_active:
+    raise HTTPException(status_code=422, detail="Trading kill switch is active.")
   pos = _options_engine.active_position
   if pos is None:
     raise HTTPException(status_code=404, detail="No active NIFTY option position open.")
@@ -338,8 +358,11 @@ def exit_active_option(exit_price: Decimal | None = None):
   if gateway is None:
     raise HTTPException(status_code=503, detail="Broker gateway unavailable; no exit placed.")
   fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
-  if fno_paper_only and not getattr(gateway, "fno_paper_mode_only", False):
-    raise HTTPException(status_code=422, detail="F&O live execution is blocked.")
+  if not getattr(gateway, "fno_paper_mode_only", False):
+    if fno_paper_only:
+      raise HTTPException(status_code=422, detail="F&O live execution is blocked.")
+    if not is_live_mode_authorized():
+      raise HTTPException(status_code=403, detail="Live trading is not authorized.")
 
   ltp = exit_price if exit_price is not None else gateway.get_option_ltp(pos.token)
   if ltp is None or not ltp.is_finite() or ltp <= Decimal("0"):

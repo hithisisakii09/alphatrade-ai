@@ -107,16 +107,18 @@ class RealTimeShadowReconciler:
       internal_pos = explicit_internal_positions
     elif self.ledger is not None and hasattr(self.ledger, "get_open_positions"):
       raw_positions = self.ledger.get_open_positions()
-      for sym, p in raw_positions.items():
+      pos_iter = raw_positions.values() if isinstance(raw_positions, dict) else raw_positions
+      for p in pos_iter:
+        sym = getattr(p, "symbol", "")
         qty = getattr(p, "quantity", 0)
         avg_p = getattr(p, "entry_price", Decimal("0.00"))
-        if qty > 0:
+        if qty != 0:
           internal_pos[sym] = (qty, to_decimal(avg_p))
 
     # 2. Fetch external broker positions
     broker_positions = self.gateway.get_positions()
     broker_pos_map: dict[str, BrokerPosition] = {
-        p.symbol: p for p in broker_positions if p.quantity > 0
+        p.symbol: p for p in broker_positions if p.quantity != 0
     }
 
     discrepancies: list[ReconciliationDiscrepancy] = []
@@ -206,6 +208,18 @@ class RealTimeShadowReconciler:
                 timestamp_utc=now,
             )
         )
+    elif internal_margin > Decimal("0"):
+      discrepancies.append(
+          ReconciliationDiscrepancy(
+              discrepancy_type="MARGIN_DISCREPANCY",
+              symbol="PORTFOLIO",
+              internal_value=f"₹{internal_margin}",
+              broker_value=f"₹{broker_margins.used_margin}",
+              variance=f"₹{margin_diff} (100.00%)",
+              severity="WARNING",
+              timestamp_utc=now,
+          )
+      )
 
     # 4. Automated fail-safe risk reduction
     kill_switch_triggered = False

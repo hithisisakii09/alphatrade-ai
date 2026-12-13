@@ -158,6 +158,8 @@ class PreFlightReadinessEngine:
 
       if has_key and has_client and has_pin and has_totp:
         return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.PASSED, (time.time() - t0) * 1000, "Angel One SmartAPI credentials and TOTP secret configured", True)
+      elif is_live_mode_authorized():
+        return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.FAILED, (time.time() - t0) * 1000, "LIVE mode authorized but Angel One credentials/TOTP secret missing", True)
       else:
         return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.PASSED, (time.time() - t0) * 1000, "Paper emulation gateway active (standalone sandbox mode)", False)
     except Exception as exc:

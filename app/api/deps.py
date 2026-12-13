@@ -416,7 +416,16 @@ def set_runtime_execution_mode(target_mode: str) -> dict[str, Any]:
     if clean_mode == "PAPER":
       os.environ["ALPHATRADE_EXECUTION_MODE"] = "PAPER"
       os.environ["ALPHATRADE_FNO_PAPER_ONLY"] = "true"
+      _cfg.execution_mode = "PAPER"
       _sor.default_gateway = "PAPER_INTERNAL"
+      if getattr(_daily_runner, "live_gateway", None) is not None:
+        try:
+          _daily_runner.live_gateway.disconnect()
+        except Exception:
+          pass
+        _daily_runner.live_gateway = None
+      if _shadow_reconciler is not None and _paper_gw is not None:
+        _shadow_reconciler.gateway = _paper_gw
       if hasattr(_daily_runner, "etf_paper_gateway") and hasattr(_daily_runner, "etf_execution_gateway"):
         _daily_runner.etf_execution_gateway = _daily_runner.etf_paper_gateway
 
@@ -499,6 +508,7 @@ def set_runtime_execution_mode(target_mode: str) -> dict[str, Any]:
 
       os.environ["ALPHATRADE_EXECUTION_MODE"] = "LIVE"
       os.environ["ALPHATRADE_FNO_PAPER_ONLY"] = "true"
+      _cfg.execution_mode = "LIVE"
 
       if gw.name not in _sor.gateways:
         _sor.register_gateway(gw)

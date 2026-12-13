@@ -1,11 +1,13 @@
 """Zero-trust asynchronous webhook notification service for Discord and Telegram."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import logging
 import os
+import re
 import threading
 from typing import Any
 import httpx
@@ -14,6 +16,18 @@ from app.core.clock import to_ist
 from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
 
 logger = logging.getLogger(__name__)
+
+
+_NOTIFY_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alphatrade_notify")
+
+
+def _redact_secrets(text: str, *secrets: str | None) -> str:
+  cleaned = re.sub(r"bot[0-9A-Za-z_:-]+", "bot[REDACTED]", str(text))
+  cleaned = re.sub(r"https://discord(?:app)?\.com/api/webhooks/\S+", "https://discord.com/api/webhooks/[REDACTED]", cleaned)
+  for sec in secrets:
+    if sec:
+      cleaned = cleaned.replace(sec, "[REDACTED]")
+  return cleaned
 
 
 class WebhookNotificationService:
@@ -171,7 +185,7 @@ class WebhookNotificationService:
           resp = client.post(self.discord_webhook_url, json={"content": content})
           results["discord"] = (200 <= resp.status_code < 300)
       except Exception as e:
-        logger.warning(f"Failed to dispatch Discord webhook: {e}")
+        logger.warning(f"Failed to dispatch Discord webhook: {_redact_secrets(str(e), self.discord_webhook_url)}")
 
     # 2. Dispatch to Telegram
     if self.telegram_bot_token and self.telegram_chat_id:
@@ -186,15 +200,15 @@ class WebhookNotificationService:
           resp = client.post(url, json=payload)
           results["telegram"] = (200 <= resp.status_code < 300)
       except Exception as e:
-        logger.warning(f"Failed to dispatch Telegram notification: {e}")
+        logger.warning(f"Failed to dispatch Telegram notification: {_redact_secrets(str(e), self.telegram_bot_token)}")
 
     return results
 
   def send_message_background(self, content: str) -> None:
-    """Dispatches webhook alert in a background daemon thread, returning immediately (< 1ms)."""
+    """Dispatches webhook alert in a bounded thread pool, returning immediately (< 1ms)."""
     if not self.is_configured:
       return
-    threading.Thread(target=self.send_message_sync, args=(content,), daemon=True).start()
+    _NOTIFY_EXECUTOR.submit(self.send_message_sync, content)
 
   async def send_message_async(self, content: str) -> dict[str, bool]:
     """Asynchronously dispatches message to Discord and Telegram without blocking."""

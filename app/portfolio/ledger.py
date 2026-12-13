@@ -139,7 +139,7 @@ class PortfolioLedger:
     amt = round_paise(amount_inr)
     new_bal = round_paise(curr_cash + amt)
     self._cash_balance = new_bal
-    if entry_type in ("ENTRY_FEES", "EXIT_FEES"):
+    if entry_type in ("FEE_DEBIT", "ENTRY_FEES", "EXIT_FEES"):
       self._total_fees = round_paise(self._total_fees + abs(amt))
     entry = LedgerEntryRecord(
         user_id=self.user_id,
@@ -198,7 +198,9 @@ class PortfolioLedger:
     else:
       total_fees = self._total_fees
 
-    open_market_val = round_paise(deployed + unrealized)
+    open_pos = self.get_open_positions()
+    open_entry_fees = sum((to_decimal(p.entry_fees_inr) for p in open_pos), Decimal("0.00"))
+    open_market_val = round_paise(deployed + unrealized + open_entry_fees)
     net_eq = round_paise(cash + open_market_val)
 
     snap = PortfolioSnapshotRecord(

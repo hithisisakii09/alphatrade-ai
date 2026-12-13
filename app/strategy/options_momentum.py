@@ -12,6 +12,7 @@ import logging
 from typing import Literal
 
 from app.core.clock import IST, to_ist
+from app.core.money import round_to_tick
 from app.data.option_chain import AngelOptionChainResolver, OptionContract
 from app.execution.gateway import BrokerOrderRequest
 
@@ -47,14 +48,14 @@ class OptionPositionTracker:
   def __post_init__(self):
     if self.initial_stop_price == Decimal("0.00"):
       # Hard stop loss: -25% of premium
-      self.initial_stop_price = (self.entry_price * Decimal("0.75")).quantize(Decimal("0.05"))
+      self.initial_stop_price = round_to_tick(self.entry_price * Decimal("0.75"), Decimal("0.05"))
       self.current_stop_price = self.initial_stop_price
     if self.target_price_1 == Decimal("0.00"):
       # Target 1: +50% of premium (+₹250+ on 1 lot)
-      self.target_price_1 = (self.entry_price * Decimal("1.50")).quantize(Decimal("0.05"))
+      self.target_price_1 = round_to_tick(self.entry_price * Decimal("1.50"), Decimal("0.05"))
     if self.trailing_activation_price == Decimal("0.00"):
       # Trailing activates at +30% profit
-      self.trailing_activation_price = (self.entry_price * Decimal("1.30")).quantize(Decimal("0.05"))
+      self.trailing_activation_price = round_to_tick(self.entry_price * Decimal("1.30"), Decimal("0.05"))
     if self.highest_price_since_entry == Decimal("0.00"):
       self.highest_price_since_entry = self.entry_price
 
@@ -80,7 +81,7 @@ class OptionPositionTracker:
           if self.highest_price_since_entry >= self.target_price_1
           else Decimal("0.90")
       )
-      trail_stop = (self.highest_price_since_entry * trail_multiplier).quantize(Decimal("0.05"))
+      trail_stop = round_to_tick(self.highest_price_since_entry * trail_multiplier, Decimal("0.05"))
       if trail_stop > self.current_stop_price:
         self.current_stop_price = trail_stop
         logger.info(
@@ -101,7 +102,7 @@ class OptionPositionTracker:
       return "INITIAL_STOP_LOSS_HIT"
 
     # 3. Super Target Hit (+100% gain)
-    super_target = (self.entry_price * Decimal("2.00")).quantize(Decimal("0.05"))
+    super_target = round_to_tick(self.entry_price * Decimal("2.00"), Decimal("0.05"))
     if current_price >= super_target:
       return "SUPER_TARGET_100PCT_GAIN_HIT"
 
@@ -205,6 +206,8 @@ class NiftyOptionsMomentumEngine:
       current_candle_close: Decimal,
       current_rvol: float,
       current_time_utc: datetime,
+      option_ltp: Decimal | None = None,
+      available_cash: Decimal | None = None,
   ) -> BrokerOrderRequest | None:
     """Evaluates 1-minute candle breakout against NIFTY ORB boundaries."""
     # Gates: Already in trade, max daily trades exceeded, or ORB not formed
@@ -247,17 +250,35 @@ class NiftyOptionsMomentumEngine:
       logger.warning("No valid NIFTY %s option contract found.", signal_direction)
       return None
 
+    order_qty = contract.lotsize
+    order_price: Decimal | None = None
+    if option_ltp is not None:
+      if option_ltp < self.MIN_OPTION_PREMIUM_INR or option_ltp > self.MAX_OPTION_PREMIUM_INR:
+        logger.info("Option LTP %s outside [%s, %s] bounds.", option_ltp, self.MIN_OPTION_PREMIUM_INR, self.MAX_OPTION_PREMIUM_INR)
+        return None
+      risk_capped_budget = self.max_risk_per_trade_inr * Decimal("4")
+      effective_budget = min(self.max_budget_per_trade_inr, risk_capped_budget)
+      if available_cash is not None:
+        effective_budget = min(effective_budget, available_cash)
+      lots = self.compute_target_lots(effective_budget, option_ltp, contract.lotsize)
+      if lots <= 0:
+        logger.info("Insufficient budget %s for %s @ %s (lot=%d).", effective_budget, contract.symbol, option_ltp, contract.lotsize)
+        return None
+      order_qty = lots * contract.lotsize
+      order_price = option_ltp
+
     logger.info(
-        "NIFTY %s Breakout Detected @ Spot Rs.%.2f. Selected Contract: %s (Token: %s, Lotsize: %d)",
-        signal_direction, current_spot_price, contract.symbol, contract.token, contract.lotsize,
+        "NIFTY %s Breakout Detected @ Spot Rs.%.2f. Selected Contract: %s (Token: %s, Qty: %d)",
+        signal_direction, current_spot_price, contract.symbol, contract.token, order_qty,
     )
 
     # Build order request
     order_req = BrokerOrderRequest(
         symbol=contract.symbol,
         side="BUY",
-        quantity=contract.lotsize,
+        quantity=order_qty,
         order_type="MARKET",
+        price=order_price,
         exchange="NFO",
         symbol_token=contract.token,
         product_type="INTRADAY",
@@ -307,7 +328,7 @@ class NiftyOptionsMomentumEngine:
     pos.exit_price = exit_price
     pos.exit_reason = exit_reason
     pos.exit_time = exit_time_utc
-    pos.realized_pnl = ((exit_price - pos.entry_price) * Decimal(pos.quantity)).quantize(Decimal("0.05"))
+    pos.realized_pnl = round_to_tick((exit_price - pos.entry_price) * Decimal(pos.quantity), Decimal("0.05"))
 
     self.session_realized_pnl += pos.realized_pnl
     self.last_trade_won = pos.realized_pnl > Decimal("0.00")

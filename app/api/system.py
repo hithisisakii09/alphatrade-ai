@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from app.core.clock import to_ist
 from app.core.database import BacktestTradeRecord
 from app.api.deps import (
     _worm_logger,
@@ -199,12 +200,13 @@ def get_recovery_status():
 
 @router.post("/system/recovery/checkpoint", dependencies=[Depends(require_api_key)])
 def trigger_hot_checkpoint():
+  ist_today = to_ist(datetime.now(timezone.utc)).date().isoformat()
   with _SessionLocal() as session:
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
     ledger = PortfolioLedger(session, prof.reference_capital)
     open_pos = session.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
     snapshot = _recovery_mgr.create_snapshot(
-        session_date=date.today().isoformat(),
+        session_date=ist_today,
         open_positions=[
             {
                 "position_id": p.position_id,
@@ -220,7 +222,7 @@ def trigger_hot_checkpoint():
         ledger_state={
             "cash_balance_inr": str(ledger.get_cash_balance()),
             "deployed_exposure_inr": str(ledger.get_deployed_exposure()),
-            "realized_pnl_inr": str(ledger.get_daily_realized_pnl(date.today().isoformat())),
+            "realized_pnl_inr": str(ledger.get_daily_realized_pnl(ist_today)),
         },
     )
   return {

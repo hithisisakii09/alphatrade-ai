@@ -560,40 +560,75 @@ class ScheduledDailyRunner:
       open_positions = ledger.get_open_positions()
 
       for pos in open_positions:
-        if pos.symbol.endswith(("CE", "PE")) and self.options_engine is not None and self.live_gateway is not None:
-          from app.strategy.options_momentum import OptionPositionTracker
-          con = (
-              self.options_resolver.get_contract_by_symbol(pos.symbol)
-              if self.options_resolver and hasattr(self.options_resolver, "get_contract_by_symbol")
-              else None
-          )
-          tracker = OptionPositionTracker(
-              position_id=pos.position_id,
-              symbol=pos.symbol,
-              token=con.token if con else "",
-              option_type="CE" if pos.symbol.endswith("CE") else "PE",
-              strike=con.strike if con else Decimal("0"),
-              expiry=con.expiry if con else "",
-              quantity=pos.quantity,
-              entry_price=to_decimal(pos.entry_price),
-              entry_time=pos.opened_at_utc,
-              initial_stop_price=to_decimal(pos.initial_stop_price),
-              current_stop_price=to_decimal(pos.current_stop_price),
-              trailing_activation_price=to_decimal(pos.trailing_activation_price),
-              trailing_activated=bool(pos.trailing_activated),
-              highest_price_since_entry=to_decimal(pos.highest_price_since_entry),
-          )
-          opt_res = self._manage_open_option_position(tracker, ts, dt_ist, session_date)
-          if opt_res.get("status") == "CLOSED":
-            closed.append({
-                "symbol": pos.symbol,
-                "exit_price": str(opt_res.get("exit_price", pos.entry_price)),
-                "reason": str(opt_res.get("exit_reason", "EOD_FORCED_LIQUIDATION_1510")),
-            })
+        if len(pos.symbol) > 3 and pos.symbol[-2:] in ("CE", "PE") and pos.symbol[-3].isdigit():
+          if self.options_engine is not None and self.live_gateway is not None:
+            from app.strategy.options_momentum import OptionPositionTracker
+            con = (
+                self.options_resolver.get_contract_by_symbol(pos.symbol)
+                if self.options_resolver and hasattr(self.options_resolver, "get_contract_by_symbol")
+                else None
+            )
+            tracker = OptionPositionTracker(
+                position_id=pos.position_id,
+                symbol=pos.symbol,
+                token=con.token if con else "",
+                option_type="CE" if pos.symbol.endswith("CE") else "PE",
+                strike=con.strike if con else Decimal("0"),
+                expiry=con.expiry if con else "",
+                quantity=pos.quantity,
+                entry_price=to_decimal(pos.entry_price),
+                entry_time=pos.opened_at_utc,
+                initial_stop_price=to_decimal(pos.initial_stop_price),
+                current_stop_price=to_decimal(pos.current_stop_price),
+                trailing_activation_price=to_decimal(pos.trailing_activation_price),
+                trailing_activated=bool(pos.trailing_activated),
+                highest_price_since_entry=to_decimal(pos.highest_price_since_entry),
+            )
+            opt_res = self._manage_open_option_position(tracker, ts, dt_ist, session_date)
+            if opt_res.get("status") == "CLOSED":
+              closed.append({
+                  "symbol": pos.symbol,
+                  "exit_price": str(opt_res.get("exit_price", pos.entry_price)),
+                  "reason": str(opt_res.get("exit_reason", "EOD_FORCED_LIQUIDATION_1510")),
+              })
           continue
-        ref_price = to_decimal(pos.current_stop_price or pos.entry_price)
+        latest_market_price = self.candle_cache.get_latest_price(pos.symbol) if hasattr(self.candle_cache, "get_latest_price") else None
+        if latest_market_price is None:
+          bars = self.candle_cache.get_bars(pos.symbol) if hasattr(self.candle_cache, "get_bars") else []
+          if bars:
+            latest_market_price = bars[-1].close
+        ref_price = to_decimal(latest_market_price or pos.current_stop_price or pos.entry_price)
+        idem_key = f"EOD_LIQ_{pos.position_id}_{dt_ist.strftime('%H%M%S')}"
+        if is_live_mode_authorized() and self.live_gateway:
+          try:
+            live_liq_req = BrokerOrderRequest(
+                symbol=pos.symbol,
+                side="SELL",
+                quantity=pos.quantity,
+                price=ref_price,
+                order_type="MARKET",
+                product_type="MIS",
+                idempotency_key=idem_key,
+            )
+            live_resp = self.live_gateway.place_order(live_liq_req)
+            if live_resp.status not in ("ACCEPTED", "FILLED"):
+              logger.error(
+                  f"Angel One EOD liquidation REJECTED for {pos.symbol}: {live_resp.rejection_reason} "
+                  f"— leaving local position OPEN to retry on next tick."
+              )
+              continue
+            logger.info(
+                f"Angel One EOD liquidation CONFIRMED for {pos.symbol}: "
+                f"broker_order_id={live_resp.broker_order_id} qty={pos.quantity}"
+            )
+          except Exception as e:
+            logger.error(
+                f"Angel One EOD liquidation exception for {pos.symbol}: {e} "
+                f"— leaving local position OPEN to retry on next tick."
+            )
+            continue
         order, _ = broker.submit_order(
-            idempotency_key=f"EOD_LIQ_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+            idempotency_key=idem_key,
             symbol=pos.symbol,
             session_date=session_date,
             side="SELL",
@@ -613,35 +648,6 @@ class ScheduledDailyRunner:
               "exit_price": str(fill.fill_price),
               "reason": "EOD_FORCED_LIQUIDATION",
           })
-
-          # FIX: Dispatch live EOD liquidation and log outcome clearly
-          if is_live_mode_authorized() and self.live_gateway:
-            try:
-              live_liq_req = BrokerOrderRequest(
-                  symbol=pos.symbol,
-                  side="SELL",
-                  quantity=pos.quantity,
-                  price=ref_price,
-                  order_type="MARKET",
-                  product_type="MIS",
-                  idempotency_key=f"EOD_LIQ_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
-              )
-              live_resp = self.live_gateway.place_order(live_liq_req)
-              if live_resp.status in ("ACCEPTED", "FILLED"):
-                logger.info(
-                    f"Angel One EOD liquidation CONFIRMED for {pos.symbol}: "
-                    f"broker_order_id={live_resp.broker_order_id} qty={pos.quantity}"
-                )
-              else:
-                logger.error(
-                    f"Angel One EOD liquidation REJECTED for {pos.symbol}: {live_resp.rejection_reason} "
-                    f"— position may still be open on Angel One! Check Angel One app immediately."
-                )
-            except Exception as e:
-              logger.error(
-                  f"Angel One EOD liquidation exception for {pos.symbol}: {e} "
-                  f"— position may still be open on Angel One! Check Angel One app immediately."
-              )
           if self.notification_service.is_configured:
             try:
               msg = self.notification_service.format_position_exit_message(
@@ -734,7 +740,7 @@ class ScheduledDailyRunner:
       # Focus 100% of micro-capital margin on NIFTY F&O; only monitor any already-open equity positions.
       with self.SessionLocal() as db:
         open_eq = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
-        target_symbols = [p.symbol for p in open_eq if not p.symbol.endswith(("CE", "PE"))]
+        target_symbols = [p.symbol for p in open_eq if not (len(p.symbol) > 3 and p.symbol[-2:] in ("CE", "PE") and p.symbol[-3].isdigit())]
 
     # Check session rollover for live candle cache
     self.candle_cache.check_session_rollover(session_date)
@@ -812,10 +818,40 @@ class ScheduledDailyRunner:
               open_pos.current_stop_price = eval_res.current_stop_price
               db.flush()
 
-            # Execute exit if stop triggered
+            # Execute exit if stop triggered (broker-first in LIVE mode)
             if eval_res.should_exit and eval_res.trigger_price is not None:
+              exit_idem_key = f"LIVE_EXIT_{open_pos.position_id}_{latest_bar.timestamp_utc.strftime('%H%M%S')}"
+              if is_live_mode_authorized() and self.live_gateway:
+                try:
+                  live_exit_req = BrokerOrderRequest(
+                      symbol=sym,
+                      side="SELL",
+                      quantity=open_pos.quantity,
+                      price=eval_res.trigger_price,
+                      order_type="MARKET",
+                      product_type="MIS",
+                      idempotency_key=exit_idem_key,
+                  )
+                  live_resp = self.live_gateway.place_order(live_exit_req)
+                  if live_resp.status not in ("ACCEPTED", "FILLED"):
+                    logger.error(
+                        f"Angel One EXIT REJECTED for {sym}: {live_resp.rejection_reason} "
+                        f"— keeping local position OPEN to retry on next tick."
+                    )
+                    continue
+                  logger.info(
+                      f"Angel One EXIT confirmed for {sym}: broker_order_id={live_resp.broker_order_id} "
+                      f"reason={eval_res.exit_reason} price={eval_res.trigger_price}"
+                  )
+                except Exception as e:
+                  logger.error(
+                      f"Angel One EXIT exception for {sym}: {e} "
+                      f"— keeping local position OPEN to retry on next tick."
+                  )
+                  continue
+
               exit_order, _ = broker.submit_order(
-                  idempotency_key=f"LIVE_EXIT_{open_pos.position_id}_{latest_bar.timestamp_utc.strftime('%H%M%S')}",
+                  idempotency_key=exit_idem_key,
                   symbol=sym,
                   session_date=session_date,
                   side="SELL",
@@ -837,34 +873,6 @@ class ScheduledDailyRunner:
                     "reason": eval_res.exit_reason,
                     "exit_price": str(sell_fill.fill_price),
                 })
-                # FIX: Dispatch live exit order and log outcome clearly
-                if is_live_mode_authorized() and self.live_gateway:
-                  try:
-                    live_exit_req = BrokerOrderRequest(
-                        symbol=sym,
-                        side="SELL",
-                        quantity=open_pos.quantity,
-                        price=eval_res.trigger_price,
-                        order_type="MARKET",
-                        product_type="MIS",
-                        idempotency_key=f"LIVE_EXIT_{open_pos.position_id}_{latest_bar.timestamp_utc.strftime('%H%M%S')}",
-                    )
-                    live_resp = self.live_gateway.place_order(live_exit_req)
-                    if live_resp.status in ("ACCEPTED", "FILLED"):
-                      logger.info(
-                          f"Angel One EXIT confirmed for {sym}: broker_order_id={live_resp.broker_order_id} "
-                          f"reason={eval_res.exit_reason} price={eval_res.trigger_price}"
-                      )
-                    else:
-                      logger.error(
-                          f"Angel One EXIT REJECTED for {sym}: {live_resp.rejection_reason} "
-                          f"— position may still be open on Angel One! Manual intervention required."
-                      )
-                  except Exception as e:
-                    logger.error(
-                        f"Angel One EXIT exception for {sym}: {e} "
-                        f"— position may still be open on Angel One! Manual intervention required."
-                    )
               continue
 
           # 4. Opening Range Formation (09:15 - 09:30 IST)
@@ -1267,7 +1275,7 @@ class ScheduledDailyRunner:
             .filter(PositionRecord.status == "OPEN")
             .all()
         )
-        opt_recs = [p for p in open_opt if p.symbol.endswith(("CE", "PE"))]
+        opt_recs = [p for p in open_opt if len(p.symbol) > 3 and p.symbol[-2:] in ("CE", "PE") and p.symbol[-3].isdigit()]
         if len(opt_recs) > 1:
           results = []
           for p_rec in opt_recs:
@@ -1334,7 +1342,7 @@ class ScheduledDailyRunner:
           .all()
       )
       for p_ord in pending_fno:
-        if p_ord.symbol.endswith(("CE", "PE")):
+        if len(p_ord.symbol) > 3 and p_ord.symbol[-2:] in ("CE", "PE") and p_ord.symbol[-3].isdigit():
           if hasattr(self.live_gateway, "get_order_status"):
             checked = self.live_gateway.get_order_status(p_ord.order_id)
             if checked and checked.status == "FILLED":
@@ -1881,8 +1889,27 @@ class ScheduledDailyRunner:
         if not pos or pos.quantity <= 0:
           return None
         exit_p = (open_prices.get(sym) if open_prices and sym in open_prices else None) or to_decimal(pos.current_stop_price or pos.entry_price)
+        exit_idem_key = f"ETF_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}"
+        gw_req = BrokerOrderRequest(
+            symbol=sym,
+            side="SELL",
+            quantity=pos.quantity,
+            price=exit_p,
+            order_type="MARKET",
+            product_type="CNC",
+            idempotency_key=exit_idem_key,
+        )
+        etf_gw = (
+            self.live_gateway
+            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+            else self.etf_paper_gateway
+        )
+        gw_resp = etf_gw.place_order(gw_req)
+        if etf_gw is self.live_gateway and gw_resp.status not in ("ACCEPTED", "FILLED"):
+          logger.error(f"Live ETF exit rejected for {sym}: {gw_resp.status} ({gw_resp.rejection_reason})")
+          return None
         order, _ = broker.submit_order(
-            idempotency_key=f"ETF_EXIT_{pos.position_id}_{dt_ist.strftime('%H%M%S')}",
+            idempotency_key=exit_idem_key,
             symbol=sym,
             session_date=s_date,
             side="SELL",
@@ -1892,21 +1919,6 @@ class ScheduledDailyRunner:
         )
         order.reason = reason_str
         fill = broker.execute_fill_on_bar(order, bar_open_price=exit_p, timestamp_utc=ts)
-        gw_req = BrokerOrderRequest(
-            symbol=sym,
-            side="SELL",
-            quantity=pos.quantity,
-            price=exit_p,
-            order_type="MARKET",
-            product_type="CNC",
-            idempotency_key=order.idempotency_key,
-        )
-        etf_gw = (
-            self.live_gateway
-            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
-            else self.etf_paper_gateway
-        )
-        gw_resp = etf_gw.place_order(gw_req)
         fill_res = {
             "order_id": order.order_id,
             "broker_order_id": gw_resp.broker_order_id,
@@ -1934,12 +1946,31 @@ class ScheduledDailyRunner:
           else:
             buy_p = Decimal("200.00")
         cash_avail = ledger.get_cash_balance()
-        target_allocation = (cash_avail * weight).quantize(Decimal("0.01"))
+        target_allocation = (cash_avail * weight * Decimal("0.99")).quantize(Decimal("0.01"))
         qty = int(target_allocation // buy_p)
         if qty <= 0:
           return None
+        buy_idem_key = f"ETF_BUY_{sym}_{dt_ist.strftime('%H%M%S')}"
+        gw_req = BrokerOrderRequest(
+            symbol=sym,
+            side="BUY",
+            quantity=qty,
+            price=buy_p,
+            order_type="MARKET",
+            product_type="CNC",
+            idempotency_key=buy_idem_key,
+        )
+        etf_gw = (
+            self.live_gateway
+            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+            else self.etf_paper_gateway
+        )
+        gw_resp = etf_gw.place_order(gw_req)
+        if etf_gw is self.live_gateway and gw_resp.status not in ("ACCEPTED", "FILLED"):
+          logger.error(f"Live ETF buy rejected for {sym}: {gw_resp.status} ({gw_resp.rejection_reason})")
+          return None
         order, _ = broker.submit_order(
-            idempotency_key=f"ETF_BUY_{sym}_{dt_ist.strftime('%H%M%S')}",
+            idempotency_key=buy_idem_key,
             symbol=sym,
             session_date=s_date,
             side="BUY",
@@ -1949,21 +1980,6 @@ class ScheduledDailyRunner:
         )
         order.reason = reason_str
         fill = broker.execute_fill_on_bar(order, bar_open_price=buy_p, timestamp_utc=ts)
-        gw_req = BrokerOrderRequest(
-            symbol=sym,
-            side="BUY",
-            quantity=qty,
-            price=buy_p,
-            order_type="MARKET",
-            product_type="CNC",
-            idempotency_key=order.idempotency_key,
-        )
-        etf_gw = (
-            self.live_gateway
-            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
-            else self.etf_paper_gateway
-        )
-        gw_resp = etf_gw.place_order(gw_req)
         fill_p = fill.fill_price if fill else buy_p
         self.etf_strategy.current_symbol = sym
         self.etf_strategy.peak_price = fill_p

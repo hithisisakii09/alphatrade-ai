@@ -200,6 +200,7 @@ class PaperBrokerGateway(BrokerGateway):
     self.ledger = ledger
     self._connected = True
     self._orders: dict[str, BrokerOrderResponse] = {}
+    self._idempotency_cache: dict[str, BrokerOrderResponse] = {}
 
   def connect(self) -> bool:
     assert_safe_execution_mode()
@@ -223,6 +224,8 @@ class PaperBrokerGateway(BrokerGateway):
 
   def place_order(self, request: BrokerOrderRequest) -> BrokerOrderResponse:
     assert_safe_execution_mode()
+    if request.idempotency_key in self._idempotency_cache:
+      return self._idempotency_cache[request.idempotency_key]
     now = datetime.now(timezone.utc)
     broker_id = f"PB_ORD_{uuid.uuid4().hex[:10]}"
 
@@ -240,6 +243,7 @@ class PaperBrokerGateway(BrokerGateway):
           timestamp_utc=now,
       )
       self._orders[broker_id] = resp
+      self._idempotency_cache[request.idempotency_key] = resp
       return resp
 
     fill_price = request.price
@@ -256,6 +260,7 @@ class PaperBrokerGateway(BrokerGateway):
         timestamp_utc=now,
     )
     self._orders[broker_id] = resp
+    self._idempotency_cache[request.idempotency_key] = resp
     return resp
 
   def cancel_order(self, broker_order_id: str) -> bool:
@@ -284,12 +289,14 @@ class PaperBrokerGateway(BrokerGateway):
     if self.ledger is None:
       return []
     res: list[BrokerPosition] = []
-    open_positions = self.ledger.get_open_positions() if hasattr(self.ledger, "get_open_positions") else {}
-    for sym, pos in open_positions.items():
+    open_positions = self.ledger.get_open_positions() if hasattr(self.ledger, "get_open_positions") else []
+    pos_iter = open_positions.values() if isinstance(open_positions, dict) else open_positions
+    for pos in pos_iter:
+      sym = getattr(pos, "symbol", "")
       qty = getattr(pos, "quantity", 0)
       avg_p = getattr(pos, "entry_price", Decimal("0.00"))
       curr_p = getattr(pos, "current_price", avg_p)
-      pnl = getattr(pos, "unrealized_pnl", Decimal("0.00"))
+      pnl = getattr(pos, "unrealized_pnl", getattr(pos, "unrealized_pnl_inr", Decimal("0.00")))
       res.append(
           BrokerPosition(
               symbol=sym,
@@ -328,6 +335,7 @@ class MockAngelSmartAPIGateway(BrokerGateway):
     super().__init__(name=name)
     self._connected = True
     self._orders: dict[str, BrokerOrderResponse] = {}
+    self._idempotency_cache: dict[str, BrokerOrderResponse] = {}
     self._positions: dict[str, BrokerPosition] = {}
     self._cash: Decimal = Decimal("100000.00")
     self._used_margin: Decimal = Decimal("0.00")
@@ -675,18 +683,24 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       return True
     return False
 
+  _INTERNAL_TO_BROKER_SYMBOL = {
+      "TATAMOTORS": "TMPV",
+  }
+  _BROKER_TO_INTERNAL_SYMBOL = {v: k for k, v in _INTERNAL_TO_BROKER_SYMBOL.items()}
+
   def _resolve_tradingsymbol(self, symbol: str, is_nfo: bool) -> str:
     sym = symbol.strip().upper()
     if is_nfo:
       return sym
-    alias_map = {
-        "TATAMOTORS": "TMPV-EQ",
-    }
-    if sym in alias_map:
-      return alias_map[sym]
+    base = sym[:-3] if sym.endswith("-EQ") else sym
+    mapped = self._INTERNAL_TO_BROKER_SYMBOL.get(base, base)
+    return f"{mapped}-EQ"
+
+  def _normalize_broker_symbol(self, tradingsymbol: str) -> str:
+    sym = (tradingsymbol or "").strip().upper()
     if sym.endswith("-EQ"):
-      return sym
-    return f"{sym}-EQ"
+      sym = sym[:-3]
+    return self._BROKER_TO_INTERNAL_SYMBOL.get(sym, sym)
 
   def _read_get(self, url: str):
     for attempt in range(4):
@@ -700,18 +714,30 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     response.raise_for_status()
     return response
 
+  @staticmethod
+  def _map_orderbook_status(raw_status: str, qty: int, filled: int) -> str:
+    low = (raw_status or "").strip().lower()
+    if low in ("complete", "filled"):
+      return "FILLED"
+    if low in ("rejected", "cancelled"):
+      return low.upper()
+    if low in ("partially filled", "partial", "partially_filled") or (0 < filled < qty):
+      return "PARTIALLY_FILLED"
+    return "ACCEPTED"
+
   def _reconcile_order_from_orderbook(
       self,
       client_order_id: str,
       tag: str | None = None,
       symbol: str | None = None,
+      side: str | None = None,
+      quantity: int | None = None,
   ) -> BrokerOrderResponse | None:
-    """Queries orderbook to find if an order with matching client_order_id or tag was placed."""
+    """Queries orderbook to find if an order with matching ordertag + transactiontype + quantity was placed."""
     try:
       if not self.is_connected():
         self.connect()
       self._rate_limiter.wait()
-      client = self._get_client()
       resp = self._read_get(self.ORDER_BOOK_URL)
       if resp.status_code != 200 or not resp.text.strip():
         return None
@@ -721,30 +747,27 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         return None
 
       for item in orders_list:
-        item_client_id = str(item.get("clientorderid") or "")
         item_tag = str(item.get("ordertag") or "")
-        item_sym = (item.get("tradingsymbol") or "").replace("-EQ", "")
+        item_sym = self._normalize_broker_symbol(item.get("tradingsymbol") or "")
+        item_side = str(item.get("transactiontype") or "").strip().upper()
+        item_qty = int(item.get("quantity") or 0)
 
-        match_client = bool(client_order_id and item_client_id == client_order_id)
         match_tag = bool(tag and item_tag == tag)
-        match_sym = bool(symbol and item_sym == symbol.strip().upper())
+        match_sym = bool(symbol and item_sym == self._normalize_broker_symbol(symbol))
+        match_side = side is None or not item_side or item_side == side.strip().upper()
+        match_qty = quantity is None or item_qty == 0 or item_qty == quantity
 
-        if match_client or match_tag or (match_sym and not client_order_id):
-          raw_status = (item.get("status") or "").lower()
-          if raw_status in ("complete", "filled"):
-            stat = "FILLED"
-          elif raw_status in ("rejected", "cancelled"):
-            stat = raw_status.upper()
-          else:
-            stat = "ACCEPTED"
+        if (match_tag and match_side and match_qty) or (not tag and match_sym and match_side and match_qty):
+          filled = int(item.get("filledshares") or 0)
+          stat = self._map_orderbook_status(item.get("status") or "", item_qty, filled)
 
           return BrokerOrderResponse(
               broker_order_id=str(item.get("orderid", "")),
               client_order_id=client_order_id,
               symbol=item_sym,
-              side=item.get("transactiontype", "BUY"),
-              quantity=int(item.get("quantity") or 0),
-              filled_quantity=int(item.get("filledshares") or 0),
+              side=item_side or "BUY",
+              quantity=item_qty,
+              filled_quantity=filled,
               average_price=to_decimal(str(item.get("averageprice") if item.get("averageprice") is not None else "0")),
               status=stat,
               rejection_reason=item.get("text"),
@@ -891,13 +914,71 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
       return resp
 
-    ordertype = "LIMIT" if (request.order_type == "LIMIT" or request.price is not None) else "MARKET"
-    price_str = f"{request.price:.2f}" if request.price is not None else "0"
+    req_order_type = (request.order_type or "MARKET").strip().upper()
+    variety = "NORMAL"
+    trigger_price_str: str | None = None
+    if req_order_type == "MARKET":
+      ordertype = "MARKET"
+      price_str = "0"
+    elif req_order_type == "LIMIT":
+      if request.price is None or not request.price.is_finite() or request.price <= 0:
+        resp = BrokerOrderResponse(
+            broker_order_id="",
+            client_order_id=request.idempotency_key,
+            symbol=request.symbol,
+            side=request.side,
+            quantity=request.quantity,
+            filled_quantity=0,
+            average_price=Decimal("0.00"),
+            status="REJECTED",
+            rejection_reason="LIMIT_ORDER_PRICE_REQUIRED",
+            timestamp_utc=now,
+        )
+        self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+        return resp
+      ordertype = "LIMIT"
+      price_str = f"{request.price:.2f}"
+    elif req_order_type == "SL-M":
+      if request.trigger_price is None or not request.trigger_price.is_finite() or request.trigger_price <= 0:
+        resp = BrokerOrderResponse(
+            broker_order_id="",
+            client_order_id=request.idempotency_key,
+            symbol=request.symbol,
+            side=request.side,
+            quantity=request.quantity,
+            filled_quantity=0,
+            average_price=Decimal("0.00"),
+            status="REJECTED",
+            rejection_reason="SLM_TRIGGER_PRICE_REQUIRED",
+            timestamp_utc=now,
+        )
+        self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+        return resp
+      variety = "STOPLOSS"
+      ordertype = "STOPLOSS_MARKET"
+      price_str = "0"
+      trigger_price_str = f"{request.trigger_price:.2f}"
+    else:
+      resp = BrokerOrderResponse(
+          broker_order_id="",
+          client_order_id=request.idempotency_key,
+          symbol=request.symbol,
+          side=request.side,
+          quantity=request.quantity,
+          filled_quantity=0,
+          average_price=Decimal("0.00"),
+          status="REJECTED",
+          rejection_reason=f"UNSUPPORTED_ORDER_TYPE_{req_order_type}",
+          timestamp_utc=now,
+      )
+      self._idempotency_cache[request.idempotency_key] = (time.time(), resp)
+      return resp
+
     product = "INTRADAY" if request.product_type in ("MIS", "INTRADAY") else ("CARRYFORWARD" if is_nfo else "DELIVERY")
     tradingsymbol = self._resolve_tradingsymbol(request.symbol, is_nfo)
 
     payload = {
-        "variety": "NORMAL",
+        "variety": variety,
         "tradingsymbol": tradingsymbol,
         "symboltoken": symbol_token,
         "transactiontype": request.side.upper(),
@@ -910,6 +991,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         "stoploss": "0",
         "quantity": str(request.quantity),
     }
+    if trigger_price_str is not None:
+      payload["triggerprice"] = trigger_price_str
     if request.tag:
       payload["ordertag"] = request.tag
 
@@ -943,7 +1026,9 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
             time.sleep(delay)
             continue
           else:
-            reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, request.tag, request.symbol)
+            reconciled = self._reconcile_order_from_orderbook(
+                request.idempotency_key, request.tag, request.symbol, request.side, request.quantity
+            )
             if reconciled:
               self._idempotency_cache[request.idempotency_key] = (time.time(), reconciled)
               return reconciled
@@ -952,7 +1037,9 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         # 5xx Server Error: Reconcile before failing
         if http_resp.status_code >= 500:
           logger.warning("Angel One server error (%d). Reconciling against orderbook...", http_resp.status_code)
-          reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, request.tag, request.symbol)
+          reconciled = self._reconcile_order_from_orderbook(
+              request.idempotency_key, request.tag, request.symbol, request.side, request.quantity
+          )
           if reconciled:
             self._idempotency_cache[request.idempotency_key] = (time.time(), reconciled)
             return reconciled
@@ -964,7 +1051,9 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
 
       except (httpx.TimeoutException, httpx.NetworkError) as net_err:
         logger.warning("Network timeout/error during place_order for %s: %s. Querying orderbook...", request.symbol, net_err)
-        reconciled = self._reconcile_order_from_orderbook(request.idempotency_key, request.tag, request.symbol)
+        reconciled = self._reconcile_order_from_orderbook(
+            request.idempotency_key, request.tag, request.symbol, request.side, request.quantity
+        )
         if reconciled:
           self._idempotency_cache[request.idempotency_key] = (time.time(), reconciled)
           return reconciled
@@ -1000,7 +1089,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         return resp
 
     if data and data.get("status"):
-      orderid = data.get("data", {}).get("orderid", "")
+      orderid = (data.get("data") or {}).get("orderid", "")
       logger.info("Angel One order ACCEPTED: symbol=%s side=%s qty=%s broker_order_id=%s", request.symbol, request.side, request.quantity, orderid)
 
       if orderid:
@@ -1020,7 +1109,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
                 rejection_reason=verif.rejection_reason,
                 timestamp_utc=verif.timestamp_utc,
             )
-            if verif.status in ("REJECTED", "FILLED"):
+            if verif.status in ("REJECTED", "FILLED", "PARTIALLY_FILLED", "CANCELLED"):
               self._idempotency_cache[request.idempotency_key] = (time.time(), verif_fixed)
               return verif_fixed
         except Exception as check_exc:
@@ -1113,18 +1202,11 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       return None
     for item in orders_list:
       if str(item.get("orderid")) == str(broker_order_id):
-        raw_status = (item.get("status") or "").lower()
-        if raw_status in ("complete", "filled"):
-          stat = "FILLED"
-        elif raw_status in ("rejected", "cancelled"):
-          stat = raw_status.upper()
-        else:
-          stat = "ACCEPTED"
-
         qty = int(item.get("quantity") or 0)
         filled = int(item.get("filledshares") or 0)
+        stat = self._map_orderbook_status(item.get("status") or "", qty, filled)
         avg_price = to_decimal(str(item.get("averageprice") if item.get("averageprice") is not None else "0"))
-        sym = (item.get("tradingsymbol") or "").replace("-EQ", "")
+        sym = self._normalize_broker_symbol(item.get("tradingsymbol") or "")
 
         return BrokerOrderResponse(
             broker_order_id=str(broker_order_id),
@@ -1145,22 +1227,21 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     if not self.is_connected():
       self.connect()
     self._rate_limiter.wait()
-    client = self._get_client()
     try:
       resp = self._read_get(self.POSITIONS_URL)
       resp.raise_for_status()
       if not resp.text.strip():
         return []
       data = resp.json()
-    except Exception:
-      return []
+    except Exception as exc:
+      raise RuntimeError(f"Angel One getPositions query failed: {exc}") from exc
 
     pos_list = data.get("data") or []
     if not isinstance(pos_list, list):
       return []
     results: list[BrokerPosition] = []
     for p in pos_list:
-      sym = (p.get("tradingsymbol") or "").replace("-EQ", "")
+      sym = self._normalize_broker_symbol(p.get("tradingsymbol") or "")
       qty = int(p.get("netqty") or 0)
       avg_p = to_decimal(str(p.get("netprice") if p.get("netprice") is not None else "0"))
       ltp = to_decimal(str(p.get("ltp") if p.get("ltp") is not None else avg_p))
@@ -1224,7 +1305,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           headers=self._get_auth_headers(),
       )
       resp.raise_for_status()
-      spot_data = resp.json().get("data", {}).get("fetched", [])
+      spot_data = (resp.json().get("data") or {}).get("fetched", [])
       if not spot_data:
         raise RuntimeError("Empty spot quote response from Angel One market API for NIFTY (token 26000).")
       ltp_raw = spot_data[0].get("ltp")
@@ -1249,7 +1330,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           headers=self._get_auth_headers(),
       )
       if resp.status_code == 200:
-        fetched = resp.json().get("data", {}).get("fetched", [])
+        fetched = (resp.json().get("data") or {}).get("fetched", [])
         for item in fetched:
           if str(item.get("symbolToken")) == str(symbol_token):
             p = to_decimal(str(item.get("ltp") or 0))
@@ -1307,7 +1388,7 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     candidate_tokens = [tok for _, tok, _ in candidates]
 
     contract = None
-    ltp = target_price or Decimal("6.50")
+    ltp = Decimal("0.00")
     quotes_fetched = False
     if candidate_tokens and self.is_connected():
       affordable: list[tuple[Any, Decimal]] = []
@@ -1370,23 +1451,9 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
         logger.warning("No %s %s option contracts fit within buffered cash %s", target_expiry, opt_type, available_cash)
         return None, Decimal("0.00")
 
-    if not contract:
-      offset = 10 if (target_price and target_price < Decimal("10.00")) else 2
-      contract = resolver.resolve_strike("NIFTY", opt_type, spot_dec, offset_strikes=offset)
-      if not contract:
-        atm = round(spot_dec / step) * step
-        target_strike = atm + (offset * step) if opt_type == "CE" else atm - (offset * step)
-        contract = OptionContract(
-            symbol=f"NIFTY{target_expiry}{int(target_strike)}{opt_type}",
-            token=str(64413),
-            name="NIFTY",
-            strike=target_strike,
-            option_type=opt_type,
-            expiry=target_expiry,
-            lotsize=65,
-            tick_size=Decimal("0.05"),
-            exchange="NFO",
-        )
+    if not contract or ltp <= Decimal("0.00"):
+      logger.warning("No affordable live %s %s option contract resolved (quotes_fetched=%s); failing closed.", target_expiry, opt_type, quotes_fetched)
+      return None, Decimal("0.00")
 
     total_cost = ltp * Decimal(contract.lotsize)
     if total_cost > available_cash:
@@ -1421,19 +1488,23 @@ class SmartOrderRouter:
       request: BrokerOrderRequest,
       preferred_gateway: str | None = None,
   ) -> BrokerOrderResponse:
-    """Selects best connected gateway and routes order."""
+    """Selects best connected gateway and routes order with strict PAPER/LIVE isolation."""
     target = preferred_gateway or self.default_gateway
-    if "LIVE" in target.upper():
+    is_live_target = "LIVE" in target.upper()
+    if is_live_target:
       assert_live_mode_authorized()
     else:
       assert_safe_execution_mode()
 
     if preferred_gateway and preferred_gateway in self.gateways:
       gw = self.gateways[preferred_gateway]
-      if gw.is_connected():
+      if gw.is_connected() and ("LIVE" in gw.name.upper()) == is_live_target:
         return gw.place_order(request)
 
-    connected = [gw for gw in self.gateways.values() if gw.is_connected()]
+    connected = [
+        gw for gw in self.gateways.values()
+        if gw.is_connected() and ("LIVE" in gw.name.upper()) == is_live_target
+    ]
     if not connected:
       raise RuntimeError("No connected broker gateways available in SOR!")
 
