@@ -280,55 +280,48 @@ def _evaluate_point(
     base_config: AppConfig,
     dataset_id: str = "M21_OPTIMIZER_EVAL",
     is_fraction: float = 0.70,
+    split_mode: str = "IS",
 ) -> ParameterEvalResult:
-    """Runs OOS walk-forward backtest for one hyperparameter point and returns metrics."""
+    """Runs walk-forward backtest for one hyperparameter point on IS (default) or OOS split."""
     t0 = time.time()
     cfg = _apply_params_to_config(base_config, point)
 
-    from app.core.database import init_db
+    from app.core.database import BacktestTradeRecord, init_db
     _conn, SessionLocal = init_db("sqlite:///:memory:")
-    db = SessionLocal()
+    with SessionLocal() as db:
+        backtester = EventDrivenBacktester(db, cfg)
+        split_bars: Dict[str, List[CandleBar]] = {}
+        for sym, bars in bars_by_symbol.items():
+            is_part, oos_part = split_bars_chronologically(bars, is_fraction)
+            chosen = oos_part if split_mode == "OOS" else is_part
+            if chosen:
+                split_bars[sym] = chosen
 
-    backtester = EventDrivenBacktester(db, cfg)
-    # Split each symbol chronologically — use OOS portion only
-    oos_bars: Dict[str, List[CandleBar]] = {}
-    for sym, bars in bars_by_symbol.items():
-        _, oos = split_bars_chronologically(bars, is_fraction)
-        if oos:
-            oos_bars[sym] = oos
+        if not any(split_bars.values()):
+            elapsed = time.time() - t0
+            _conn.close()
+            ci_low, ci_high = Decimal("0.00"), Decimal("0.00")
+            return ParameterEvalResult(
+                point=point, total_trades=0, wins=0, win_rate_pct=Decimal("0.00"),
+                win_rate_ci_lower=ci_low, win_rate_ci_upper=ci_high,
+                profit_factor=Decimal("0.00"), net_expectancy_r=Decimal("0.00"),
+                expectancy_ci_lower_r=Decimal("0.00"), expectancy_ci_upper_r=Decimal("0.00"),
+                sharpe_ratio=Decimal("0.00"), sortino_ratio=Decimal("0.00"),
+                max_drawdown_pct=Decimal("0.00"), avg_cost_to_risk_pct=Decimal("0.00"),
+                t_statistic=Decimal("0.00"), p_value=Decimal("1.00"),
+                rejection_of_null=False, evaluation_time_s=elapsed,
+            )
 
-    if not any(oos_bars.values()):
-        elapsed = time.time() - t0
-        _conn.close()
-        ci_low, ci_high = Decimal("0.00"), Decimal("0.00")
-        return ParameterEvalResult(
-            point=point, total_trades=0, wins=0, win_rate_pct=Decimal("0.00"),
-            win_rate_ci_lower=ci_low, win_rate_ci_upper=ci_high,
-            profit_factor=Decimal("0.00"), net_expectancy_r=Decimal("0.00"),
-            expectancy_ci_lower_r=Decimal("0.00"), expectancy_ci_upper_r=Decimal("0.00"),
-            sharpe_ratio=Decimal("0.00"), sortino_ratio=Decimal("0.00"),
-            max_drawdown_pct=Decimal("0.00"), avg_cost_to_risk_pct=Decimal("0.00"),
-            t_statistic=Decimal("0.00"), p_value=Decimal("1.00"),
-            rejection_of_null=False, evaluation_time_s=elapsed,
+        summary = backtester.run_backtest(
+            bars_1m_by_symbol=split_bars,
+            prev_closes_by_symbol=prev_closes,
+            dataset_id=dataset_id,
         )
+        elapsed = time.time() - t0
 
-    summary = backtester.run_backtest(
-        bars_1m_by_symbol=oos_bars,
-        prev_closes_by_symbol=prev_closes,
-        dataset_id=dataset_id,
-    )
-    elapsed = time.time() - t0
+        rows = db.query(BacktestTradeRecord).all()
+        r_multiples: List[Decimal] = [to_decimal(str(r.r_multiple_net)) for r in rows]
 
-    # Gather trade R-multiples from DB (use stored r_multiple_net directly)
-    cur = db.conn.cursor()
-    cur.execute("SELECT r_multiple_net, gross_pnl_inr, total_fees_inr FROM backtest_trades")
-    rows = cur.fetchall()
-    r_multiples: List[Decimal] = []
-    for row in rows:
-        r_multiple_net, gross_pnl, total_fees = row
-        r_multiples.append(to_decimal(str(r_multiple_net)))
-
-    db.conn.close()
     _conn.close()
 
     wins = summary.wins
@@ -551,41 +544,43 @@ def run_hyperparameter_optimization(
     if symbols is None:
         symbols = ["RELIANCE", "SBIN", "TCS", "INFY", "HDFCBANK"]
 
-    # --- Load market data from SQLite ---
-    import sqlite3 as _sqlite3
-    raw_conn = _sqlite3.connect(db_url.replace("sqlite:///", "").replace("sqlite://", ""))
+    # --- Load market data via database abstraction (SQLite & PostgreSQL compatible) ---
+    from app.core.database import MarketCandleRecord, init_db
+    raw_conn, OptSessionLocal = init_db(db_url)
     try:
-        raw_cur = raw_conn.cursor()
-
         bars_by_symbol: Dict[str, List[CandleBar]] = {}
         prev_closes: Dict[str, Decimal] = {}
         total_candles = 0
 
-        for sym in symbols:
-            query = "SELECT timestamp_utc, open, high, low, close, volume FROM market_candles WHERE symbol = ? ORDER BY timestamp_utc ASC"
-            params: tuple = (sym,)
-            if bars_limit:
-                query += " LIMIT ?"
-                params = (sym, bars_limit)
-            raw_cur.execute(query, params)
-            rows = raw_cur.fetchall()
-            bars = []
-            for r in rows:
-                bars.append(CandleBar(
-                    symbol=sym,
-                    timestamp_utc=r[0],
-                    open=to_decimal(str(r[1])),
-                    high=to_decimal(str(r[2])),
-                    low=to_decimal(str(r[3])),
-                    close=to_decimal(str(r[4])),
-                    volume=int(r[5]) if r[5] else 0,
-                ))
-            if bars:
-                bars_by_symbol[sym] = bars
-                prev_closes[sym] = bars[0].open
-                total_candles += len(bars)
+        with OptSessionLocal() as session:
+            for sym in symbols:
+                q = (
+                    session.query(MarketCandleRecord)
+                    .filter(MarketCandleRecord.symbol == sym)
+                    .order_by(MarketCandleRecord.timestamp_utc.asc())
+                )
+                if bars_limit:
+                    q = q.limit(bars_limit)
+                rows = q.all()
+                bars = [
+                    CandleBar(
+                        symbol=sym,
+                        timestamp_utc=r.timestamp_utc,
+                        open=to_decimal(str(r.open)),
+                        high=to_decimal(str(r.high)),
+                        low=to_decimal(str(r.low)),
+                        close=to_decimal(str(r.close)),
+                        volume=int(r.volume) if r.volume else 0,
+                    )
+                    for r in rows
+                ]
+                if bars:
+                    bars_by_symbol[sym] = bars
+                    prev_closes[sym] = bars[0].open
+                    total_candles += len(bars)
     finally:
-        raw_conn.close()
+        if raw_conn is not None and hasattr(raw_conn, "close"):
+            raw_conn.close()
 
     # Determine date range from loaded data
     all_ts = [b.timestamp_utc for sym_bars in bars_by_symbol.values() for b in sym_bars]
@@ -608,7 +603,7 @@ def run_hyperparameter_optimization(
     for i, pt in enumerate(coarse_points[:max_coarse_evals]):
         result = _evaluate_point(
             pt, bars_by_symbol, prev_closes, base_config,
-            dataset_id=f"M21_COARSE_{i:03d}", is_fraction=is_fraction,
+            dataset_id=f"M21_COARSE_{i:03d}", is_fraction=is_fraction, split_mode="IS",
         )
         result.composite_score = _compute_composite_score(result)
         coarse_results.append(result)
@@ -619,12 +614,15 @@ def run_hyperparameter_optimization(
     evaluated_labels = {r.point.label() for r in coarse_results}
     candidate_pool = [p for p in extra_pool if p.label() not in evaluated_labels]
 
-    # Seed GP from top-K coarse results
-    valid_coarse = [r for r in coarse_results if r.total_trades >= MIN_TRADES_FOR_RANKING]
+    # Seed GP from valid top-K coarse results (excluding -999 sentinel evaluations)
+    valid_coarse = [
+        r for r in coarse_results
+        if r.total_trades >= MIN_TRADES_FOR_RANKING and float(r.composite_score) > -900.0
+    ]
     if not valid_coarse:
-        valid_coarse = [r for r in coarse_results if r.total_trades > 0]
+        valid_coarse = [r for r in coarse_results if r.total_trades > 0 and float(r.composite_score) > -900.0]
     if not valid_coarse:
-        valid_coarse = coarse_results
+        valid_coarse = [r for r in coarse_results if float(r.composite_score) > -900.0] or coarse_results
     seeded = sorted(
         valid_coarse,
         key=lambda r: float(r.composite_score),
@@ -632,23 +630,26 @@ def run_hyperparameter_optimization(
     )[:top_k_seeds]
 
     refined_results: List[ParameterEvalResult] = []
+    gp_training_results: List[ParameterEvalResult] = list(seeded)
     all_evaluated = list(coarse_results)
 
     for i in range(bayesian_iterations):
         if not candidate_pool:
             break
-        next_pt = _propose_next_point_gp(all_evaluated, candidate_pool, kappa=2.0 - 0.1 * i)
+        next_pt = _propose_next_point_gp(gp_training_results, candidate_pool, kappa=2.0 - 0.1 * i)
         # Remove from pool
         candidate_pool = [p for p in candidate_pool if p.label() != next_pt.label()]
         result = _evaluate_point(
             next_pt, bars_by_symbol, prev_closes, base_config,
-            dataset_id=f"M21_BAYES_{i:03d}", is_fraction=is_fraction,
+            dataset_id=f"M21_BAYES_{i:03d}", is_fraction=is_fraction, split_mode="IS",
         )
         result.composite_score = _compute_composite_score(result)
         refined_results.append(result)
         all_evaluated.append(result)
+        if float(result.composite_score) > -900.0:
+            gp_training_results.append(result)
 
-    # --- Stage 3: Identify Best ---
+    # --- Stage 3: Identify Best on IS, then validate ONCE on untouched OOS ---
     all_valid = [r for r in all_evaluated if r.total_trades >= MIN_TRADES_FOR_RANKING]
     if not all_valid:
         all_valid = [r for r in all_evaluated if r.total_trades > 0]
@@ -656,8 +657,13 @@ def run_hyperparameter_optimization(
         all_valid = all_evaluated
 
     if all_valid:
-        best = max(all_valid, key=lambda r: float(r.composite_score))
-        best_params = best.point
+        best_is = max(all_valid, key=lambda r: float(r.composite_score))
+        best_params = best_is.point
+        best = _evaluate_point(
+            best_params, bars_by_symbol, prev_closes, base_config,
+            dataset_id="M21_BEST_OOS", is_fraction=is_fraction, split_mode="OOS",
+        )
+        best.composite_score = _compute_composite_score(best)
         improvement = best.net_expectancy_r - Decimal("-0.2404")  # vs M9 baseline
     else:
         best = None

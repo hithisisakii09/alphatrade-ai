@@ -153,6 +153,10 @@ def analyze_order_book(book: OrderBookDepth) -> MicrostructureSnapshot:
   assert_safe_execution_mode()
   best_b = book.best_bid
   best_a = book.best_ask
+  if best_b <= Decimal("0") or best_a <= Decimal("0") or best_a < best_b:
+    raise ValueError(
+        f"Invalid or crossed order book for {book.symbol}: best_bid={best_b}, best_ask={best_a}"
+    )
   mid = book.mid_price
   spread_inr, spread_bps = compute_bid_ask_spread_bps(best_b, best_a)
 
@@ -234,7 +238,8 @@ class MicrostructureLiquidityGate:
     )
     details["relevant_depth"] = relevant_depth
 
-    if relevant_depth < self.min_top_depth_shares:
+    min_required_depth = max(self.min_top_depth_shares, max(0, int(slice_quantity)))
+    if relevant_depth < min_required_depth:
       details["rejection_factor"] = "INSUFFICIENT_TOP_DEPTH"
       return False, "DEPTH_DEPLETION_DEFERRAL", details
 

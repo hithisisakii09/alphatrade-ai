@@ -89,13 +89,20 @@ class MetaStrategyEnsemble:
   def compute_dynamic_weights(self, regime_state: RegimeState | None) -> dict[str, Decimal]:
     """Computes continuous strategy weights by weighting regime matrices with posterior probabilities."""
     assert_safe_execution_mode()
+    if not self.strategies:
+      return {}
+
+    def _equal_weights() -> dict[str, Decimal]:
+      n = Decimal(len(self.strategies))
+      base = (Decimal("1.0000") / n).quantize(Decimal("0.0001"))
+      weights = {k: base for k in self.strategies.keys()}
+      residual = Decimal("1.0000") - sum(weights.values(), Decimal("0.0000"))
+      first_key = next(iter(weights))
+      weights[first_key] = weights[first_key] + residual
+      return weights
+
     if not regime_state:
-      # Default equal-ish neutral weights
-      return {
-          "ORB_TREND_V2": Decimal("0.33"),
-          "VWAP_REVERSION_V1": Decimal("0.34"),
-          "STAT_ARB_PAIRS_V1": Decimal("0.33"),
-      }
+      return _equal_weights()
 
     p_bull = Decimal(str(round(regime_state.bull_prob, 4)))
     p_neutral = Decimal(str(round(regime_state.neutral_prob, 4)))
@@ -118,15 +125,17 @@ class MetaStrategyEnsemble:
       total_w += val
 
     # Normalize weights so they sum strictly to 1.0000
-    normalized_weights: dict[str, Decimal] = {}
-    if total_w > Decimal("0.00"):
-      for strat_id, val in raw_weights.items():
-        norm_val = (val / total_w).quantize(Decimal("0.0001"))
-        normalized_weights[strat_id] = norm_val
-    else:
-      n = Decimal(len(self.strategies))
-      for strat_id in self.strategies.keys():
-        normalized_weights[strat_id] = (Decimal("1.00") / n).quantize(Decimal("0.0001"))
+    if total_w <= Decimal("0.00"):
+      return _equal_weights()
+
+    normalized_weights: dict[str, Decimal] = {
+        strat_id: (val / total_w).quantize(Decimal("0.0001"))
+        for strat_id, val in raw_weights.items()
+    }
+    residual = Decimal("1.0000") - sum(normalized_weights.values(), Decimal("0.0000"))
+    if residual != Decimal("0.0000"):
+      largest_key = max(normalized_weights, key=lambda k: normalized_weights[k])
+      normalized_weights[largest_key] = normalized_weights[largest_key] + residual
 
     return normalized_weights
 
@@ -196,8 +205,21 @@ class MetaStrategyEnsemble:
       # Lowest stop loss gives tightest protection for short
       stop_loss = min(s.stop_loss_price for s in chosen_signals)
 
-    targets = [s.target_price for s in chosen_signals if s.target_price is not None]
-    target_price = round_price(sum(targets) / Decimal(len(targets))) if targets else None
+    weighted_targets = [
+        (s.target_price, s.confidence * dynamic_weights.get(s.strategy_id, Decimal("0.33")))
+        for s in chosen_signals
+        if s.target_price is not None
+    ]
+    if weighted_targets:
+      tw_sum = sum((w for _, w in weighted_targets), Decimal("0"))
+      if tw_sum > Decimal("0"):
+        target_price = round_price(sum((tp * w for tp, w in weighted_targets), Decimal("0")) / tw_sum)
+      else:
+        target_price = round_price(
+            sum((tp for tp, _ in weighted_targets), Decimal("0")) / Decimal(len(weighted_targets))
+        )
+    else:
+      target_price = None
 
     order = SynthesizedEnsembleOrder(
         ensemble_order_id=f"ENS_{symbol}_{uuid.uuid4().hex[:8]}",

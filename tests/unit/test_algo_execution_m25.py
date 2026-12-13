@@ -205,8 +205,8 @@ def test_tca_implementation_shortfall_decomposition():
 
   # Market Impact: (1003.75 - 1002.00) * 800 = 1400.00 INR
   assert rep.market_impact_inr == Decimal("1400.00")
-  # Delay Cost: (1003.00 - 1000.00) * 800 = 2400.00 INR
-  assert rep.delay_cost_inr == Decimal("2400.00")
+  # Delay Cost: (Arrival 1002.00 - Decision 1000.00) * 800 = 1600.00 INR (Perold IS)
+  assert rep.delay_cost_inr == Decimal("1600.00")
   # Opportunity Cost: (1008.00 - 1000.00) * 200 = 1600.00 INR
   assert rep.opportunity_cost_inr == Decimal("1600.00")
   # Total Fees: 20.00 INR

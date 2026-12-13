@@ -232,14 +232,14 @@ class SEBIWORMTradeLogger:
           entry_hash=entry_hash,
       )
 
-      # Append to in-memory chain
-      self._chain.append(entry)
-
-      # WORM file persistence with immediate flush and sync
+      # WORM file persistence with immediate flush and sync BEFORE updating in-memory chain
       with open(self.log_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry.to_dict()) + "\n")
         f.flush()
         os.fsync(f.fileno())
+
+      # Append to in-memory chain
+      self._chain.append(entry)
 
       return entry
 
@@ -260,47 +260,77 @@ class SEBIWORMTradeLogger:
             verification_latency_ms=(time.time() - t0) * 1000.0,
         )
 
-      expected_prev = GENESIS_HASH
-      for i, entry in enumerate(self._chain):
-        # 1. Sequence number continuity
-        if entry.sequence_num != i + 1:
+      def _check_chain(chain_to_check: list[AuditEntry]) -> AuditChainVerificationResult | None:
+        expected_prev = GENESIS_HASH
+        for i, entry in enumerate(chain_to_check):
+          if entry.sequence_num != i + 1:
+            return AuditChainVerificationResult(
+                total_records=len(chain_to_check),
+                genesis_hash=GENESIS_HASH,
+                tip_hash=chain_to_check[-1].entry_hash,
+                is_valid=False,
+                invalid_sequence_num=entry.sequence_num,
+                reason=f"SEQUENCE_DISCONTINUITY: expected {i+1}, got {entry.sequence_num}",
+                verification_latency_ms=(time.time() - t0) * 1000.0,
+            )
+          if entry.prev_hash != expected_prev:
+            return AuditChainVerificationResult(
+                total_records=len(chain_to_check),
+                genesis_hash=GENESIS_HASH,
+                tip_hash=chain_to_check[-1].entry_hash,
+                is_valid=False,
+                invalid_sequence_num=entry.sequence_num,
+                reason=f"PREV_HASH_MISMATCH at sequence {entry.sequence_num}",
+                verification_latency_ms=(time.time() - t0) * 1000.0,
+            )
+          canon = entry.to_canonical_json_excluding_hash()
+          computed_hash = self._compute_hash(entry.prev_hash, canon)
+          if entry.entry_hash != computed_hash:
+            return AuditChainVerificationResult(
+                total_records=len(chain_to_check),
+                genesis_hash=GENESIS_HASH,
+                tip_hash=chain_to_check[-1].entry_hash,
+                is_valid=False,
+                invalid_sequence_num=entry.sequence_num,
+                reason=f"PAYLOAD_HASH_TAMPERED at sequence {entry.sequence_num}",
+                verification_latency_ms=(time.time() - t0) * 1000.0,
+            )
+          expected_prev = entry.entry_hash
+        return None
+
+      mem_err = _check_chain(self._chain)
+      if mem_err is not None:
+        return mem_err
+
+      if os.path.exists(self.log_path):
+        disk_chain: list[AuditEntry] = []
+        try:
+          with open(self.log_path, "r", encoding="utf-8") as f:
+            for line in f:
+              s = line.strip()
+              if s:
+                disk_chain.append(AuditEntry(**json.loads(s)))
+        except Exception as exc:
           return AuditChainVerificationResult(
               total_records=len(self._chain),
               genesis_hash=GENESIS_HASH,
               tip_hash=self._chain[-1].entry_hash,
               is_valid=False,
-              invalid_sequence_num=entry.sequence_num,
-              reason=f"SEQUENCE_DISCONTINUITY: expected {i+1}, got {entry.sequence_num}",
+              reason=f"DISK_CORRUPTION: {exc}",
               verification_latency_ms=(time.time() - t0) * 1000.0,
           )
-
-        # 2. Previous hash link check
-        if entry.prev_hash != expected_prev:
+        if len(disk_chain) != len(self._chain):
           return AuditChainVerificationResult(
-              total_records=len(self._chain),
+              total_records=len(disk_chain),
               genesis_hash=GENESIS_HASH,
               tip_hash=self._chain[-1].entry_hash,
               is_valid=False,
-              invalid_sequence_num=entry.sequence_num,
-              reason=f"PREV_HASH_MISMATCH at sequence {entry.sequence_num}",
+              reason="DISK_CHAIN_LENGTH_MISMATCH",
               verification_latency_ms=(time.time() - t0) * 1000.0,
           )
-
-        # 3. Cryptographic payload hash recalculation
-        canon = entry.to_canonical_json_excluding_hash()
-        computed_hash = self._compute_hash(entry.prev_hash, canon)
-        if entry.entry_hash != computed_hash:
-          return AuditChainVerificationResult(
-              total_records=len(self._chain),
-              genesis_hash=GENESIS_HASH,
-              tip_hash=self._chain[-1].entry_hash,
-              is_valid=False,
-              invalid_sequence_num=entry.sequence_num,
-              reason=f"PAYLOAD_HASH_TAMPERED at sequence {entry.sequence_num}",
-              verification_latency_ms=(time.time() - t0) * 1000.0,
-          )
-
-        expected_prev = entry.entry_hash
+        disk_err = _check_chain(disk_chain)
+        if disk_err is not None:
+          return disk_err
 
       return AuditChainVerificationResult(
           total_records=len(self._chain),

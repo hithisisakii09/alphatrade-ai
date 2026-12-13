@@ -47,6 +47,8 @@ class NSECostEngine:
       raise ValueError("Quantity must be > 0")
 
     raw_p = to_decimal(raw_price)
+    if raw_p <= Decimal("0"):
+      raise ValueError("raw_price must be > 0")
     qty_d = Decimal(quantity)
     half_spread = self.profile.half_spread_pct
 
@@ -59,7 +61,7 @@ class NSECostEngine:
     else:
       slip_pct = to_decimal(custom_slippage_pct) if custom_slippage_pct is not None else self.profile.slippage_pct
 
-    friction_pct = half_spread + slip_pct
+    friction_pct = min(half_spread + slip_pct, Decimal("0.9999"))
 
     if side_u == "BUY":
       eff_price = round_price(raw_p * (Decimal("1") + friction_pct))
@@ -130,4 +132,11 @@ class NSECostEngine:
     sell_leg = self.compute_leg_costs(
         "SELL", quantity, xp, bar_volume=bar_volume, daily_volatility=daily_volatility
     )
-    return round_paise(buy_leg.total_fees_inr + sell_leg.total_fees_inr)
+    return round_paise(
+        buy_leg.total_fees_inr
+        + buy_leg.spread_cost_inr
+        + buy_leg.slippage_cost_inr
+        + sell_leg.total_fees_inr
+        + sell_leg.spread_cost_inr
+        + sell_leg.slippage_cost_inr
+    )

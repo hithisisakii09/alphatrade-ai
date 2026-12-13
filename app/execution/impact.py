@@ -240,10 +240,11 @@ class ExecutionAnalyticsEngine:
               fills_by_order.setdefault(fill.order_id, []).append(fill)
             rows = [
                 (
+                    o.order_id,
                     o.symbol,
                     o.side,
                     o.requested_qty,
-                    o.filled_qty,
+                    f.quantity,
                     o.reference_price,
                     f.fill_price,
                     f.total_fees_inr,
@@ -258,7 +259,7 @@ class ExecutionAnalyticsEngine:
         try:
           c.execute(
               """
-              SELECT o.symbol, o.side, o.requested_qty, o.filled_qty, o.reference_price,
+              SELECT o.order_id, o.symbol, o.side, o.requested_qty, f.quantity, o.reference_price,
                      f.fill_price, f.total_fees_inr
               FROM orders o
               JOIN fills f ON o.order_id = f.order_id
@@ -282,30 +283,35 @@ class ExecutionAnalyticsEngine:
           by_symbol={},
       )
 
-    total_orders = len(rows)
+    total_orders = len({r[0] for r in rows})
     total_shortfall = Decimal("0.0")
     total_fees = Decimal("0.0")
     slippage_bps_list: list[Decimal] = []
     participation_list: list[Decimal] = []
     by_symbol_agg: dict[str, dict[str, Any]] = {}
+    avg_vol_cache: dict[str, int] = {}
 
-    for sym, side, req_q, fill_q, ref_p, fill_p, fees in rows:
+    for ord_id, sym, side, req_q, fill_q, ref_p, fill_p, fees in rows:
       p_ref = Decimal(str(ref_p))
       p_fill = Decimal(str(fill_p))
       qty = int(fill_q)
       fees_inr = Decimal(str(fees))
       turnover = p_fill * Decimal(qty)
+      side_u = side.upper()
 
-      # Slippage = |fill - ref| / ref
+      # Signed slippage by side (positive = adverse cost, negative = price improvement)
       if p_ref > Decimal("0"):
-        slip_ratio = abs(p_fill - p_ref) / p_ref
+        if side_u == "BUY":
+          slip_ratio = (p_fill - p_ref) / p_ref
+        else:
+          slip_ratio = (p_ref - p_fill) / p_ref
         slip_bps = slip_ratio * Decimal("10000")
         slippage_bps_list.append(slip_bps)
       else:
         slip_bps = Decimal("0.0")
 
       # Implementation Shortfall
-      if side.upper() == "BUY":
+      if side_u == "BUY":
         shortfall = (p_fill - p_ref) * Decimal(qty)
       else:
         shortfall = (p_ref - p_fill) * Decimal(qty)
@@ -313,8 +319,10 @@ class ExecutionAnalyticsEngine:
       total_shortfall += shortfall
       total_fees += fees_inr
 
-      # Estimated participation against average bar volume
-      avg_bar_v = self.get_average_bar_volume(sym)
+      # Estimated participation against average bar volume (memoized per symbol)
+      if sym not in avg_vol_cache:
+        avg_vol_cache[sym] = self.get_average_bar_volume(sym)
+      avg_bar_v = avg_vol_cache[sym]
       part_pct = (Decimal(qty) / Decimal(avg_bar_v)) * Decimal("100")
       participation_list.append(part_pct)
 
@@ -322,7 +330,8 @@ class ExecutionAnalyticsEngine:
       sym_entry = by_symbol_agg.setdefault(
           sym,
           {
-              "orders_count": 0,
+              "order_ids": set(),
+              "fills_count": 0,
               "total_shares": 0,
               "total_turnover_inr": Decimal("0.0"),
               "total_fees_inr": Decimal("0.0"),
@@ -330,7 +339,8 @@ class ExecutionAnalyticsEngine:
               "slippage_bps_sum": Decimal("0.0"),
           },
       )
-      sym_entry["orders_count"] += 1
+      sym_entry["order_ids"].add(ord_id)
+      sym_entry["fills_count"] += 1
       sym_entry["total_shares"] += qty
       sym_entry["total_turnover_inr"] += Decimal(str(turnover))
       sym_entry["total_fees_inr"] += fees_inr
@@ -350,14 +360,15 @@ class ExecutionAnalyticsEngine:
 
     formatted_by_symbol = {}
     for s, data in by_symbol_agg.items():
-      cnt = data["orders_count"]
+      cnt = len(data["order_ids"])
+      fills_cnt = data["fills_count"]
       formatted_by_symbol[s] = {
           "orders_count": cnt,
           "total_shares": data["total_shares"],
           "total_turnover_inr": str(round_paise(data["total_turnover_inr"])),
           "total_fees_inr": str(round_paise(data["total_fees_inr"])),
           "implementation_shortfall_inr": str(round_paise(data["total_shortfall_inr"])),
-          "avg_slippage_bps": str(round_price(data["slippage_bps_sum"] / Decimal(cnt))),
+          "avg_slippage_bps": str(round_price(data["slippage_bps_sum"] / Decimal(fills_cnt))),
       }
 
     return ExecutionQualitySummary(

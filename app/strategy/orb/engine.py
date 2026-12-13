@@ -67,6 +67,22 @@ class ORBStrategyEngine:
     session_date = dt_ist.date().isoformat()
     sym = bar_5m.symbol
 
+    if bar_5m.close <= Decimal("0"):
+      return ORBSignalEvaluation(
+          symbol=sym,
+          session_date=session_date,
+          timestamp_utc=bar_5m.timestamp_utc,
+          triggered=False,
+          signal_id=None,
+          signal_price=bar_5m.close,
+          orb_high=orb_state.orb_high if orb_state else None,
+          orb_low=orb_state.orb_low if orb_state else None,
+          vwap=vwap,
+          rvol=rvol,
+          rejection_reason="INVALID_NON_POSITIVE_CLOSE",
+          explanation="Rejected: 5-minute close price must be strictly positive.",
+      )
+
     # 1. Instrument eligibility & liquidity check
     eligible, elig_reason = self.registry.is_eligible(sym, self.config.min_daily_turnover_cr)
     if not eligible:
@@ -283,29 +299,6 @@ class ORBStrategyEngine:
             rvol=rvol,
             rejection_reason="VWAP_EXHAUSTION_BAND_EXCEEDED",
             explanation=vwap_msg,
-        )
-
-    # 13. HMM Volatility Regime filter
-    if getattr(self.config, "require_regime_filter", False) and regime_state is not None:
-      allowed = getattr(self.config, "allowed_regimes", ["BULL", "NEUTRAL"])
-      if regime_state.regime.value not in allowed:
-        return ORBSignalEvaluation(
-            symbol=sym,
-            session_date=session_date,
-            timestamp_utc=bar_5m.timestamp_utc,
-            triggered=False,
-            signal_id=None,
-            signal_price=bar_5m.close,
-            orb_high=orb_state.orb_high,
-            orb_low=orb_state.orb_low,
-            vwap=vwap,
-            rvol=rvol,
-            rejection_reason="ADVERSE_REGIME",
-            explanation=(
-                f"Rejected: Current volatility regime is {regime_state.regime.value} "
-                f"(confidence={regime_state.confidence:.1%}). "
-                f"Allowed regimes: {allowed}."
-            ),
         )
 
     # 13. HMM Volatility Regime filter
