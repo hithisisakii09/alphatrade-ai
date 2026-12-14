@@ -1250,6 +1250,7 @@
 
       <div class="section-card">
         <h2>Eligible NIFTY 100 Instrument Master &amp; Token Mapping</h2>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1284,6 +1285,7 @@
             <tr><td><strong>TATASTEEL</strong></td><td>3499</td><td>₹0.05</td><td>10.0% (F&amp;O Dynamic)</td><td>&ge; ₹25 Cr</td><td><span class="pill ok">ELIGIBLE</span></td></tr>
           </tbody>
         </table>
+        </div>
       </div>
     </section>
 
@@ -1332,6 +1334,7 @@
           <h2>Live Positions &amp; Trailing Peak Tracker</h2>
           <button class="tab-btn" style="padding:0.35rem 0.85rem; font-size:0.8rem; background:#B91C1C; color:#fff; border-color:#B91C1C;" onclick="exitAllPositionsAsap()">⚡ Close All &amp; Free Margin</button>
         </div>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1353,6 +1356,7 @@
             <tr><td colspan="12" style="text-align:center; color:var(--muted);">Loading live positions...</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
 
       <div class="section-card">
@@ -1396,6 +1400,7 @@
           <h2 style="margin:0;">Sector Performance &amp; Risk Attribution</h2>
           <a href="/reports/journal.csv" download class="refresh-btn" style="background:var(--navy); color:#fff; text-decoration:none; display:inline-block; padding:0.4rem 0.8rem; font-weight:600;">📥 Export Trade Journal (.CSV)</a>
         </div>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1412,6 +1417,7 @@
             <tr><td colspan="7" style="text-align:center; color:var(--muted);">Loading sector analytics...</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
 
       <div class="section-card" style="margin-bottom:1.5rem;">
@@ -1564,6 +1570,7 @@
 
       <div class="section-card">
         <h2>Executed Paper Orders &amp; Audit Log</h2>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1582,6 +1589,7 @@
             <tr><td colspan="9" style="text-align:center; color:var(--muted);">Loading live orders...</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
     </section>
 
@@ -1743,6 +1751,7 @@
 
       <div class="section-card">
         <h2>Intraday Automated Job Timeline &amp; Next Run Schedules</h2>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1756,6 +1765,7 @@
             <tr><td colspan="4" style="text-align:center; color:var(--muted);">Loading scheduled jobs...</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
     </section>
 
@@ -1831,6 +1841,7 @@
         <div id="ablation-summary-banner" style="background:var(--bg); padding:0.6rem 1rem; border-radius:4px; font-size:0.85rem; color:var(--text); margin-bottom:0.75rem; border-left:4px solid var(--teal);">
           Click 'Run Factor Ablation' to evaluate all 5 models across authentic historical sessions...
         </div>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1851,6 +1862,7 @@
             <tr><td colspan="11" style="text-align:center; color:var(--muted);">Click 'Run Factor Ablation' to evaluate all 5 models...</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
 
       <!-- M21: Bayesian Hyperparameter Optimizer -->
@@ -1865,6 +1877,7 @@
         <div id="hyperparam-summary-banner" style="background:var(--bg); padding:0.6rem 1rem; border-radius:4px; font-size:0.85rem; color:var(--text); margin-bottom:0.75rem; border-left:4px solid var(--teal);">
           Click 'Run HP Optimizer' to execute Bayesian hyperparameter search across authentic historical candles...
         </div>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1884,6 +1897,7 @@
             <tr><td colspan="10" style="text-align:center; color:var(--muted);">Click 'Run HP Optimizer' to find the best parameter configuration...</td></tr>
           </tbody>
         </table>
+        </div>
         <div id="hyperparam-best-params" style="margin-top:0.75rem; padding:0.5rem 1rem; font-size:0.82rem; color:var(--muted); display:none; border-top:1px solid var(--border);"></div>
       </div>
 
@@ -1925,6 +1939,7 @@
 
       <div class="section-card">
         <h2>Quantitative Backtest Runs &amp; Out-of-Sample Performance</h2>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1944,10 +1959,12 @@
             <tr><td colspan="10" style="text-align:center; color:var(--muted);">Loading backtest runs...</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
 
       <div class="section-card">
         <h2>Latest Backtest Simulated Trade Log</h2>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1965,10 +1982,12 @@
             <tr><td colspan="8" style="text-align:center; color:var(--muted);">Select or run a backtest to inspect trades.</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
 
       <div class="section-card">
         <h2>Market Ingestion Database Breakdown</h2>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -1982,6 +2001,7 @@
             <tr><td colspan="4" style="text-align:center; color:var(--muted);">Loading candle breakdown...</td></tr>
           </tbody>
         </table>
+        </div>
       </div>
     </section>
 
@@ -2021,6 +2041,7 @@
 
       <div class="section-card">
         <h2>Asymmetric +25% Profit Target Blueprint (₹1,000 Wallet)</h2>
+        <div class="table-container">
         <table>
           <thead>
             <tr>
@@ -2063,6 +2084,7 @@
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </section>
   </main>

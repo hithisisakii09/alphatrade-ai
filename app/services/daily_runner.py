@@ -28,7 +28,11 @@ from app.core.money import round_paise, to_decimal
 from app.data.cache import LiveCandleCache
 from app.data.instruments import InstrumentRegistry
 from app.data.models import CandleBar
-from app.data.providers import MarketDataProvider, get_data_provider
+from app.data.providers import (
+    MarketDataProvider,
+    ProviderAuthenticationError,
+    get_data_provider,
+)
 from app.data.validator import CandleIngestionValidator, aggregate_1m_to_nm
 from app.execution.costs import NSECostEngine
 from app.execution.gateway import BrokerOrderRequest, LiveAngelSmartAPIGateway, PaperBrokerGateway
@@ -252,6 +256,7 @@ class ScheduledDailyRunner:
         job_defaults={"max_instances": 1, "coalesce": True},
     )
     self._is_active = False
+    self._no_creds_logged_date: str | None = None
     self.recent_tick_latencies: list[dict[str, Any]] = []
     self.total_ticks_executed: int = 0
 
@@ -680,6 +685,45 @@ class ScheduledDailyRunner:
           symbols=symbols,
       )
 
+  def _has_provider_credentials(self) -> bool:
+    """Return True if the active broker data provider has credentials (or doesn't need any)."""
+    pname = str(getattr(self.provider, "provider_name", "")).upper()
+    if pname == "ANGEL_SMARTAPI":
+      return bool(
+          getattr(self.provider, "jwt_token", None)
+          or (
+              getattr(self.provider, "api_key", None)
+              and getattr(self.provider, "client_code", None)
+              and getattr(self.provider, "password", None)
+              and getattr(self.provider, "totp_secret", None)
+          )
+      )
+    if pname == "FYERS_V3":
+      return bool(
+          getattr(self.provider, "app_id", None)
+          and getattr(self.provider, "access_token", None)
+      )
+    if pname == "UPSTOX_V3":
+      return bool(getattr(self.provider, "access_token", None))
+    return True
+
+  def _skip_no_credentials(self, session_date: str, dt_ist: datetime) -> dict[str, Any]:
+    pname = getattr(self.provider, "provider_name", "UNKNOWN")
+    if self._no_creds_logged_date != session_date:
+      logger.info(
+          "Intraday tick skipped for %s: no %s credentials configured in PAPER mode "
+          "(set ALPHATRADE_DATA_PROVIDER=YFINANCE for free cloud candles).",
+          session_date,
+          pname,
+      )
+      self._no_creds_logged_date = session_date
+    return {
+        "status": "SKIPPED_NO_CREDENTIALS",
+        "provider": pname,
+        "session_date": session_date,
+        "timestamp_ist": dt_ist.isoformat(),
+    }
+
   def _job_intraday_tick_locked(
       self,
       now_utc: datetime | None = None,
@@ -718,6 +762,9 @@ class ScheduledDailyRunner:
           "timestamp_ist": dt_ist.isoformat(),
           "liquidation_result": liq_res,
       }
+
+    if custom_bars_by_symbol is None and not is_live_mode_authorized() and not self._has_provider_credentials():
+      return self._skip_no_credentials(session_date, dt_ist)
 
     summary: dict[str, Any] = {
         "status": "SUCCESS",
@@ -1070,6 +1117,11 @@ class ScheduledDailyRunner:
                   trade_sig.status = f"REJECTED_{risk_dec.reason_code}"
                 db.commit()
 
+        except ProviderAuthenticationError:
+          if summary["symbols_evaluated"] == 0 and not is_live_mode_authorized():
+            return self._skip_no_credentials(session_date, dt_ist)
+          logger.warning(f"Auth error evaluating live tick for {sym}")
+          summary["errors"].append({"symbol": sym, "error": "ProviderAuthenticationError"})
         except Exception as sym_err:
           logger.warning(f"Error evaluating live tick for {sym}: {sym_err}")
           summary["errors"].append({"symbol": sym, "error": str(sym_err)})
