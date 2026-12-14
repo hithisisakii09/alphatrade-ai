@@ -495,6 +495,10 @@
     [data-theme="dark"] header { background: rgba(11, 15, 20, 0.94); border-bottom-color: #3B82F6; }
     body.dark-high-contrast th,
     [data-theme="dark"] th { background: #0F172A; color: #94A3B8; }
+    select, select option {
+      background: var(--bg);
+      color: var(--text);
+    }
     body.dark-high-contrast tr:nth-child(even) td,
     [data-theme="dark"] tr:nth-child(even) td { background: rgba(255, 255, 255, 0.03); }
     body.dark-high-contrast select,
@@ -558,8 +562,7 @@
     .modal-overlay {
       position: fixed;
       top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(15, 23, 42, 0.58);
-      backdrop-filter: blur(6px);
+      background: rgba(15, 23, 42, 0.62);
       display: flex;
       justify-content: center;
       align-items: center;
@@ -574,7 +577,9 @@
       width: 90%;
       border: 1px solid var(--border);
       box-shadow: 0 20px 40px rgba(15, 23, 42, 0.22);
-      animation: modalIn 220ms var(--ease-out-expo) both;
+      transform: translateZ(0);
+      will-change: transform;
+      animation: modalIn 140ms var(--ease-out-expo) both;
     }
     @keyframes modalIn {
       from { opacity: 0; transform: scale(0.96) translateY(8px); }
@@ -920,10 +925,10 @@
             <div><button id="onboarding-signin-cta" class="refresh-btn" style="background:var(--accent); color:#fff; border-color:var(--accent);" onclick="openAccountModal('auth')">Sign In / Create Account</button></div>
           </div>
           <div class="onboarding-step">
-            <div><strong>2. Explore Paper Mode with Live NSE Prices</strong><div style="color:var(--muted); margin-top:0.2rem;">Test ORB, ETF Dual Momentum, and risk limits with zero real capital at risk.</div></div>
+            <div><strong id="onboarding-step2-title">2. Explore Paper Mode with Live NSE Prices</strong><div style="color:var(--muted); margin-top:0.2rem;">Test ORB, ETF Dual Momentum, and risk limits with zero real capital at risk.</div></div>
           </div>
           <div class="onboarding-step">
-            <div><strong id="onboarding-step2-title">3. Optional: Connect Angel One Later in Broker Vault</strong><div style="color:var(--muted); margin-top:0.2rem;">Credentials are encrypted on the server and never shown again.</div></div>
+            <div><strong id="onboarding-step3-title">3. Optional: Connect Angel One Later in Broker Vault</strong><div style="color:var(--muted); margin-top:0.2rem;">Credentials are encrypted on the server and never shown again.</div></div>
             <div><button class="refresh-btn" onclick="openAccountModal('vault')">Open Broker Vault</button></div>
           </div>
         </div>
@@ -1007,7 +1012,7 @@
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:0.5rem;">
-            <select id="streaming-symbol-select" onchange="refreshStreamingDepthData()" style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; background:white;">
+            <select id="streaming-symbol-select" onchange="refreshStreamingDepthData()" style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; background:var(--bg); color:var(--text);">
               <option value="RELIANCE" selected>RELIANCE (2885)</option>
               <option value="TCS">TCS (11536)</option>
               <option value="INFY">INFY (1594)</option>
@@ -1067,7 +1072,7 @@
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:0.5rem;">
-            <select id="ensemble-symbol-select" onchange="refreshEnsembleTelemetry()" style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; background:white;">
+            <select id="ensemble-symbol-select" onchange="refreshEnsembleTelemetry()" style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; background:var(--bg); color:var(--text);">
               <option value="RELIANCE" selected>RELIANCE</option>
               <option value="TCS">TCS</option>
               <option value="INFY">INFY</option>
@@ -1662,6 +1667,11 @@
           <div class="val">14:30 / 15:00 IST</div>
           <div class="sub">Entry cutoff 14:30 • Forced EOD liquidation 15:00–15:15</div>
         </div>
+        <div class="card">
+          <h3>Capital Tier &amp; Strategy Gate</h3>
+          <div id="kpi-risk-capital-tier" class="val">--</div>
+          <div id="sub-risk-capital-tier" class="sub">Sign in to view locked tier</div>
+        </div>
       </div>
 
       <div class="section-card" style="margin-top: 1.5rem;">
@@ -1782,6 +1792,11 @@
           <h3>1m Auto-Poller</h3>
           <div id="kpi-poller-state" class="val"><span class="pill warn">PAUSED</span></div>
           <div class="sub">Intraday 1-minute market tick execution</div>
+        </div>
+        <div class="card">
+          <h3>Active Capital Tier</h3>
+          <div id="kpi-runner-capital-tier" class="val">--</div>
+          <div id="sub-runner-capital-tier" class="sub">Locked once daily at 09:10 IST</div>
         </div>
       </div>
 
@@ -2486,12 +2501,13 @@
       }
     }
 
-    // Initialize badge state on load
-    if (getStoredApiKey() || getStoredJwt()) {
-      updateAuthBadge(false);
-    }
+    // Initialize badge state on load: verify token/key via backend before marking AUTHENTICATED
     if (getStoredJwt()) {
       syncCurrentUser();
+    } else if (getStoredApiKey()) {
+      updateAuthBadge(false);
+    } else {
+      updateAuthBadge(true);
     }
 
     function getStoredJwt() {
@@ -2505,7 +2521,10 @@
       const loginBtn = document.getElementById('auth-mode-login-btn');
       const regBtn = document.getElementById('auth-mode-register-btn');
       const submitBtn = document.getElementById('btn-auth-submit');
+      const msgEl = document.getElementById('account-status-msg');
       if (loginBtn && regBtn) {
+        loginBtn.setAttribute('aria-pressed', window._authFormMode === 'login' ? 'true' : 'false');
+        regBtn.setAttribute('aria-pressed', window._authFormMode === 'register' ? 'true' : 'false');
         if (window._authFormMode === 'login') {
           loginBtn.style.background = 'var(--accent)';
           loginBtn.style.color = '#fff';
@@ -2522,6 +2541,7 @@
         submitBtn.textContent = window._authFormMode === 'register' ? 'Create Account' : 'Sign In';
         submitBtn.style.background = window._authFormMode === 'register' ? 'var(--green)' : 'var(--accent)';
       }
+      if (msgEl) msgEl.textContent = '';
     }
 
     function togglePasswordVisibility() {
@@ -2551,6 +2571,9 @@
       const modal = document.getElementById('account-modal');
       if (modal) modal.style.display = 'flex';
       switchModalTab(tab === 'vault' ? 'vault' : 'auth');
+      if (tab !== 'vault') {
+        setAuthFormMode(window._authFormMode || 'login');
+      }
       const modalSignOut = document.getElementById('btn-modal-signout');
       if (modalSignOut) {
         modalSignOut.style.display = (window._currentUser || _hasAuthCredentials()) ? 'inline-block' : 'none';
@@ -2576,7 +2599,9 @@
       const modeSwitch = document.getElementById('mode-toggle-switch');
       const acctBadge = document.getElementById('badge-account');
       const signOutBtn = document.getElementById('btn-header-signout');
-      const step2Title = document.getElementById('onboarding-step2-title');
+      const step1Title = document.getElementById('onboarding-step1-title');
+      const step3Title = document.getElementById('onboarding-step3-title');
+      const onboardingPill = document.getElementById('onboarding-status-pill');
       if (user && user.email && acctBadge) {
         acctBadge.textContent = `👤 ${user.email}`;
       } else if (acctBadge) {
@@ -2604,10 +2629,19 @@
       if (onboardingCard && !user && !getStoredApiKey()) {
         onboardingCard.style.display = 'block';
       }
-      if (step2Title) {
-        step2Title.textContent = (user && user.broker_configured)
-          ? '2. Angel One Credentials Saved ✓'
-          : '2. Save Angel One Credentials';
+      if (step1Title) {
+        step1Title.textContent = (user && user.email)
+          ? '1. Account Signed In ✓'
+          : '1. Create or Sign In to Your Account';
+      }
+      if (onboardingPill) {
+        onboardingPill.textContent = (user || getStoredApiKey()) ? 'PAPER MODE ACTIVE' : 'SIGN IN TO START';
+        onboardingPill.className = (user || getStoredApiKey()) ? 'pill ok' : 'pill warn';
+      }
+      if (step3Title) {
+        step3Title.textContent = (user && user.broker_configured)
+          ? '3. Angel One Credentials Saved ✓'
+          : '3. Optional: Connect Angel One Later in Broker Vault';
       }
       const isNonOwnerUser = Boolean(user && user.role === 'USER');
       if (paperBadge) {
@@ -2625,7 +2659,11 @@
     async function syncCurrentUser() {
       const me = await fetchJson('/auth/me');
       if (me && me.email) {
+        updateAuthBadge(false);
         applyUserRoleConstraints(me);
+      } else if (!getStoredApiKey()) {
+        updateAuthBadge(true);
+        applyUserRoleConstraints(null);
       }
     }
 
@@ -2898,10 +2936,15 @@
 
         // Do not fire authenticated endpoints before login
         if (!_hasAuthCredentials()) {
-          setElText('sync-status', 'Sign in to view live data');
+          updateAuthBadge(true);
+          setElText('sync-status', 'Sign in required');
           const onboardingCard = document.getElementById('onboarding-card');
           if (onboardingCard) onboardingCard.style.display = 'block';
           applyUserRoleConstraints(null);
+          setElText('kpi-risk-capital-tier', '--');
+          setElText('sub-risk-capital-tier', 'Sign in to view locked tier');
+          setElText('kpi-runner-capital-tier', '--');
+          setElText('sub-runner-capital-tier', 'Locked once daily at 09:10 IST');
           ['positions-tbody', 'orders-tbody', 'backtests-tbody', 'candles-tbody', 'runner-jobs-tbody'].forEach(tid => {
             const tb = document.getElementById(tid);
             if (tb) tb.safeContent = '<tr><td colspan="12" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>';
@@ -3072,6 +3115,16 @@
           ? '<span class="pill danger">TRIPPED (ACTIVE)</span>' 
           : '<span class="pill ok">STANDBY (INACTIVE)</span>';
         setElHtml('kpi-kill-switch', ksPill);
+        if (riskData.capital_tier) {
+          const t = riskData.capital_tier;
+          const fnoLabel = t.fno_paper_only ? 'F&O: PAPER ONLY' : 'F&O: LIVE ELIGIBLE';
+          const strats = Array.isArray(t.enabled_strategies) ? t.enabled_strategies.join(', ') : '';
+          setElText('kpi-risk-capital-tier', t.tier_name || '--');
+          setElText('sub-risk-capital-tier', `${fnoLabel}${strats ? ' • ' + strats : ''}`);
+        } else {
+          setElText('kpi-risk-capital-tier', 'PENDING_0910_IST');
+          setElText('sub-risk-capital-tier', 'Tier locks at market open (09:10 IST)');
+        }
       }
 
       // 7. Runner & Watchdog Status
@@ -3082,6 +3135,16 @@
           : '<span class="pill warn">STOPPED</span>';
         setElHtml('kpi-runner-state', statePill);
         setElText('kpi-runner-jobs-count', `${runnerData.jobs_count || (runnerData.jobs ? runnerData.jobs.length : 8)} Active Jobs`);
+        if (runnerData.capital_tier) {
+          const t = runnerData.capital_tier;
+          const fnoLabel = t.fno_paper_only ? 'F&O: PAPER ONLY' : 'F&O: LIVE ELIGIBLE';
+          const strats = Array.isArray(t.enabled_strategies) ? t.enabled_strategies.join(', ') : '';
+          setElText('kpi-runner-capital-tier', t.tier_name || '--');
+          setElText('sub-runner-capital-tier', `${fnoLabel}${strats ? ' • ' + strats : ''}`);
+        } else {
+          setElText('kpi-runner-capital-tier', 'PENDING_0910_IST');
+          setElText('sub-runner-capital-tier', 'Tier locks at market open (09:10 IST)');
+        }
 
         window._pollerEnabled = Boolean(runnerData.poller_enabled);
         const pollerBtn = document.getElementById('btn-toggle-poller');
@@ -3216,9 +3279,22 @@
         await Promise.allSettled(bgTasks);
       }
 
-      setElText('sync-status', 'Last synced at ' + new Date().toLocaleTimeString());
+      if (!portfolio && !posData && !orderData && !riskData && !runnerData) {
+        if (!_hasAuthCredentials()) {
+          updateAuthBadge(true);
+          setElText('sync-status', 'Sign in required');
+        } else {
+          setElText('sync-status', 'Sync incomplete (retry in 5s)');
+        }
+      } else {
+        setElText('sync-status', 'Synced • ' + new Date().toLocaleTimeString());
+      }
       clearSkeletons();
       } finally {
+        const st = document.getElementById('sync-status');
+        if (st && st.textContent === 'Fetching data...') {
+          st.textContent = _hasAuthCredentials() ? 'Sync incomplete' : 'Sign in required';
+        }
         refreshInFlight = false;
       }
     }
