@@ -2,6 +2,7 @@
 
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
+import inspect
 import logging
 import os
 import threading
@@ -184,6 +185,7 @@ class ScheduledDailyRunner:
       options_engine: Any = None,
       options_resolver: Any = None,
       enable_options_runner: bool | None = None,
+      worm_logger: Any = None,
   ):
     assert_safe_execution_mode()
     self.config = config or load_app_config(database_url=database_url)
@@ -218,7 +220,8 @@ class ScheduledDailyRunner:
         self.registry,
         exclude_midday_chop=bool(getattr(self.risk_profile, "exclude_midday_chop", False)),
     )
-    self.capital_router = CapitalTierRouter()
+    self.worm_logger = worm_logger
+    self.capital_router = CapitalTierRouter(worm_logger=self.worm_logger)
     self._protective_slm_orders: dict[str, str] = {}
     self.validator = CandleIngestionValidator()
     # NANO_5K profile targets low-price NSE stocks affordable with ₹5,000 capital.
@@ -815,6 +818,18 @@ class ScheduledDailyRunner:
       )
       broker.recover_state_after_restart()
 
+      active_tier = self.capital_router.get_active_tier(session_date)
+      if active_tier is None:
+        tier_cash = ledger.get_cash_balance()
+        if is_live_mode_authorized() and self.live_gateway is not None:
+          try:
+            rms_cash = self.live_gateway.get_margins().available_cash
+            if rms_cash > Decimal("0"):
+              tier_cash = rms_cash
+          except Exception:
+            pass
+        active_tier = self.capital_router.evaluate_and_lock(tier_cash, now_utc=ts)
+
       for sym in target_symbols:
         try:
           # 1. Ingest 1m candles with Live Incremental Caching
@@ -887,35 +902,45 @@ class ScheduledDailyRunner:
             # Execute exit if stop triggered (broker-first in LIVE mode)
             if eval_res.should_exit and eval_res.trigger_price is not None:
               exit_idem_key = f"LIVE_EXIT_{open_pos.position_id}_{latest_bar.timestamp_utc.strftime('%H%M%S')}"
+              exit_exec_price = eval_res.trigger_price
               if is_live_mode_authorized() and self.live_gateway:
-                self._cancel_protective_slm(sym)
-                try:
-                  live_exit_req = BrokerOrderRequest(
-                      symbol=sym,
-                      side="SELL",
-                      quantity=open_pos.quantity,
-                      price=eval_res.trigger_price,
-                      order_type="MARKET",
-                      product_type="MIS",
-                      idempotency_key=exit_idem_key,
+                slm_filled_resp = self._cancel_protective_slm(sym)
+                if slm_filled_resp is not None and getattr(slm_filled_resp, "status", None) == "FILLED":
+                  avg_p = getattr(slm_filled_resp, "average_price", None)
+                  if avg_p is not None and avg_p > Decimal("0"):
+                    exit_exec_price = avg_p
+                  logger.info(
+                      f"Protective SL-M already FILLED for {sym}: broker_order_id={slm_filled_resp.broker_order_id} "
+                      f"price={exit_exec_price} — skipping duplicate MARKET SELL."
                   )
-                  live_resp = self.live_gateway.place_order(live_exit_req)
-                  if live_resp.status not in ("ACCEPTED", "FILLED"):
+                else:
+                  try:
+                    live_exit_req = BrokerOrderRequest(
+                        symbol=sym,
+                        side="SELL",
+                        quantity=open_pos.quantity,
+                        price=eval_res.trigger_price,
+                        order_type="MARKET",
+                        product_type="MIS",
+                        idempotency_key=exit_idem_key,
+                    )
+                    live_resp = self.live_gateway.place_order(live_exit_req)
+                    if live_resp.status not in ("ACCEPTED", "FILLED"):
+                      logger.error(
+                          f"Angel One EXIT REJECTED for {sym}: {live_resp.rejection_reason} "
+                          f"— keeping local position OPEN to retry on next tick."
+                      )
+                      continue
+                    logger.info(
+                        f"Angel One EXIT confirmed for {sym}: broker_order_id={live_resp.broker_order_id} "
+                        f"reason={eval_res.exit_reason} price={eval_res.trigger_price}"
+                    )
+                  except Exception as e:
                     logger.error(
-                        f"Angel One EXIT REJECTED for {sym}: {live_resp.rejection_reason} "
+                        f"Angel One EXIT exception for {sym}: {e} "
                         f"— keeping local position OPEN to retry on next tick."
                     )
                     continue
-                  logger.info(
-                      f"Angel One EXIT confirmed for {sym}: broker_order_id={live_resp.broker_order_id} "
-                      f"reason={eval_res.exit_reason} price={eval_res.trigger_price}"
-                  )
-                except Exception as e:
-                  logger.error(
-                      f"Angel One EXIT exception for {sym}: {e} "
-                      f"— keeping local position OPEN to retry on next tick."
-                  )
-                  continue
 
               exit_order, _ = broker.submit_order(
                   idempotency_key=exit_idem_key,
@@ -923,13 +948,13 @@ class ScheduledDailyRunner:
                   session_date=session_date,
                   side="SELL",
                   quantity=open_pos.quantity,
-                  reference_price=eval_res.trigger_price,
+                  reference_price=exit_exec_price,
                   timestamp_utc=latest_bar.timestamp_utc,
               )
               exit_order.reason = eval_res.exit_reason
               sell_fill = broker.execute_fill_on_bar(
                   exit_order,
-                  bar_open_price=eval_res.trigger_price,
+                  bar_open_price=exit_exec_price,
                   timestamp_utc=latest_bar.timestamp_utc,
                   upper_circuit=upper_circuit,
                   lower_circuit=lower_circuit,
@@ -999,6 +1024,7 @@ class ScheduledDailyRunner:
                 htf_ema=htf_ema,
                 vwap_std=vwap_std,
                 regime_state=regime_state,
+                exclude_midday_chop=active_tier.exclude_midday_chop if active_tier is not None else None,
             )
 
             if sig_eval.triggered and sig_eval.signal_id:
@@ -1047,6 +1073,7 @@ class ScheduledDailyRunner:
                     daily_unrealized_pnl_inr=ledger.get_daily_unrealized_pnl(),
                     atr_value=latest_atr,
                     bar_volume=latest_bar.volume,
+                    max_fee_to_notional_pct=active_tier.max_fee_to_notional_pct if active_tier is not None else None,
                 )
 
                 risk_rec = RiskDecisionRecord(
@@ -1341,13 +1368,29 @@ class ScheduledDailyRunner:
     except Exception as exc:
       logger.warning("Failed to place protective SL-M for %s: %s", symbol, exc)
 
-  def _cancel_protective_slm(self, symbol: str) -> None:
+  def _cancel_protective_slm(self, symbol: str) -> Any | None:
     slm_id = self._protective_slm_orders.pop(symbol, None)
-    if slm_id and self.live_gateway and hasattr(self.live_gateway, "cancel_order"):
+    if not slm_id or not self.live_gateway:
+      return None
+    if hasattr(self.live_gateway, "get_order_status"):
+      try:
+        status_resp = self.live_gateway.get_order_status(slm_id)
+        if status_resp is not None and getattr(status_resp, "status", None) == "FILLED":
+          logger.info(
+              "Protective SL-M %s for %s is already FILLED at avg=%s",
+              slm_id,
+              symbol,
+              getattr(status_resp, "average_price", None),
+          )
+          return status_resp
+      except Exception as exc:
+        logger.warning("Failed to check status of protective SL-M %s for %s: %s", slm_id, symbol, exc)
+    if hasattr(self.live_gateway, "cancel_order"):
       try:
         self.live_gateway.cancel_order(slm_id)
       except Exception as exc:
         logger.warning("Failed to cancel protective SL-M %s for %s: %s", slm_id, symbol, exc)
+    return None
 
   def _replace_protective_slm(self, symbol: str, quantity: int, stop_price: Decimal, ts: datetime) -> None:
     self._cancel_protective_slm(symbol)
@@ -1387,6 +1430,19 @@ class ScheduledDailyRunner:
       return {"status": "OPTIONS_NOT_CONFIGURED"}
     if self.risk_engine.kill_switch_active:
       return {"status": "KILL_SWITCH_ACTIVE", "reason": self.risk_engine.kill_switch_reason}
+
+    active_tier = self.capital_router.get_active_tier(session_date)
+    if active_tier is None:
+      tier_cash = self.risk_profile.reference_capital
+      try:
+        rms_cash = self.live_gateway.get_margins().available_cash
+        if rms_cash > Decimal("0"):
+          tier_cash = rms_cash
+      except Exception:
+        pass
+      active_tier = self.capital_router.evaluate_and_lock(tier_cash, now_utc=ts)
+    if active_tier is not None and active_tier.fno_paper_only and not getattr(self.live_gateway, "fno_paper_mode_only", False):
+      return {"status": "FNO_BLOCKED_BY_CAPITAL_TIER", "tier": active_tier.tier_name}
 
     fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
     if fno_paper_only and not getattr(self.live_gateway, "fno_paper_mode_only", False):
@@ -1515,7 +1571,11 @@ class ScheduledDailyRunner:
       nifty_bars = custom_nifty_bars
     else:
       start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
-      nifty_bars = self.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000")
+      fetch_params = inspect.signature(self.provider.fetch_1m_candles).parameters
+      if "symbol_token" in fetch_params:
+        nifty_bars = self.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000")
+      else:
+        nifty_bars = self.provider.fetch_1m_candles("NIFTY", start_utc, ts)
 
     if not nifty_bars:
       return {"status": "NO_NIFTY_DATA"}
@@ -1530,6 +1590,7 @@ class ScheduledDailyRunner:
 
     latest = nifty_bars[-1]
     nifty_rvol = self._compute_nifty_rvol(nifty_bars)
+    reg = None
     regime_label: str | None = None
     if len(nifty_bars) >= 20:
       clf_pre = VolatilityRegimeClassifier(min_bars=20, max_iter=30)
@@ -1539,7 +1600,8 @@ class ScheduledDailyRunner:
           lows=[float(b.low) for b in nifty_bars],
       )
       if clf_pre.is_trained:
-        regime_label = clf_pre.predict_current().regime.value
+        reg = clf_pre.predict_current()
+        regime_label = reg.regime.value
 
     nearest_exp = expiry or (
         self.options_resolver.get_nearest_expiry("NIFTY")
@@ -1565,17 +1627,9 @@ class ScheduledDailyRunner:
       }
 
     opt_type = "CE" if order_req.symbol.endswith("CE") else "PE"
-    if len(nifty_bars) >= 20:
-      clf = VolatilityRegimeClassifier(min_bars=20, max_iter=30)
-      clf.fit(
-          closes=[float(b.close) for b in nifty_bars],
-          highs=[float(b.high) for b in nifty_bars],
-          lows=[float(b.low) for b in nifty_bars],
-      )
-      if clf.is_trained:
-        reg = clf.predict_current()
-        if (opt_type == "CE" and reg.bear_prob > 0.75) or (opt_type == "PE" and reg.bull_prob > 0.75):
-          return {"status": "REGIME_FILTERED", "option_type": opt_type, "regime": reg.regime.value}
+    if reg is not None:
+      if (opt_type == "CE" and reg.bear_prob > 0.75) or (opt_type == "PE" and reg.bull_prob > 0.75):
+        return {"status": "REGIME_FILTERED", "option_type": opt_type, "regime": reg.regime.value}
 
     rms = self.live_gateway.get_margins()
     avail_cash = rms.available_cash
@@ -1590,6 +1644,9 @@ class ScheduledDailyRunner:
     }
     if expiry is not None:
       find_kwargs["expiry"] = expiry
+    find_params = inspect.signature(self.live_gateway.find_budget_option).parameters
+    if "prefer_high_delta" in find_params:
+      find_kwargs["prefer_high_delta"] = trading_budget >= Decimal("20000.00")
     contract, ltp = self.live_gateway.find_budget_option(self.options_resolver, **find_kwargs)
     if not contract:
       return {
@@ -1609,6 +1666,19 @@ class ScheduledDailyRunner:
           "option_type": opt_type,
       }
     order_qty = target_lots * contract.lotsize
+
+    notional_inr = ltp * Decimal(order_qty)
+    if notional_inr > Decimal("0"):
+      est_rt_fee = self.cost_engine.estimate_roundtrip_cost(order_qty, ltp)
+      fee_pct = est_rt_fee / notional_inr
+      fee_cap = active_tier.max_fee_to_notional_pct if active_tier is not None else Decimal("0.0150")
+      if fee_pct > fee_cap:
+        return {
+            "status": "FEE_TO_NOTIONAL_EXCEEDED",
+            "fee_pct": str(fee_pct),
+            "max_fee_pct": str(fee_cap),
+            "estimated_roundtrip_fee_inr": str(est_rt_fee),
+        }
 
     expiry_date = datetime.strptime(contract.expiry, "%d%b%Y").date()
     fno_risk = self.risk_engine.validate_fno_order(

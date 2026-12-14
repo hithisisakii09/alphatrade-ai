@@ -228,6 +228,7 @@ class RiskEngine:
       ledger_is_reconciled: bool = True,
       atr_value: Decimal | None = None,
       bar_volume: int | None = None,
+      max_fee_to_notional_pct: Decimal | None = None,
   ) -> RiskApprovalDecision:
     """Evaluates a candidate strategy signal against all deterministic risk and portfolio limits."""
     cap = to_decimal(current_capital_inr)
@@ -500,7 +501,11 @@ class RiskEngine:
           ),
       )
 
-    fee_cap = getattr(self.profile, "max_fee_to_notional_pct", None)
+    fee_cap = (
+        max_fee_to_notional_pct
+        if max_fee_to_notional_pct is not None
+        else getattr(self.profile, "max_fee_to_notional_pct", None)
+    )
     if fee_cap is not None and entry_p > Decimal("0") and final_qty > 0:
       notional_inr = entry_p * Decimal(final_qty)
       fee_to_notional = round_price(est_rt_cost / notional_inr)
