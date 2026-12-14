@@ -30,7 +30,7 @@ import math
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 

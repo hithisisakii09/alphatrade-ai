@@ -5,13 +5,13 @@ selecting optimal OTM Call/Put contracts, managing asymmetric risk-to-reward
 with automated trailing profit locks and strict EOD liquidation.
 """
 
-from dataclasses import dataclass, field
-from datetime import datetime, timezone, time
+from dataclasses import dataclass
+from datetime import datetime, time
 from decimal import Decimal
 import logging
 from typing import Literal
 
-from app.core.clock import IST, to_ist
+from app.core.clock import to_ist
 from app.core.money import round_to_tick
 from app.data.option_chain import AngelOptionChainResolver, OptionContract
 from app.execution.gateway import BrokerOrderRequest

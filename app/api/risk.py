@@ -2,14 +2,13 @@ from app.api.deps import require_api_key
 """Risk domain router: Risk status, VaR, ERC capital allocation, and intraday margin stress."""
 
 from decimal import Decimal, ROUND_DOWN
-from fastapi import Depends, APIRouter, HTTPException
+from fastapi import Depends, APIRouter, HTTPException, Query
 
 from app.core.database import MarketCandleRecord
 from app.api.deps import (
     _cfg,
     _daily_runner,
     _SessionLocal,
-    round_paise,
     to_decimal,
     IntradayMarginStressEngine,
     PortfolioLedger,
@@ -46,7 +45,7 @@ def get_risk_status():
 @router.get("/risk/var", dependencies=[Depends(require_api_key)])
 def get_portfolio_var_endpoint(
     symbols: str | None = None,
-    lookback_bars: int = 1500,
+    lookback_bars: int = Query(default=1500, ge=10, le=5000),
 ):
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
@@ -115,7 +114,7 @@ def get_portfolio_var_endpoint(
 def get_risk_allocation_endpoint(
     symbols: str = "RELIANCE,TCS,INFY,HDFCBANK,ICICIBANK,SBIN",
     method: str = "EQUAL_RISK_CONTRIBUTION",
-    lookback_bars: int = 1500,
+    lookback_bars: int = Query(default=1500, ge=10, le=5000),
 ):
   sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
   db_file = _cfg.database_url.replace("sqlite:///", "")

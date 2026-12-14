@@ -10,15 +10,22 @@ TWO_DP = Decimal("0.01")
 
 
 def to_decimal(val: MoneyInput) -> Decimal:
-  """Converts int, str, or Decimal to Decimal. Rejects binary float to prevent precision leakage."""
+  """Converts int, str, or Decimal to Decimal. Rejects binary float and bool to prevent precision/type leakage."""
+  if isinstance(val, bool):
+    raise TypeError("Boolean value is prohibited in financial calculations; use Decimal, int, or str.")
   if isinstance(val, float):
     raise TypeError(
         f"Binary float {val!r} is prohibited in financial calculations; use Decimal or str."
     )
   if isinstance(val, Decimal):
+    if not val.is_finite():
+      raise ValueError(f"Non-finite Decimal {val!r} is prohibited in financial calculations.")
     return val
   if isinstance(val, (int, str)):
-    return Decimal(str(val))
+    d = Decimal(str(val))
+    if not d.is_finite():
+      raise ValueError(f"Non-finite monetary value {val!r} is prohibited in financial calculations.")
+    return d
   raise TypeError(f"Unsupported monetary type: {type(val).__name__}")
 
 
@@ -34,6 +41,8 @@ def round_price(val: MoneyInput) -> Decimal:
 
 def round_to_tick(price: MoneyInput, tick_size: MoneyInput = Decimal("0.05"), direction: str = "NEAREST") -> Decimal:
   """Aligns a price to the instrument's NSE tick size (default INR 0.05)."""
+  if direction not in ("NEAREST", "DOWN", "UP"):
+    raise ValueError(f"Invalid rounding direction {direction!r}; expected 'NEAREST', 'DOWN', or 'UP'.")
   p = to_decimal(price)
   t = to_decimal(tick_size)
   if t <= Decimal("0"):

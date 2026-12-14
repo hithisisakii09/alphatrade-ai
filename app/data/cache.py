@@ -1,12 +1,11 @@
 """High-performance in-memory live caching layer for market candles and indicator states."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 import logging
 import threading
 from typing import Any
 
-from app.core.clock import to_ist
 from app.data.models import CandleBar
 from app.market.indicators import OpeningRangeState, compute_opening_range, compute_session_vwap
 

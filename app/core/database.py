@@ -1,14 +1,15 @@
 """Portable SQLite / PostgreSQL-compatible database layer covering all 17 specification tables with exact Decimal storage."""
 
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
 import os
 import sqlite3
 import re
 import threading
 from typing import Any, Type, TypeVar
 
+logger = logging.getLogger(__name__)
 _db_lock = threading.RLock()
 
 T = TypeVar("T")
@@ -497,19 +498,21 @@ class QueryProxy:
       if dialect == "postgresql":
         sql = translate_sql_for_postgres(sql)
 
-      cur = self.session.conn.cursor()
       if dialect == "postgresql":
         self.session._ensure_conn()
-        cur = self.session.conn.cursor()
+      cur = self.session.conn.cursor()
       try:
         cur.execute(sql, params)
         rows = cur.fetchall()
+        col_names = [d[0] for d in cur.description] if cur.description else []
       except Exception:
         self.session.rollback()
         raise
+      finally:
+        if hasattr(cur, "close"):
+          cur.close()
 
       results: list[Any] = []
-      col_names = [d[0] for d in cur.description] if cur.description else []
       for row in rows:
         row_dict: dict[str, Any] = {}
         for idx, col_name in enumerate(col_names):
@@ -704,6 +707,8 @@ class Session:
   def rollback(self) -> None:
     with _db_lock:
       self._pending_inserts.clear()
+      self._identity_map.clear()
+      self._snapshot.clear()
       try:
         self.conn.rollback()
       except Exception:
@@ -788,8 +793,8 @@ def _init_postgres_db(database_url: str):
     if old is not None and not getattr(old, "closed", False):
       try:
         old.close()
-      except Exception:
-        pass
+      except Exception as exc:
+        logger.debug("Ignoring stale DB connection close error during reconnect: %s", exc)
     conn_holder["conn"] = _connect()
     return conn_holder["conn"]
 

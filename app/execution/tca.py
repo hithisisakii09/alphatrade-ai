@@ -14,12 +14,12 @@ Conforms strictly to institutional execution benchmarking standards (Perold 1988
 4. Strict fail-closed paper trading guard (assert_paper_mode()).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 
 

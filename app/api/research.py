@@ -2,7 +2,8 @@
 
 from datetime import datetime, date, timezone
 from decimal import Decimal
-from fastapi import APIRouter, Depends, Request, Response
+import logging
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.deps import (
     _cfg,
@@ -135,8 +136,8 @@ def trigger_backtest_run(symbols: str | None = None, dataset_id: str = "WEB_DASH
 def get_monte_carlo_endpoint(
     request: Request,
     source: str = "ALL",
-    iterations: int = 2000,
-    ruin_drawdown_pct: float = 0.10,
+    iterations: int = Query(default=2000, ge=10, le=20000),
+    ruin_drawdown_pct: Decimal = Query(default=Decimal("0.10"), gt=Decimal("0"), lt=Decimal("1")),
     seed: int = 42,
 ):
   tenant_uid = get_tenant_user_id(request)
@@ -166,7 +167,7 @@ def get_monte_carlo_endpoint(
 @router.get("/research/augmented-study", dependencies=[Depends(require_api_key)])
 def get_augmented_study_endpoint(
     symbols: str = "RELIANCE,SBIN,TCS",
-    bars_limit: int | None = 500,
+    bars_limit: int | None = Query(default=500, ge=10, le=5000),
 ):
   target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
   res = run_augmented_factor_ablation_from_db(
@@ -180,9 +181,9 @@ def get_augmented_study_endpoint(
 @router.get("/research/hyperparameter-optimization", dependencies=[Depends(require_api_key)])
 def get_hyperparameter_optimization_endpoint(
     symbols: str = "RELIANCE,SBIN,TCS",
-    bars_limit: int | None = 300,
-    coarse_evals: int = 20,
-    bayes_iters: int = 6,
+    bars_limit: int | None = Query(default=300, ge=10, le=5000),
+    coarse_evals: int = Query(default=20, ge=1, le=200),
+    bayes_iters: int = Query(default=6, ge=0, le=50),
 ):
   target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
   res = run_hyperparameter_optimization(
@@ -226,8 +227,8 @@ def get_etf_momentum_status():
       if getattr(_daily_runner, "etf_strategy", None):
         strat = _daily_runner.etf_strategy
         base = strat.get_current_status()
-  except Exception:
-    pass
+  except Exception as exc:
+    logging.getLogger(__name__).debug("ETF strategy status unavailable: %s", exc)
 
   curr_holding = base.get("active_symbol")
   weights = base.get("target_weights", {})

@@ -8,7 +8,7 @@ Institutional Invariants:
 5. Microsecond precision dual timestamps: UTC and IST (compliant with SEBI circular guidelines).
 """
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from app.core.clock import to_ist
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import to_decimal
 
 logger = logging.getLogger("WORMTradeLogger")
@@ -167,8 +167,8 @@ class SEBIWORMTradeLogger:
             disk_count = sum(1 for line in f if line.strip())
           if disk_count > len(self._chain):
             self._load_existing_log()
-        except Exception:
-          pass
+        except Exception as exc:
+          logger.warning("Failed refreshing WORM chain from disk: %s", exc)
       seq_num = len(self._chain) + 1
       prev_hash = self._chain[-1].entry_hash if self._chain else GENESIS_HASH
 

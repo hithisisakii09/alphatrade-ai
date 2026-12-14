@@ -1,8 +1,8 @@
 """System domain router: Runner controls, surveillance drift, compliance audit, recovery, preflight, and dashboard HTML."""
 
-from datetime import datetime, date, timezone
+from datetime import datetime, timezone
 import os
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
@@ -26,7 +26,6 @@ from app.api.deps import (
     PositionRecord,
 )
 from app.surveillance.drift import BaselineDistribution, StatisticalDriftEngine
-from app.compliance.worm_logger import AuditEventType, SEBIWORMTradeLogger
 
 router = APIRouter(tags=["System & Ops"])
 
@@ -180,14 +179,14 @@ def get_strategy_drift_endpoint(
 
 
 @router.get("/compliance/audit-trail", dependencies=[Depends(require_owner)])
-def get_compliance_audit_trail(limit: int = 20):
+def get_compliance_audit_trail(limit: int = Query(default=20, ge=1, le=1000)):
   stats = _worm_logger.get_stats()
   stats["recent_entries"] = _worm_logger.get_recent_entries(limit=limit)
   return stats
 
 
 @router.get("/compliance/drop-copy/status", dependencies=[Depends(require_owner)])
-def get_compliance_drop_copy_status(limit: int = 20):
+def get_compliance_drop_copy_status(limit: int = Query(default=20, ge=1, le=1000)):
   stats = _drop_copy_feed.get_stats()
   stats["recent_messages"] = _drop_copy_feed.get_recent_messages(limit=limit)
   return stats

@@ -3,8 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import logging
-import os
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.core.database import MarketCandleRecord
 from app.api.deps import (
@@ -331,7 +330,7 @@ def get_portfolio_summary(request: Request):
 
 
 @router.get("/portfolio/snapshots", dependencies=[Depends(require_api_key)])
-def get_portfolio_snapshots(request: Request, limit: int = 150):
+def get_portfolio_snapshots(request: Request, limit: int = Query(default=150, ge=1, le=1000)):
   tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
     q = db.query(PortfolioSnapshotRecord)

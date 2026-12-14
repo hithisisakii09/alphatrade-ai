@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 import os
 from pydantic import BaseModel, Field
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 
 
 def get_order_journal_path() -> str:

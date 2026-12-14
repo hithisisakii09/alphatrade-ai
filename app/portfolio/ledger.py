@@ -7,7 +7,6 @@ from app.core.database import Session
 from app.core.database import (
     FillRecord,
     LedgerEntryRecord,
-    OrderRecord,
     PortfolioSnapshotRecord,
     PositionRecord,
 )

@@ -1,17 +1,17 @@
 """Milestone 7 & M8.1: Walk-Forward Dataset Splitting, Research Provenance & Evidence Classification."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 import random
 from typing import Any
 
 from app.backtest.engine import BacktestMetricsSummary, EventDrivenBacktester
-from app.core.clock import ist_datetime, to_ist
-from app.core.config import AppConfig, load_app_config
-from app.core.database import BacktestTradeRecord, MarketCandleRecord, Session, init_db
+from app.core.clock import to_ist
+from app.core.config import load_app_config
+from app.core.database import BacktestTradeRecord, MarketCandleRecord, init_db
 from app.core.execution_guard import assert_paper_mode
-from app.core.money import round_price, to_decimal
+from app.core.money import to_decimal
 from app.data.models import CandleBar
 from app.services.daily_runner import generate_realistic_session_bars
 
@@ -455,7 +455,6 @@ def run_real_historical_walk_forward(
 
 def generate_research_report_markdown(res: WalkForwardEvaluationResult) -> str:
   """Formats a comprehensive research report conforming to institutional standards."""
-  rep = res.to_report_dict()
   ci = res.confidence_intervals
   ci_text = ""
   if ci.get("status") == "COMPUTED":

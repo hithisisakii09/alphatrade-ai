@@ -10,10 +10,9 @@ Implements:
 6. Portfolio diversification benefit ratio.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
-import math
+from decimal import Decimal
 import sqlite3
 from typing import Any
 

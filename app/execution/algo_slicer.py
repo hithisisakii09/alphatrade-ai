@@ -11,15 +11,14 @@ Conforms strictly to quantitative institutional execution standards:
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from decimal import Decimal, ROUND_HALF_UP
 import math
 from typing import Any
-import uuid
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
-from app.core.money import round_paise, round_price, to_decimal
+from app.core.execution_guard import assert_safe_execution_mode
+from app.core.money import round_price, to_decimal
 from app.execution.gateway import BrokerGateway, BrokerOrderRequest, BrokerOrderResponse
 from app.execution.tca import (
     ExecutionSliceFill,
@@ -28,7 +27,6 @@ from app.execution.tca import (
 )
 from app.market.microstructure import (
     MicrostructureLiquidityGate,
-    MicrostructureSnapshot,
     OrderBookDepth,
     analyze_order_book,
 )

@@ -98,7 +98,13 @@ class OrderDispatchJournal:
     now = now or datetime.now(timezone.utc)
     unknown = pending = stuck = 0
     with self.lock:
-      rows = self.conn.execute("SELECT response, created_at_utc FROM dispatches").fetchall()
+      cur = self.conn.cursor()
+      try:
+        cur.execute("SELECT response, created_at_utc FROM dispatches")
+        rows = cur.fetchall()
+      finally:
+        if hasattr(cur, "close"):
+          cur.close()
     for response, created in rows:
       if response is not None:
         if json.loads(response).get("status") == "UNKNOWN":
