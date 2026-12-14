@@ -159,7 +159,8 @@
       width: 0;
       background: var(--accent);
       border-radius: 2px;
-      transition: left 260ms var(--ease-out-expo), width 260ms var(--ease-out-expo);
+      will-change: transform, width;
+      transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), width 120ms cubic-bezier(0.22, 1, 0.36, 1);
       pointer-events: none;
     }
     .tab-btn {
@@ -2220,7 +2221,11 @@
       const ind = document.getElementById('tab-indicator');
       const target = btn || document.querySelector('.tabs .tab-btn.active');
       if (!ind || !target) return;
-      ind.style.left = `${target.offsetLeft}px`;
+      const tabsEl = target.closest('.tabs');
+      if (tabsEl && tabsEl.scrollWidth > tabsEl.clientWidth && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'auto', inline: 'nearest', block: 'nearest' });
+      }
+      ind.style.transform = `translateX(${target.offsetLeft}px)`;
       ind.style.width = `${target.offsetWidth}px`;
     }
 
