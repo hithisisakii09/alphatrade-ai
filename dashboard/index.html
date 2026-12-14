@@ -80,7 +80,7 @@
     }
     header h1 { font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }
     header p { font-size: 0.78rem; color: #94A3B8; margin-top: 0.1rem; }
-    .badge-bar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    .badge-bar { display: flex; gap: 0.45rem; align-items: center; flex-wrap: nowrap; flex-shrink: 0; }
     .badge {
       padding: 0.28rem 0.65rem;
       border-radius: 6px;
@@ -134,13 +134,18 @@
     .tabs {
       position: relative;
       display: flex;
-      gap: 0.35rem;
+      gap: 0.3rem;
       border-bottom: 1px solid var(--border);
       padding-bottom: 0;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+      white-space: nowrap;
       min-width: 0;
       max-width: 100%;
     }
+    .tabs::-webkit-scrollbar { display: none; }
     .table-container {
       overflow-x: auto;
       -webkit-overflow-scrolling: touch;
@@ -158,15 +163,17 @@
       pointer-events: none;
     }
     .tab-btn {
-      padding: 0.55rem 0.95rem;
+      padding: 0.52rem 0.82rem;
       border: 1px solid transparent;
       border-bottom: 2px solid transparent;
       background: transparent;
       color: var(--muted);
       font-weight: 600;
-      font-size: 0.85rem;
+      font-size: 0.83rem;
       border-radius: 8px 8px 0 0;
       cursor: pointer;
+      flex-shrink: 0;
+      white-space: nowrap;
       transition: color 180ms ease, background-color 180ms ease;
       margin-bottom: -1px;
     }
@@ -336,18 +343,10 @@
     .view-panel { display: none; }
     .view-panel.active {
       display: block;
-      animation: panelReveal 260ms var(--ease-out-expo) both;
+      animation: panelReveal 140ms var(--ease-out-expo) both;
     }
-    .view-panel.active .kpi-grid .card {
-      animation: panelReveal 260ms var(--ease-out-expo) both;
-    }
-    .view-panel.active .kpi-grid .card:nth-child(2) { animation-delay: 35ms; }
-    .view-panel.active .kpi-grid .card:nth-child(3) { animation-delay: 70ms; }
-    .view-panel.active .kpi-grid .card:nth-child(4) { animation-delay: 105ms; }
-    .view-panel.active .kpi-grid .card:nth-child(5) { animation-delay: 140ms; }
-    .view-panel.active .kpi-grid .card:nth-child(6) { animation-delay: 175ms; }
     @keyframes panelReveal {
-      from { opacity: 0; transform: translateY(8px); }
+      from { opacity: 0.92; transform: translateY(3px); }
       to { opacity: 1; transform: translateY(0); }
     }
     .kpi-grid {
@@ -498,6 +497,14 @@
     [data-theme="dark"] th { background: #0F172A; color: #94A3B8; }
     body.dark-high-contrast tr:nth-child(even) td,
     [data-theme="dark"] tr:nth-child(even) td { background: rgba(255, 255, 255, 0.03); }
+    body.dark-high-contrast select,
+    body.dark-high-contrast option,
+    [data-theme="dark"] select,
+    [data-theme="dark"] option {
+      background: #182132;
+      color: #F8FAFC;
+      border-color: #334155;
+    }
 
     /* Responsive mobile layout */
     @media (max-width: 900px) {
@@ -725,52 +732,81 @@
   <!-- Compatibility shell for legacy #key-modal references -->
   <div id="key-modal" style="display:none;" aria-hidden="true"></div>
 
-  <!-- Unified Sign In / Register, Broker Vault & Advanced Settings Modal -->
+  <!-- Sign In / Register & Broker Vault Modal -->
   <div id="account-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
-    <div class="modal-card" style="max-width:500px;">
-      <h3 id="account-modal-title" style="margin-bottom:0.4rem;">Sign In / Register &amp; Broker Vault</h3>
-      <p style="font-size:0.84rem; color:var(--muted); margin-bottom:0.9rem;">Sign in or register for cloud paper trading. JWT is stored in <code>sessionStorage</code>; Angel One secrets are Fernet-encrypted server-side and never echoed.</p>
+    <div class="modal-card" style="max-width:460px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+        <h3 id="account-modal-title" style="margin:0;">Sign In / Create Account</h3>
+        <button onclick="closeAccountModal()" style="padding:0.25rem 0.6rem; border-radius:6px; background:transparent; color:var(--muted); border:1px solid var(--border); cursor:pointer;" aria-label="Close Modal">&times;</button>
+      </div>
+      <div style="display:flex; gap:0.4rem; margin-bottom:0.85rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">
+        <button id="modal-nav-auth" type="button" onclick="switchModalTab('auth')" class="tab-btn active" style="padding:0.35rem 0.7rem; font-size:0.82rem;">Account Sign In</button>
+        <button id="modal-nav-vault" type="button" onclick="switchModalTab('vault')" class="tab-btn" style="padding:0.35rem 0.7rem; font-size:0.82rem;">Broker Vault &amp; Settings</button>
+      </div>
 
       <div id="account-auth-section">
-        <div style="display:flex; flex-direction:column; gap:0.55rem; margin-bottom:0.75rem;">
-          <input id="auth-email-input" type="email" placeholder="Email address" style="padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Email" />
-          <input id="auth-password-input" type="password" placeholder="Password (min 8 chars)" style="padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Password" onkeydown="if(event.key==='Enter') submitAuthForm('login')" />
+        <div style="display:flex; gap:0.4rem; margin-bottom:0.75rem;">
+          <button id="auth-mode-login-btn" type="button" onclick="setAuthFormMode('login')" style="flex:1; padding:0.42rem; border-radius:6px; background:var(--accent); color:#fff; border:none; cursor:pointer; font-weight:600; font-size:0.82rem;">Sign In</button>
+          <button id="auth-mode-register-btn" type="button" onclick="setAuthFormMode('register')" style="flex:1; padding:0.42rem; border-radius:6px; background:var(--bg); color:var(--text); border:1px solid var(--border); cursor:pointer; font-weight:600; font-size:0.82rem;">Create Account</button>
         </div>
-        <div style="display:flex; gap:8px; margin-bottom:0.75rem; flex-wrap:wrap;">
-          <button onclick="submitAuthForm('login')" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--accent); color:#fff; border:none; cursor:pointer; font-weight:600;">Sign In</button>
-          <button onclick="submitAuthForm('register')" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer; font-weight:600;">Register</button>
-          <button onclick="logoutUser()" style="padding:0.55rem 0.9rem; border-radius:6px; background:var(--border); color:var(--text); border:none; cursor:pointer;">Sign Out</button>
+        <div style="display:flex; flex-direction:column; gap:0.65rem; margin-bottom:0.85rem;">
+          <div>
+            <label for="auth-email-input" style="display:block; font-size:0.78rem; font-weight:600; color:var(--muted); margin-bottom:0.25rem;">Email Address</label>
+            <input id="auth-email-input" type="email" placeholder="you@example.com" style="width:100%; padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Email" />
+          </div>
+          <div>
+            <label for="auth-password-input" style="display:block; font-size:0.78rem; font-weight:600; color:var(--muted); margin-bottom:0.25rem;">Password (min 8 characters)</label>
+            <div style="display:flex; gap:0.4rem;">
+              <input id="auth-password-input" type="password" placeholder="Enter password" style="flex:1; padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Password" onkeydown="if(event.key==='Enter') submitAuthForm(window._authFormMode || 'login')" />
+              <button id="btn-toggle-pw" type="button" onclick="togglePasswordVisibility()" style="padding:0.45rem 0.7rem; border-radius:6px; background:var(--bg); color:var(--muted); border:1px solid var(--border); cursor:pointer; font-size:0.78rem;" aria-label="Show or hide password">Show</button>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:0.5rem; flex-wrap:wrap; align-items:center;">
+          <button id="btn-auth-submit" type="button" onclick="submitAuthForm(window._authFormMode || 'login')" style="flex:1; padding:0.55rem 0.95rem; border-radius:6px; background:var(--accent); color:#fff; border:none; cursor:pointer; font-weight:600;">Sign In</button>
+          <button id="btn-modal-signout" type="button" onclick="logoutUser()" style="display:none; padding:0.55rem 0.9rem; border-radius:6px; background:var(--border); color:var(--text); border:none; cursor:pointer;">Sign Out</button>
         </div>
       </div>
 
-      <hr style="border:none; border-top:1px solid var(--border); margin:0.75rem 0;" />
-
-      <div id="broker-vault-section">
-        <h4 style="font-size:0.92rem; margin-bottom:0.45rem;">Angel One SmartAPI Credentials</h4>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem; margin-bottom:0.75rem;">
-          <input id="vault-client-code" type="text" placeholder="Client Code" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Client Code" />
-          <input id="vault-api-key" type="password" placeholder="SmartAPI Key" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel API Key" />
-          <input id="vault-pin" type="password" placeholder="Trading PIN" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Trading PIN" />
-          <input id="vault-totp" type="password" placeholder="TOTP Secret" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel TOTP Secret" />
+      <div id="broker-vault-section" style="display:none;">
+        <p style="font-size:0.82rem; color:var(--muted); margin-bottom:0.75rem;">Optional: connect Angel One SmartAPI for live quotes or real-money equity execution. Credentials are encrypted on the server and never shown again.</p>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.6rem; margin-bottom:0.8rem;">
+          <div>
+            <label for="vault-client-code" style="display:block; font-size:0.75rem; font-weight:600; color:var(--muted); margin-bottom:0.2rem;">Client Code</label>
+            <input id="vault-client-code" type="text" placeholder="Client Code" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Client Code" />
+          </div>
+          <div>
+            <label for="vault-api-key" style="display:block; font-size:0.75rem; font-weight:600; color:var(--muted); margin-bottom:0.2rem;">SmartAPI Key</label>
+            <input id="vault-api-key" type="password" placeholder="SmartAPI Key" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel API Key" />
+          </div>
+          <div>
+            <label for="vault-pin" style="display:block; font-size:0.75rem; font-weight:600; color:var(--muted); margin-bottom:0.2rem;">Trading PIN</label>
+            <input id="vault-pin" type="password" placeholder="Trading PIN" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Trading PIN" />
+          </div>
+          <div>
+            <label for="vault-totp" style="display:block; font-size:0.75rem; font-weight:600; color:var(--muted); margin-bottom:0.2rem;">TOTP Secret</label>
+            <input id="vault-totp" type="password" placeholder="TOTP Secret" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel TOTP Secret" />
+          </div>
         </div>
         <div style="display:flex; gap:8px; justify-content:space-between; align-items:center;">
           <button onclick="saveBrokerCredentials()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer; font-weight:600;">Save Encrypted Vault</button>
           <button onclick="closeAccountModal()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--muted); color:#fff; border:none; cursor:pointer;">Close</button>
         </div>
-      </div>
 
-      <details id="advanced-auth-details" style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid var(--border);">
-        <summary style="cursor:pointer; font-size:0.82rem; font-weight:600; color:var(--muted);">Advanced: Operator API Key &amp; Custom Backend URL</summary>
-        <div style="margin-top:0.65rem;">
-          <label for="api-base-input" style="display:block; font-size:0.78rem; font-weight:600; color:var(--muted); margin-bottom:0.25rem;">Custom Backend API URL (optional)</label>
-          <input id="api-base-input" type="url" placeholder="https://alphatrade-ai-0zyl.onrender.com" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); margin-bottom:0.55rem;" aria-label="Backend API URL Input" />
-          <div style="display:flex; gap:8px;">
-            <input id="key-input" type="password" placeholder="Operator X-API-Key (optional)" style="flex:1; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="API Key Input" />
-            <button onclick="saveApiKey()" style="padding:0.5rem 0.9rem; border-radius:6px; background:var(--navy); color:#fff; border:none; cursor:pointer; font-weight:600;" aria-label="Save Key">Save</button>
+        <details id="advanced-auth-details" style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid var(--border);">
+          <summary style="cursor:pointer; font-size:0.82rem; font-weight:600; color:var(--muted);">Advanced: Operator API Key &amp; Custom Backend URL</summary>
+          <div style="margin-top:0.65rem;">
+            <label for="api-base-input" style="display:block; font-size:0.78rem; font-weight:600; color:var(--muted); margin-bottom:0.25rem;">Custom Backend API URL (optional)</label>
+            <input id="api-base-input" type="url" placeholder="https://alphatrade-ai-0zyl.onrender.com" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); margin-bottom:0.55rem;" aria-label="Backend API URL Input" />
+            <label for="key-input" style="display:block; font-size:0.78rem; font-weight:600; color:var(--muted); margin-bottom:0.25rem;">Operator X-API-Key (optional)</label>
+            <div style="display:flex; gap:8px;">
+              <input id="key-input" type="password" placeholder="Operator X-API-Key" style="flex:1; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="API Key Input" />
+              <button onclick="saveApiKey()" style="padding:0.5rem 0.9rem; border-radius:6px; background:var(--navy); color:#fff; border:none; cursor:pointer; font-weight:600;" aria-label="Save Key">Save</button>
+            </div>
+            <div id="key-status-msg" style="font-size:0.8rem; color:var(--muted); margin-top:0.35rem;"></div>
           </div>
-          <div id="key-status-msg" style="font-size:0.8rem; color:var(--muted); margin-top:0.35rem;"></div>
-        </div>
-      </details>
+        </details>
+      </div>
 
       <div id="account-status-msg" style="font-size:0.84rem; margin-top:0.75rem; color:var(--muted);"></div>
     </div>
@@ -808,7 +844,7 @@
         <span class="at-logo-badge" aria-hidden="true">AT</span>
         <h1>AlphaTrade AI v2.0</h1>
         <span id="badge-market" class="badge live-dot"><span id="health-dot" class="pulse-dot"></span>CONNECTED</span>
-        <span id="badge-feed" class="badge feed">ANGEL_SMARTAPI</span>
+        <span id="badge-feed" class="badge feed">PAPER MODE</span>
       </div>
       <p id="dashboard-subtitle">Institutional NSE Intraday ORB &amp; ETF Dual Momentum Console</p>
     </div>
@@ -823,9 +859,9 @@
       <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: PAPER-ONLY</span>
     </div>
     <div class="header-zone-right">
-      <button class="badge" onclick="triggerLiveTick(event)" style="cursor:pointer; background:rgba(29,78,216,0.28); border:1px solid rgba(96,165,250,0.45); color:#EFF6FF;" title="Run 1-minute market evaluation tick">&#x26a1; Run 1m Tick</button>
-      <span id="badge-auth" class="badge paper" onclick="openAccountModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 SIGN IN / REGISTER</span>
-      <span id="badge-account" class="badge" onclick="openAccountModal()" style="cursor:pointer;" aria-label="Account and Broker Vault">👤 VAULT</span>
+      <button id="btn-run-tick-header" class="badge" onclick="triggerLiveTick(event)" style="cursor:pointer; background:rgba(29,78,216,0.28); border:1px solid rgba(96,165,250,0.45); color:#EFF6FF;" title="Run 1-minute market evaluation tick">&#x26a1; Run 1m Tick</button>
+      <span id="badge-auth" class="badge paper" onclick="openAccountModal('auth')" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 SIGN IN / REGISTER</span>
+      <span id="badge-account" class="badge" onclick="openAccountModal('vault')" style="cursor:pointer;" aria-label="Account and Broker Vault">👤 VAULT</span>
       <button id="theme-toggle" class="badge" onclick="toggleTheme()" aria-label="Toggle High-Contrast Theme" style="cursor:pointer; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.08); color:#F8FAFC;">🌓 THEME</button>
       <button id="btn-header-signout" class="badge" onclick="logoutUser()" style="display:none; cursor:pointer; background:rgba(220,38,38,0.2); border:1px solid rgba(239,68,68,0.45); color:#FECACA;">Sign Out</button>
     </div>
@@ -842,7 +878,7 @@
         <button class="tab-btn" role="tab" id="tab-2" aria-selected="false" aria-controls="view-portfolio" onclick="switchView('portfolio', this)">2. Portfolio &amp; Ledger</button>
         <button class="tab-btn" role="tab" id="tab-3" aria-selected="false" aria-controls="view-orders" onclick="switchView('orders', this)">3. Orders &amp; Fills</button>
         <button class="tab-btn" role="tab" id="tab-4" aria-selected="false" aria-controls="view-risk" onclick="switchView('risk', this)">4. Risk &amp; Kill-Switch Monitor</button>
-        <button class="tab-btn" role="tab" id="tab-5" aria-selected="false" aria-controls="view-runner" onclick="switchView('runner', this)">5. APScheduler Runner</button>
+        <button class="tab-btn" role="tab" id="tab-5" aria-selected="false" aria-controls="view-runner" onclick="switchView('runner', this)">5. Auto Scheduler</button>
         <button class="tab-btn" role="tab" id="tab-6" aria-selected="false" aria-controls="view-backtest" onclick="switchView('backtest', this)">6. Backtest &amp; Research</button>
         <button class="tab-btn" role="tab" id="tab-7" aria-selected="false" aria-controls="view-options" onclick="switchView('options', this)">7. F&amp;O Options Engine</button>
         <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
@@ -851,7 +887,7 @@
         <span id="sync-status">Live polling active (5s)</span>
         <button class="refresh-btn" onclick="refreshAllData()">&#x21bb; Refresh Now</button>
         <button id="btn-toggle-poller" class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);" onclick="toggleAutoPoller(event)">&#x25b6; Enable 1m Auto-Poller</button>
-        <button class="refresh-btn" style="background:var(--teal); color:#fff; border-color:var(--teal);" onclick="triggerLiveTick(event)">&#x26a1; Run 1m Market Tick</button>
+        <button id="btn-run-tick-sync" class="refresh-btn" style="background:var(--teal); color:#fff; border-color:var(--teal);" onclick="triggerLiveTick(event)">&#x26a1; Run 1m Market Tick</button>
       </div>
     </div>
 
@@ -876,19 +912,19 @@
       <div id="onboarding-card" class="onboarding-card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
           <strong style="font-size:0.95rem; color:var(--text);">Getting Started — Cloud Paper Trading Checklist</strong>
-          <span class="pill ok">PAPER MODE ACTIVE</span>
+          <span id="onboarding-status-pill" class="pill warn">SIGN IN TO START</span>
         </div>
         <div class="onboarding-steps">
           <div class="onboarding-step">
-            <div><strong>1. Account Signed In ✓</strong><div style="color:var(--muted); margin-top:0.2rem;">Authenticated session active in <code>sessionStorage</code>.</div></div>
+            <div><strong id="onboarding-step1-title">1. Create or Sign In to Your Account</strong><div style="color:var(--muted); margin-top:0.2rem;">Access your private paper portfolio and live NSE market feeds.</div></div>
+            <div><button id="onboarding-signin-cta" class="refresh-btn" style="background:var(--accent); color:#fff; border-color:var(--accent);" onclick="openAccountModal('auth')">Sign In / Create Account</button></div>
           </div>
           <div class="onboarding-step">
-            <div><strong id="onboarding-step2-title">2. Save Angel One Credentials</strong><div style="color:var(--muted); margin-top:0.2rem;">Fernet-encrypted server-side vault for market data &amp; paper sync.</div></div>
-            <div><button class="refresh-btn" onclick="openAccountModal()">Open Broker Vault</button></div>
+            <div><strong>2. Explore Paper Mode with Live NSE Prices</strong><div style="color:var(--muted); margin-top:0.2rem;">Test ORB, ETF Dual Momentum, and risk limits with zero real capital at risk.</div></div>
           </div>
           <div class="onboarding-step">
-            <div><strong>3. Autonomous Paper Runner Active at 09:10 IST</strong><div style="color:var(--muted); margin-top:0.2rem;">ScheduledDailyRunner evaluates ORB &amp; ETF Dual Momentum automatically.</div></div>
-            <div><button class="refresh-btn" onclick="triggerLiveTick(event)">&#x26a1; Run 1m Market Tick</button></div>
+            <div><strong id="onboarding-step2-title">3. Optional: Connect Angel One Later in Broker Vault</strong><div style="color:var(--muted); margin-top:0.2rem;">Credentials are encrypted on the server and never shown again.</div></div>
+            <div><button class="refresh-btn" onclick="openAccountModal('vault')">Open Broker Vault</button></div>
           </div>
         </div>
       </div>
@@ -905,8 +941,8 @@
         </div>
         <div class="card">
           <h3>Data Provider Status</h3>
-          <div id="kpi-provider-name" class="val">ANGEL_SMARTAPI</div>
-          <div class="sub">Rate limit &le; 3 req/sec • RFC 6238 TOTP Authenticated</div>
+          <div id="kpi-provider-name" class="val">PAPER MODE</div>
+          <div class="sub">Sign in to view active feed &amp; rate telemetry</div>
         </div>
         <div class="card">
           <h3>Data Quality Invariants</h3>
@@ -918,9 +954,9 @@
       <!-- M19: Hidden Markov Model Volatility Regime Monitor -->
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <h2>Milestone M19 — HMM Volatility Regime Monitor</h2>
+          <h2>HMM Volatility Regime Monitor</h2>
           <div>
-            <select id="regime-symbol-select" onchange="refreshRegimeData()" style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; background:white;">
+            <select id="regime-symbol-select" onchange="refreshRegimeData()" style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem;">
               <option value="RELIANCE" selected>RELIANCE</option>
               <option value="SBIN">SBIN</option>
               <option value="TCS">TCS</option>
@@ -957,7 +993,7 @@
         </div>
         <div id="regime-dist-container" style="margin-top:0.75rem; font-size:0.85rem; color:var(--muted);">
           <span>Historical Distribution: </span>
-          <span id="regime-dist-text">Calculating...</span>
+          <span id="regime-dist-text">Sign in to view live data.</span>
         </div>
       </div>
 
@@ -965,7 +1001,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
           <div>
-            <h2 style="margin:0;">Milestone M26 — Real-Time L2 WebSocket Streaming &amp; Market-by-Price (MBP) Book</h2>
+            <h2 style="margin:0;">Real-Time L2 WebSocket Streaming &amp; Market-by-Price (MBP) Book</h2>
             <p style="margin:0.25rem 0 0; font-size:0.85rem; color:var(--muted);">
               Angel One SmartAPI Binary Feed (Mode 3 SnapQuote) • Sub-Millisecond L2 Depth Ladder • Sub-Second Tick Breakout Engine
             </p>
@@ -1009,7 +1045,7 @@
           <div>
             <h3 style="margin-bottom:0.5rem;">Level-2 5-Depth Market-by-Price (MBP) Ladder</h3>
             <div id="streaming-ladder-container" style="overflow-x:auto;">
-              <p style="color:var(--muted); font-size:0.85rem;">Loading depth ladder...</p>
+              <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
             </div>
           </div>
           <div>
@@ -1025,7 +1061,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
           <div>
-            <h2 style="margin:0;">Milestone M27 — Multi-Strategy Meta-Ensemble &amp; Dynamic Regime Allocation</h2>
+            <h2 style="margin:0;">Multi-Strategy Meta-Ensemble &amp; Dynamic Regime Allocation</h2>
             <p style="margin:0.25rem 0 0; font-size:0.85rem; color:var(--muted);">
               Dynamic Alpha Fusion (ORB Trend + VWAP Reversion + Pairs Stat Arb) • HMM Regime Posteriors • Bayesian Conviction
             </p>
@@ -1070,7 +1106,7 @@
           <div>
             <h3 style="margin-bottom:0.5rem;">Active Alpha Strategy Engines</h3>
             <div id="ensemble-strategies-container" style="overflow-x:auto;">
-              <p style="color:var(--muted); font-size:0.85rem;">Loading ensemble strategy telemetry...</p>
+              <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
             </div>
           </div>
           <div>
@@ -1086,7 +1122,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
           <div>
-            <h2 style="margin:0;">Milestone M28 &mdash; Automated Disaster Recovery &amp; Hot State Replay</h2>
+            <h2 style="margin:0;">Automated Disaster Recovery &amp; Hot State Replay</h2>
             <p style="margin:0.25rem 0 0; font-size:0.85rem; color:var(--muted);">
               SHA-256 Atomic Snapshots &bull; Sub-50ms Zero-Downtime Rehydration &bull; M24 Broker Parity &bull; Deterministic Tick Replay Audit
             </p>
@@ -1144,7 +1180,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
           <div>
-            <h2 style="margin:0;">Milestone M29 &mdash; Regulatory Compliance &amp; SEBI WORM Audit Trail</h2>
+            <h2 style="margin:0;">Regulatory Compliance &amp; SEBI WORM Audit Trail</h2>
             <p style="margin:0.25rem 0 0; font-size:0.85rem; color:var(--muted);">
               Immutable SHA-256 Hash Chaining &bull; Microsecond Timestamps (UTC+IST) &bull; FIX 4.4 Wire ExecutionReports &bull; Real-Time Tamper Verification
             </p>
@@ -1167,7 +1203,7 @@
           </div>
           <div class="card">
             <h3>Chain Integrity</h3>
-            <div id="compliance-kpi-status" class="val" style="color:var(--green);">VALID</div>
+            <div id="compliance-kpi-status" class="val" style="color:var(--muted);">AWAITING SYNC</div>
             <div class="sub">SHA-256 Hash Chained</div>
           </div>
           <div class="card">
@@ -1186,13 +1222,13 @@
           <div>
             <h3 style="margin-bottom:0.5rem;">Recent SEBI WORM Audit Blocks</h3>
             <div id="compliance-audit-container" style="overflow-x:auto;">
-              <p style="color:var(--muted); font-size:0.85rem;">Loading WORM audit blocks...</p>
+              <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
             </div>
           </div>
           <div>
             <h3 style="margin-bottom:0.5rem;">Recent FIX 4.4 Drop-Copy ExecutionReports</h3>
             <div id="compliance-dropcopy-container" style="overflow-x:auto;">
-              <p style="color:var(--muted); font-size:0.85rem;">Loading FIX Drop-Copy feed...</p>
+              <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
             </div>
           </div>
         </div>
@@ -1202,7 +1238,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
           <div>
-            <h2 style="margin:0;">Milestone M30 &mdash; Pre-Flight Operational Readiness &amp; Go-Live Audit Gate</h2>
+            <h2 style="margin:0;">Pre-Flight Operational Readiness &amp; Go-Live Audit Gate</h2>
             <p style="margin:0.25rem 0 0; font-size:0.85rem; color:var(--muted);">
               10-Point Automated Mission Readiness Audit &bull; Database WAL &amp; Quick-Check &bull; Margin Stress Ceiling &bull; Hash Chaining &bull; Pure Decimal Standard
             </p>
@@ -1220,8 +1256,8 @@
         <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 1.5rem;">
           <div class="card">
             <h3>Pre-Flight Verdict</h3>
-            <div id="preflight-kpi-verdict" class="val" style="color:var(--green);">GO</div>
-            <div id="preflight-sub-verdict" class="sub">System Approved for Session</div>
+            <div id="preflight-kpi-verdict" class="val" style="color:var(--muted);">NOT RUN</div>
+            <div id="preflight-sub-verdict" class="sub">Run Pre-Flight Audit after sign-in</div>
           </div>
           <div class="card">
             <h3>Passed Operational Gates</h3>
@@ -1236,7 +1272,7 @@
           <div class="card">
             <h3>Execution Safety Guard</h3>
             <div id="preflight-kpi-guard" class="val" style="color:var(--green);">CHECKING...</div>
-            <div id="preflight-kpi-guard-sub" class="sub">Loading execution mode...</div>
+            <div id="preflight-kpi-guard-sub" class="sub">assert_paper_mode() Enforced</div>
           </div>
         </div>
 
@@ -1294,37 +1330,37 @@
       <div class="kpi-grid">
         <div class="card">
           <h3>Starting Capital</h3>
-          <div id="kpi-starting-capital" class="val">₹1,000.00</div>
-          <div id="sub-profile-label" class="sub">Profile: ASYMMETRIC_25PCT_MOMENTUM</div>
+          <div id="kpi-starting-capital" class="val">--</div>
+          <div id="sub-profile-label" class="sub">Sign in to load</div>
         </div>
         <div class="card">
           <h3>Live Cash Balance</h3>
-          <div id="kpi-cash-balance" class="val" style="color: var(--text);">₹1,000.00</div>
-          <div id="sub-cash-power" class="sub">Angel One available unallocated cash</div>
+          <div id="kpi-cash-balance" class="val" style="color: var(--text);">--</div>
+          <div id="sub-cash-power" class="sub">Available unallocated cash</div>
         </div>
         <div class="card">
           <h3>Realized P&amp;L (Session)</h3>
-          <div id="kpi-realized-pnl" class="val" style="color: var(--green);">₹0.00</div>
+          <div id="kpi-realized-pnl" class="val" style="color: var(--text);">--</div>
           <div class="sub">Closed positions net return</div>
         </div>
         <div class="card">
           <h3>Deployed Margin</h3>
-          <div id="kpi-deployed-exposure" class="val" style="color: var(--amber);">₹0.00</div>
-          <div class="sub">Angel One utilized margin on exchange</div>
+          <div id="kpi-deployed-exposure" class="val" style="color: var(--text);">--</div>
+          <div class="sub">Utilized margin on exchange</div>
         </div>
         <div class="card">
           <h3>Live Net Equity (MTM)</h3>
-          <div id="kpi-net-equity" class="val" style="color: var(--green);">₹1,000.00</div>
+          <div id="kpi-net-equity" class="val" style="color: var(--text);">--</div>
           <div class="sub">Available Cash + Margin + Unrealized P&amp;L</div>
         </div>
         <div class="card">
           <h3>Live Candle Cache</h3>
-          <div id="kpi-cache-stats" class="val" style="color: var(--teal);">100% Hit Rate</div>
-          <div class="sub"><span id="sub-cache-bars">0 bars cached</span> across session</div>
+          <div id="kpi-cache-stats" class="val" style="color: var(--text);">--</div>
+          <div class="sub"><span id="sub-cache-bars">Sign in to load</span></div>
         </div>
         <div class="card">
           <h3>Double-Entry Ledger</h3>
-          <div id="kpi-ledger-status" class="val"><span class="pill ok">RECONCILED_OK</span></div>
+          <div id="kpi-ledger-status" class="val"><span class="pill warn">AWAITING SYNC</span></div>
           <div class="sub">Exact Decimal arithmetic (0 drift)</div>
         </div>
       </div>
@@ -1353,7 +1389,7 @@
             </tr>
           </thead>
           <tbody id="positions-tbody">
-            <tr><td colspan="12" style="text-align:center; color:var(--muted);">Loading live positions...</td></tr>
+            <tr><td colspan="12" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>
           </tbody>
         </table>
         </div>
@@ -1414,7 +1450,7 @@
             </tr>
           </thead>
           <tbody id="sector-tbody">
-            <tr><td colspan="7" style="text-align:center; color:var(--muted);">Loading sector analytics...</td></tr>
+            <tr><td colspan="7" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>
           </tbody>
         </table>
         </div>
@@ -1458,7 +1494,7 @@
 
         <h3 style="margin-bottom:0.5rem;">Symbol-Level Execution Quality Breakdown</h3>
         <div id="impact-symbols-container" style="overflow-x:auto;">
-          <p style="color:var(--muted); font-size:0.85rem;">Loading execution quality breakdown...</p>
+          <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
         </div>
       </div>
 
@@ -1503,7 +1539,7 @@
           <div>
             <h3 style="margin-bottom:0.5rem;">Smart Order Router (SOR) Venues</h3>
             <div id="sor-venues-container" style="overflow-x:auto;">
-              <p style="color:var(--muted); font-size:0.85rem;">Loading gateway status...</p>
+              <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
             </div>
           </div>
           <div>
@@ -1532,23 +1568,23 @@
         <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 1.5rem;">
           <div class="card">
             <h3>Active Slicers</h3>
-            <div id="algo-kpi-active" class="val">1 Active</div>
-            <div id="algo-sub-type" class="sub">TWAP / Dynamic VWAP</div>
+            <div id="algo-kpi-active" class="val">--</div>
+            <div id="algo-sub-type" class="sub">Sign in to load</div>
           </div>
           <div class="card">
             <h3>Parent Execution Progress</h3>
-            <div id="algo-kpi-progress" class="val">200 / 500</div>
-            <div id="algo-sub-parent-id" class="sub">ALGO_TWAP_RELIANCE_001</div>
+            <div id="algo-kpi-progress" class="val">--</div>
+            <div id="algo-sub-parent-id" class="sub">--</div>
           </div>
           <div class="card">
             <h3>Realized Market Impact</h3>
-            <div id="algo-kpi-impact" class="val" style="color:var(--green);">+1.50 bps</div>
-            <div id="algo-sub-impact-inr" class="sub">Market Impact: ₹8.55</div>
+            <div id="algo-kpi-impact" class="val" style="color:var(--text);">--</div>
+            <div id="algo-sub-impact-inr" class="sub">--</div>
           </div>
           <div class="card">
             <h3>TCA Shortfall vs Benchmark</h3>
-            <div id="algo-kpi-shortfall" class="val" style="color:var(--green);">-1.20 bps</div>
-            <div id="algo-sub-benchmark" class="sub">Outperforming Benchmark</div>
+            <div id="algo-kpi-shortfall" class="val" style="color:var(--text);">--</div>
+            <div id="algo-sub-benchmark" class="sub">--</div>
           </div>
         </div>
 
@@ -1556,13 +1592,13 @@
           <div>
             <h3 style="margin-bottom:0.5rem;">Active Child Order Execution Slices</h3>
             <div id="algo-slices-container" style="overflow-x:auto;">
-              <p style="color:var(--muted); font-size:0.85rem;">Loading algorithmic schedule...</p>
+              <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
             </div>
           </div>
           <div>
             <h3 style="margin-bottom:0.5rem;">Post-Trade TCA Implementation Shortfall (IS)</h3>
             <div id="tca-summary-container" style="overflow-x:auto;">
-              <p style="color:var(--muted); font-size:0.85rem;">Loading TCA attribution...</p>
+              <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
             </div>
           </div>
         </div>
@@ -1586,7 +1622,7 @@
             </tr>
           </thead>
           <tbody id="orders-tbody">
-            <tr><td colspan="9" style="text-align:center; color:var(--muted);">Loading live orders...</td></tr>
+            <tr><td colspan="9" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>
           </tbody>
         </table>
         </div>
@@ -1666,7 +1702,7 @@
 
         <h3 style="margin-bottom:0.5rem;">Active Cross-Asset Correlation &amp; Exposure Distribution</h3>
         <div id="var-matrix-container" style="overflow-x:auto;">
-          <p style="color:var(--muted); font-size:0.85rem;">Calculating cross-asset covariance matrix...</p>
+          <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
         </div>
       </div>
 
@@ -1709,32 +1745,32 @@
 
         <h3 style="margin-bottom:0.5rem;">Active Risk Parity Allocations (Equal Risk Contribution)</h3>
         <div id="alloc-table-container" style="overflow-x:auto; margin-bottom:1.5rem;">
-          <p style="color:var(--muted); font-size:0.85rem;">Loading optimal risk parity weights...</p>
+          <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
         </div>
 
         <h3 style="margin-bottom:0.5rem;">Intraday Margin Stress Scenarios &amp; Headroom Surveillance</h3>
         <div id="stress-table-container" style="overflow-x:auto;">
-          <p style="color:var(--muted); font-size:0.85rem;">Simulating instantaneous stress shocks...</p>
+          <p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>
         </div>
       </div>
     </section>
 
-    <!-- 5. APScheduler Runner -->
+    <!-- 5. Auto Scheduler -->
     <section id="view-runner" class="view-panel">
       <div class="kpi-grid">
         <div class="card">
           <h3>Scheduler State</h3>
-          <div id="kpi-runner-state" class="val"><span class="pill ok">RUNNING</span></div>
-          <div class="sub">APScheduler BackgroundScheduler (Asia/Kolkata)</div>
+          <div id="kpi-runner-state" class="val"><span class="pill warn">AWAITING SYNC</span></div>
+          <div class="sub">Auto Scheduler (Asia/Kolkata)</div>
         </div>
         <div class="card">
           <h3>Registered Intraday Jobs</h3>
-          <div id="kpi-runner-jobs-count" class="val">8 Active Jobs</div>
+          <div id="kpi-runner-jobs-count" class="val">--</div>
           <div class="sub">Watchdog, Ingestion, ORB, Cutoff, Liquidation, Checkpoint</div>
         </div>
         <div class="card">
           <h3>Tick Latency Telemetry</h3>
-          <div id="kpi-runner-latency" class="val" style="color:var(--green);">0.0 ms</div>
+          <div id="kpi-runner-latency" class="val" style="color:var(--text);">-- ms</div>
           <div class="sub"><span id="sub-runner-latency-budget">Budget: &le; 500 ms (COMPLIANT)</span></div>
         </div>
         <div class="card">
@@ -1762,7 +1798,7 @@
             </tr>
           </thead>
           <tbody id="runner-jobs-tbody">
-            <tr><td colspan="4" style="text-align:center; color:var(--muted);">Loading scheduled jobs...</td></tr>
+            <tr><td colspan="4" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>
           </tbody>
         </table>
         </div>
@@ -1808,7 +1844,7 @@
         <div class="kpi-grid">
           <div class="card" style="background:var(--bg);">
             <h3>Probability of Ruin (10% DD)</h3>
-            <div id="mc-ruin-prob" class="val" style="color:var(--green);">0.00%</div>
+            <div id="mc-ruin-prob" class="val" style="color:var(--text);">--</div>
             <div class="sub">Sample pool: <span id="mc-pool-size">-- trades</span></div>
           </div>
           <div class="card" style="background:var(--bg);">
@@ -1833,7 +1869,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
           <div>
-            <h2 style="margin:0;">Milestone M20 — Multi-Month Factor Ablation Study</h2>
+            <h2 style="margin:0;">Multi-Month Factor Ablation Study</h2>
             <span style="font-size:0.85rem; color:var(--muted);">Empirical attribution isolating net alpha across M11–M19 defense modules</span>
           </div>
           <button class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);" onclick="refreshAblationData(event)">🔬 Run Factor Ablation</button>
@@ -1869,7 +1905,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
           <div>
-            <h2 style="margin:0;">Milestone M21 — Adaptive Signal Calibration &amp; Bayesian Hyperparameter Optimizer</h2>
+            <h2 style="margin:0;">Adaptive Signal Calibration &amp; Bayesian Hyperparameter Optimizer</h2>
             <span style="font-size:0.85rem; color:var(--muted);">Coarse grid + GP-UCB Bayesian search over 8-D ORB parameter space — identifies optimal signal configuration</span>
           </div>
           <button class="refresh-btn" style="background:var(--teal); color:#fff; border-color:var(--teal);" onclick="refreshHyperparamData(event)">🔭 Run HP Optimizer</button>
@@ -1905,7 +1941,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
           <div>
-            <h2 style="margin:0;">Milestone M22 — Real-Time Statistical Drift &amp; Strategy Surveillance Monitor</h2>
+            <h2 style="margin:0;">Real-Time Statistical Drift &amp; Strategy Surveillance Monitor</h2>
             <span style="font-size:0.85rem; color:var(--muted);">Two-Sample Kolmogorov-Smirnov (KS) test &amp; CUSUM change-point tracking against calibrated baseline</span>
           </div>
           <button class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);" onclick="refreshDriftData(event)">📡 Refresh Drift Telemetry</button>
@@ -1956,7 +1992,7 @@
             </tr>
           </thead>
           <tbody id="backtests-tbody">
-            <tr><td colspan="10" style="text-align:center; color:var(--muted);">Loading backtest runs...</td></tr>
+            <tr><td colspan="10" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>
           </tbody>
         </table>
         </div>
@@ -1998,7 +2034,7 @@
             </tr>
           </thead>
           <tbody id="candles-tbody">
-            <tr><td colspan="4" style="text-align:center; color:var(--muted);">Loading candle breakdown...</td></tr>
+            <tr><td colspan="4" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>
           </tbody>
         </table>
         </div>
@@ -2009,9 +2045,9 @@
     <section id="view-options" class="view-panel">
       <div class="kpi-grid">
         <div class="card">
-          <h3>F&amp;O STRATEGY <span id="opt-mode-badge" class="pill danger" style="font-size:0.65rem; background:#B91C1C; color:#fff; border:1px solid #EF4444; padding:0.15rem 0.4rem;">⚡ LIVE REAL MONEY</span></h3>
+          <h3>F&amp;O STRATEGY <span id="opt-mode-badge" class="pill ok" style="font-size:0.65rem; padding:0.15rem 0.4rem;">PAPER SANDBOX</span></h3>
           <div id="opt-strategy-name" class="val" style="font-size:1.1rem; color:var(--text);">NIFTY ORB MOMENTUM</div>
-          <div id="opt-mode-sub" class="sub">Angel One Live Wallet Active • Real F&amp;O Execution</div>
+          <div id="opt-mode-sub" class="sub">Paper F&amp;O Simulation • Zero Real Capital at Risk</div>
         </div>
         <div class="card">
           <h3>ACTIVE WEEKLY EXPIRY</h3>
@@ -2025,7 +2061,7 @@
         </div>
         <div class="card">
           <h3>SESSION REALIZED P&amp;L</h3>
-          <div id="opt-realized-pnl" class="val" style="color:var(--teal);">+₹0.00</div>
+          <div id="opt-realized-pnl" class="val" style="color:var(--text);">--</div>
           <div class="sub">Capped at 2 trades / day</div>
         </div>
       </div>
@@ -2462,9 +2498,63 @@
       return sessionStorage.getItem('ALPHATRADE_JWT') || '';
     }
 
-    function openAccountModal() {
+    window._authFormMode = 'login';
+
+    function setAuthFormMode(mode) {
+      window._authFormMode = mode === 'register' ? 'register' : 'login';
+      const loginBtn = document.getElementById('auth-mode-login-btn');
+      const regBtn = document.getElementById('auth-mode-register-btn');
+      const submitBtn = document.getElementById('btn-auth-submit');
+      if (loginBtn && regBtn) {
+        if (window._authFormMode === 'login') {
+          loginBtn.style.background = 'var(--accent)';
+          loginBtn.style.color = '#fff';
+          regBtn.style.background = 'var(--bg)';
+          regBtn.style.color = 'var(--text)';
+        } else {
+          regBtn.style.background = 'var(--green)';
+          regBtn.style.color = '#fff';
+          loginBtn.style.background = 'var(--bg)';
+          loginBtn.style.color = 'var(--text)';
+        }
+      }
+      if (submitBtn) {
+        submitBtn.textContent = window._authFormMode === 'register' ? 'Create Account' : 'Sign In';
+        submitBtn.style.background = window._authFormMode === 'register' ? 'var(--green)' : 'var(--accent)';
+      }
+    }
+
+    function togglePasswordVisibility() {
+      const pwInp = document.getElementById('auth-password-input');
+      const btn = document.getElementById('btn-toggle-pw');
+      if (!pwInp) return;
+      const isHidden = pwInp.type === 'password';
+      pwInp.type = isHidden ? 'text' : 'password';
+      if (btn) btn.textContent = isHidden ? 'Hide' : 'Show';
+    }
+
+    function switchModalTab(tab) {
+      const authSec = document.getElementById('account-auth-section');
+      const vaultSec = document.getElementById('broker-vault-section');
+      const navAuth = document.getElementById('modal-nav-auth');
+      const navVault = document.getElementById('modal-nav-vault');
+      const titleEl = document.getElementById('account-modal-title');
+      const showVault = tab === 'vault';
+      if (authSec) authSec.style.display = showVault ? 'none' : 'block';
+      if (vaultSec) vaultSec.style.display = showVault ? 'block' : 'none';
+      if (navAuth) navAuth.classList.toggle('active', !showVault);
+      if (navVault) navVault.classList.toggle('active', showVault);
+      if (titleEl) titleEl.textContent = showVault ? 'Broker Vault & Operator Settings' : 'Sign In / Create Account';
+    }
+
+    function openAccountModal(tab = 'auth') {
       const modal = document.getElementById('account-modal');
       if (modal) modal.style.display = 'flex';
+      switchModalTab(tab === 'vault' ? 'vault' : 'auth');
+      const modalSignOut = document.getElementById('btn-modal-signout');
+      if (modalSignOut) {
+        modalSignOut.style.display = (window._currentUser || _hasAuthCredentials()) ? 'inline-block' : 'none';
+      }
       const baseInp = document.getElementById('api-base-input');
       if (baseInp) {
         baseInp.value = localStorage.getItem('ALPHATRADE_API_BASE_URL')
@@ -2494,6 +2584,25 @@
       }
       if (signOutBtn) {
         signOutBtn.style.display = (user || getStoredApiKey()) ? 'inline-block' : 'none';
+      }
+      const modalSignOut = document.getElementById('btn-modal-signout');
+      if (modalSignOut) {
+        modalSignOut.style.display = (user || getStoredApiKey()) ? 'inline-block' : 'none';
+      }
+      const canRunMutating = Boolean(getStoredApiKey() || (user && user.role === 'OWNER'));
+      ['btn-run-tick-header', 'btn-run-tick-sync', 'btn-toggle-poller'].forEach(btnId => {
+        const b = document.getElementById(btnId);
+        if (!b) return;
+        b.disabled = !canRunMutating;
+        b.style.opacity = canRunMutating ? '' : '0.5';
+        b.style.cursor = canRunMutating ? 'pointer' : 'not-allowed';
+        if (!canRunMutating) {
+          b.title = 'Sign in as Owner to run';
+        }
+      });
+      const onboardingCard = document.getElementById('onboarding-card');
+      if (onboardingCard && !user && !getStoredApiKey()) {
+        onboardingCard.style.display = 'block';
       }
       if (step2Title) {
         step2Title.textContent = (user && user.broker_configured)
@@ -2759,6 +2868,9 @@
         if (health) {
           const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
           updateModeSwitchUI(isLive);
+          const feedText = health.data_provider || (isLive ? 'ANGEL_SMARTAPI' : 'PAPER MODE');
+          setElText('badge-feed', feedText);
+          setElText('kpi-provider-name', feedText);
           const subtitle = document.getElementById('dashboard-subtitle');
           if (subtitle) {
             if (isLive) {
@@ -2786,7 +2898,18 @@
 
         // Do not fire authenticated endpoints before login
         if (!_hasAuthCredentials()) {
-          setElText('sync-status', 'Sign in to load portfolio & orders');
+          setElText('sync-status', 'Sign in to view live data');
+          const onboardingCard = document.getElementById('onboarding-card');
+          if (onboardingCard) onboardingCard.style.display = 'block';
+          applyUserRoleConstraints(null);
+          ['positions-tbody', 'orders-tbody', 'backtests-tbody', 'candles-tbody', 'runner-jobs-tbody'].forEach(tid => {
+            const tb = document.getElementById(tid);
+            if (tb) tb.safeContent = '<tr><td colspan="12" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>';
+          });
+          ['depth-ladder-container', 'ensemble-telemetry-container', 'compliance-audit-container', 'compliance-dropcopy-container', 'algo-slices-container', 'tca-attribution-container', 'var-correlation-container', 'allocation-weights-container', 'stress-table-container'].forEach(cid => {
+            const el = document.getElementById(cid);
+            if (el) el.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">Sign in to view live data.</p>';
+          });
           clearSkeletons();
           return;
         }
@@ -3107,7 +3230,7 @@
 
         const badgeEl = document.getElementById('opt-mode-badge');
         const subEl = document.getElementById('opt-mode-sub');
-        if (opt.execution_mode === 'ANGEL_LIVE_WALLET_NFO') {
+        if (opt.execution_mode === 'LIVE_CASH' && opt.fno_paper_only === false) {
           if (badgeEl) {
             badgeEl.textContent = '⚡ LIVE REAL MONEY';
             badgeEl.className = 'pill danger';
@@ -3118,13 +3241,13 @@
           if (subEl) subEl.textContent = 'Angel One Live Wallet Active • Real F&O Execution';
         } else {
           if (badgeEl) {
-            badgeEl.textContent = 'PAPER ONLY';
+            badgeEl.textContent = 'PAPER SANDBOX';
             badgeEl.className = 'pill ok';
             badgeEl.style.background = '#0F766E';
-            badgeEl.style.color = '#E2F0E8';
-            badgeEl.style.border = '1px solid #2DD4BF';
+            badgeEl.style.color = '#fff';
+            badgeEl.style.border = '1px solid #14B8A6';
           }
-          if (subEl) subEl.textContent = 'Paper testing sandbox • Zero live wallet risk';
+          if (subEl) subEl.textContent = 'Paper F&O Simulation • Zero Real Capital at Risk';
         }
 
         setElText('opt-expiry', opt.nearest_expiry || 'N/A');

@@ -130,6 +130,13 @@ def test_frontend_vercel_security_headers_and_table_sync():
   assert fe_bytes == db_bytes
 
   html_text = fe_bytes.decode("utf-8").split("<script>", 1)[0]
+  assert "LIVE REAL MONEY" not in html_text
+  assert "GO (System Approved for Session)" not in html_text
+  assert "System Approved for Session" not in html_text
+  assert "PAPER SANDBOX" in html_text
+  assert "NOT RUN" in html_text
+  assert '[data-theme="dark"] select' in html_text
+  assert "flex-wrap: nowrap;" in html_text
   for m in re.finditer(r"<table>", html_text):
     preceding = html_text[max(0, m.start() - 80) : m.start()]
     assert '<div class="table-container">' in preceding
