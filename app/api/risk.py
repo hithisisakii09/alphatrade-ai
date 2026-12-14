@@ -26,8 +26,14 @@ def get_risk_status():
   with _SessionLocal() as db:
     ledger = PortfolioLedger(db, prof.reference_capital)
     reconciled, msg = ledger.reconcile()
+    active_tier = (
+        _daily_runner.capital_router.get_active_tier()
+        if hasattr(_daily_runner, "capital_router") and _daily_runner.capital_router is not None
+        else None
+    )
     return {
         "active_risk_profile": _cfg.active_risk_profile,
+        "capital_tier": active_tier.to_dict() if active_tier is not None else None,
         "exit_mode": prof.exit_mode,
         "initial_stop_pct": str(prof.initial_stop_pct),
         "trailing_activation_pct": str(prof.trailing_activation_pct),

@@ -208,6 +208,10 @@ class NiftyOptionsMomentumEngine:
       current_time_utc: datetime,
       option_ltp: Decimal | None = None,
       available_cash: Decimal | None = None,
+      regime_label: str | None = None,
+      is_expiry_day: bool = False,
+      spread_pct: Decimal | None = None,
+      estimated_roundtrip_fee_inr: Decimal | None = None,
   ) -> BrokerOrderRequest | None:
     """Evaluates 1-minute candle breakout against NIFTY ORB boundaries."""
     # Gates: Already in trade, max daily trades exceeded, or ORB not formed
@@ -218,7 +222,22 @@ class NiftyOptionsMomentumEngine:
     if not self.orb_formed or self.orb_high is None or self.orb_low is None:
       return None
 
+    # HMM Regime Gate: block entries in CHOPPY / SIDEWAYS regimes
+    if regime_label is not None and regime_label.strip().upper() in ("CHOPPY", "SIDEWAYS"):
+      logger.info("Options entry blocked by regime filter: %s", regime_label)
+      return None
+
     current_time_ist = to_ist(current_time_utc).time()
+    # Expiry-Day Theta Guard: block new option buyer entries after 13:30 IST
+    if is_expiry_day and current_time_ist >= time(13, 30):
+      logger.info("Options entry blocked by expiry-day theta guard at %s IST.", current_time_ist)
+      return None
+
+    # Bid-ask spread width gate (<= 1.5% of option LTP)
+    if spread_pct is not None and spread_pct > Decimal("0.015"):
+      logger.info("Options entry blocked: spread_pct=%s exceeds 1.5%% cap.", spread_pct)
+      return None
+
     allowed, _ = self.can_open_new_trade(current_time_ist)
     if not allowed:
       return None
@@ -239,13 +258,21 @@ class NiftyOptionsMomentumEngine:
     if not signal_direction:
       return None
 
-    # Resolve target option contract (1-2 strikes OTM for high gamma & low cost)
+    # High-delta strike selection when budget supports >= 20k (ATM 0 -> 1-OTM)
+    target_offset = 0 if (available_cash is not None and available_cash >= Decimal("20000.00")) else 1
     contract = self.resolver.resolve_strike(
         underlying="NIFTY",
         option_type=signal_direction,
         spot_price=float(current_spot_price),
-        offset_strikes=1,
+        offset_strikes=target_offset,
     )
+    if not contract and target_offset == 0:
+      contract = self.resolver.resolve_strike(
+          underlying="NIFTY",
+          option_type=signal_direction,
+          spot_price=float(current_spot_price),
+          offset_strikes=1,
+      )
     if not contract:
       logger.warning("No valid NIFTY %s option contract found.", signal_direction)
       return None
@@ -266,6 +293,15 @@ class NiftyOptionsMomentumEngine:
         return None
       order_qty = lots * contract.lotsize
       order_price = option_ltp
+      if estimated_roundtrip_fee_inr is not None and order_price > Decimal("0") and order_qty > 0:
+        notional = order_price * Decimal(order_qty)
+        if (estimated_roundtrip_fee_inr / notional) > Decimal("0.015"):
+          logger.info(
+              "Options entry blocked: round-trip fee %s exceeds 1.5%% of notional %s.",
+              estimated_roundtrip_fee_inr,
+              notional,
+          )
+          return None
 
     logger.info(
         "NIFTY %s Breakout Detected @ Spot Rs.%.2f. Selected Contract: %s (Token: %s, Qty: %d)",

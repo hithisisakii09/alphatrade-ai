@@ -500,6 +500,26 @@ class RiskEngine:
           ),
       )
 
+    fee_cap = getattr(self.profile, "max_fee_to_notional_pct", None)
+    if fee_cap is not None and entry_p > Decimal("0") and final_qty > 0:
+      notional_inr = entry_p * Decimal(final_qty)
+      fee_to_notional = round_price(est_rt_cost / notional_inr)
+      if fee_to_notional > fee_cap:
+        return RiskApprovalDecision(
+            approved=False,
+            reason_code="FEE_TO_NOTIONAL_EXCEEDED",
+            approved_quantity=0,
+            initial_stop_price=levels.initial_stop_price,
+            trailing_activation_price=trailing_activation_p,
+            risk_budget_inr=risk_budget,
+            estimated_roundtrip_cost_inr=est_rt_cost,
+            cost_to_risk_ratio=cost_to_risk,
+            explanation=(
+                f"Rejected: Round-trip cost {est_rt_cost} is {fee_to_notional * 100:.2f}% of notional "
+                f"{notional_inr}, exceeding max {fee_cap * 100:.2f}%."
+            ),
+        )
+
     return RiskApprovalDecision(
         approved=True,
         reason_code="APPROVED",

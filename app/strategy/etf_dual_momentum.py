@@ -16,8 +16,6 @@ from typing import Any
 from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import to_decimal
 
-assert_safe_execution_mode()
-
 ETFS = ("NIFTYBEES", "JUNIORBEES", "MID150BEES", "GOLDBEES")
 
 
