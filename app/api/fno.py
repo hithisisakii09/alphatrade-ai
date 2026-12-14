@@ -151,7 +151,7 @@ def trigger_options_tick(
   if not getattr(gateway, "fno_paper_mode_only", False):
     if fno_paper_only:
       raise HTTPException(
-          status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+          status_code=422,
           detail="F&O live execution is blocked. Set ALPHATRADE_FNO_PAPER_ONLY=false to enable (after thorough testing).",
       )
     if not is_live_mode_authorized():
@@ -177,7 +177,7 @@ def trigger_options_tick(
     reconciled, reconcile_msg = ledger.reconcile()
   if not reconciled:
     raise HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=422,
         detail=f"Kill-switch active — ledger reconciliation failed: {reconcile_msg}",
     )
 
@@ -243,7 +243,7 @@ def trigger_options_tick(
   )
   if not fno_risk.approved:
     raise HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=422,
         detail=f"F&O RMS gate rejection: {fno_risk.explanation}",
     )
 

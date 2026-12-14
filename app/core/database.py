@@ -553,11 +553,13 @@ class Session:
       schema: dict[str, dict[str, str]],
       dialect: str = "sqlite",
       reconnect_fn: Any = None,
+      release_fn: Any = None,
   ):
     self.conn = conn
     self.schema = schema
     self.dialect = dialect
     self._reconnect_fn = reconnect_fn
+    self._release_fn = release_fn
     self._pending_inserts: list[BaseRecord] = []
     self._identity_map: dict[tuple[Type[BaseRecord], Any], BaseRecord] = {}
     self._snapshot: dict[tuple[Type[BaseRecord], Any], dict[str, Any]] = {}
@@ -577,6 +579,15 @@ class Session:
         if self._reconnect_fn is not None:
           self.conn = self._reconnect_fn()
 
+  def close(self) -> None:
+    if self._release_fn is not None and self.conn is not None:
+      release = self._release_fn
+      self._release_fn = None
+      try:
+        release(self.conn)
+      except Exception as exc:
+        logger.debug("Ignoring pooled DB connection release error: %s", exc)
+
   def __enter__(self) -> "Session":
     _db_lock.acquire()
     return self
@@ -588,6 +599,7 @@ class Session:
       else:
         self.rollback()
     finally:
+      self.close()
       _db_lock.release()
 
   def add(self, obj: BaseRecord) -> None:
@@ -737,6 +749,10 @@ def _ensure_tenant_columns(conn: Any, schema: dict[str, dict[str, str]], dialect
 
 def _init_postgres_db(database_url: str):
   import psycopg
+  try:
+    from psycopg_pool import ConnectionPool  # type: ignore[import-not-found]
+  except ImportError:
+    ConnectionPool = None
 
   pg_url = normalize_postgres_url(database_url)
 
@@ -750,8 +766,26 @@ def _init_postgres_db(database_url: str):
         keepalives_count=3,
     )
 
-  conn_holder: dict[str, Any] = {"conn": _connect()}
-  conn = conn_holder["conn"]
+  pool = None
+  if ConnectionPool is not None:
+    pool = ConnectionPool(
+        pg_url,
+        min_size=1,
+        max_size=5,
+        kwargs={
+            "connect_timeout": 10,
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 3,
+        },
+        open=True,
+    )
+    conn = pool.getconn()
+  else:
+    conn = _connect()
+
+  conn_holder: dict[str, Any] = {"conn": conn}
   cur = conn.cursor()
   for stmt in translate_ddl_for_postgres(SCHEMA_DDL).split(";"):
     stmt = stmt.strip()
@@ -787,6 +821,21 @@ def _init_postgres_db(database_url: str):
     schema.setdefault(table_name, {})[column_name] = mapped
 
   _ensure_tenant_columns(conn, schema, dialect="postgresql")
+
+  if pool is not None:
+    pool.putconn(conn)
+
+    def SessionLocal() -> Session:
+      pooled_conn = pool.getconn()
+      return Session(
+          pooled_conn,
+          schema,
+          dialect="postgresql",
+          reconnect_fn=pool.getconn,
+          release_fn=pool.putconn,
+      )
+
+    return pool, SessionLocal
 
   def _reconnect():
     old = conn_holder.get("conn")

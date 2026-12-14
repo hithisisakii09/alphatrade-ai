@@ -45,6 +45,7 @@ def list_backtest_summaries(db: Session) -> list[dict]:
     trades = db.query(BacktestTradeRecord).filter(BacktestTradeRecord.run_id == r.run_id).all()
     result.append({
         "run_id": r.run_id,
+        "engine_version": "2.1-chronological-hardened",
         "strategy_version": r.strategy_version,
         "cost_version": r.cost_version,
         "risk_profile": r.risk_profile,

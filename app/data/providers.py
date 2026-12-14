@@ -20,6 +20,7 @@ from app.core.execution_guard import (
     assert_safe_execution_mode,
     is_live_mode_authorized,
 )
+from app.core.money import round_price
 from app.data.models import CandleBar
 
 logger = logging.getLogger(__name__)
@@ -583,10 +584,10 @@ class YahooFinanceDataProvider:
                 symbol=symbol,
                 interval_minutes=1,
                 timestamp_utc=ts,
-                open=Decimal(str(o)),
-                high=Decimal(str(h)),
-                low=Decimal(str(l_val)),
-                close=Decimal(str(c)),
+                open=round_price(Decimal(str(o))),
+                high=round_price(Decimal(str(h))),
+                low=round_price(Decimal(str(l_val))),
+                close=round_price(Decimal(str(c))),
                 volume=vol_int,
                 source="YFINANCE",
             )

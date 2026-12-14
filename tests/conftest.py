@@ -26,6 +26,8 @@ def default_paper_test_environment(monkeypatch):
     monkeypatch.setenv("ALPHATRADE_ENABLE_INTRADAY_POLLER", "false")
     monkeypatch.setenv("ANGEL_CLIENT_PUBLIC_IP", "192.0.2.1")
     monkeypatch.setenv("ANGEL_MAC_ADDRESS", "02:00:00:00:00:01")
+    from app.api.auth import reset_auth_rate_limiter
+    reset_auth_rate_limiter()
 
 @pytest.fixture(autouse=True)
 def authorized_legacy_api_tests():

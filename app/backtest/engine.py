@@ -51,6 +51,7 @@ class BacktestMetricsSummary:
   rejection_rate_pct: Decimal
   avg_cost_to_risk_pct: Decimal
   evidence_classification: str
+  engine_version: str = "2.1-chronological-hardened"
 
 
 class ChronologicalBarWindow:
@@ -459,6 +460,7 @@ class EventDrivenBacktester:
         max_drawdown_pct=max_dd_pct,
         avg_cost_to_risk_pct=avg_c2r,
         evidence_classification=classification,
+        engine_version="2.1-chronological-hardened",
     )
     self.db.add(run_rec)
     self.db.commit()
@@ -480,4 +482,5 @@ class EventDrivenBacktester:
         rejection_rate_pct=rej_rate,
         avg_cost_to_risk_pct=avg_c2r,
         evidence_classification=classification,
+        engine_version="2.1-chronological-hardened",
     )
