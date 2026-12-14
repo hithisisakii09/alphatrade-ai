@@ -121,6 +121,15 @@ def get_risk_allocation_endpoint(
   allocator = RiskParityAllocator(db_path=db_file, session_factory=_SessionLocal)
 
   with _SessionLocal() as session:
+    if session.query(MarketCandleRecord).first() is None:
+      return {
+          "status": "NO_MARKET_DATA",
+          "method": method,
+          "lookback_bars": lookback_bars,
+          "portfolio_volatility_daily_pct": "0.00",
+          "diversification_ratio": "1.00",
+          "allocations": [],
+      }
     prices: dict[str, Decimal] = {}
     for s in sym_list:
       latest = (

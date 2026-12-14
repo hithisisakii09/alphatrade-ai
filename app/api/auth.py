@@ -1,7 +1,11 @@
 """Multi-user authentication and encrypted Angel One credential vault router."""
 
+from collections import deque
+import math
 import os
 import secrets
+import threading
+import time
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
@@ -39,9 +43,76 @@ class BrokerCredentialsRequest(BaseModel):
 _DUMMY_PASSWORD_HASH = hash_password("alphatrade-timing-dummy-password")
 
 
+class _SlidingWindowRateLimiter:
+  """Thread-safe in-memory per-IP sliding-window rate limiter."""
+
+  def __init__(self, window_sec: float = 60.0):
+    self.window_sec = window_sec
+    self._buckets: dict[str, deque[float]] = {}
+    self._lock = threading.Lock()
+
+  def check_and_record(self, key: str, max_requests: int) -> tuple[bool, int]:
+    if max_requests <= 0:
+      return True, 0
+    now = time.monotonic()
+    cutoff = now - self.window_sec
+    with self._lock:
+      bucket = self._buckets.get(key)
+      if bucket is None:
+        bucket = deque()
+        self._buckets[key] = bucket
+      while bucket and bucket[0] <= cutoff:
+        bucket.popleft()
+      if len(bucket) >= max_requests:
+        retry_after = max(1, math.ceil(self.window_sec - (now - bucket[0])))
+        return False, retry_after
+      bucket.append(now)
+      return True, 0
+
+  def clear(self) -> None:
+    with self._lock:
+      self._buckets.clear()
+
+
+_auth_rate_limiter = _SlidingWindowRateLimiter(window_sec=60.0)
+
+
+def reset_auth_rate_limiter() -> None:
+  """Clear all in-memory auth rate-limit buckets (used by tests)."""
+  _auth_rate_limiter.clear()
+
+
+def _get_client_ip(request: Request) -> str:
+  xff = request.headers.get("X-Forwarded-For", "").strip()
+  if xff:
+    return xff.split(",")[0].strip() or "unknown"
+  if request.client and request.client.host:
+    return request.client.host
+  return "unknown"
+
+
+def _enforce_auth_rate_limit(request: Request, action: str, env_var: str, default_limit: int) -> None:
+  raw = os.environ.get(env_var, str(default_limit)).strip()
+  try:
+    limit = int(raw)
+  except ValueError:
+    limit = default_limit
+  if limit <= 0:
+    return
+  ip = _get_client_ip(request)
+  allowed, retry_after = _auth_rate_limiter.check_and_record(f"{action}:{ip}", limit)
+  if not allowed:
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many authentication attempts. Please retry later.",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register_user(payload: RegisterRequest, request: Request):
   """Register a new user in PAPER mode; OWNER role requires ALPHATRADE_OWNER_EMAIL + bootstrap secret."""
+  _enforce_auth_rate_limit(request, "register", "ALPHATRADE_AUTH_RATE_LIMIT_REGISTER", 5)
   email_norm = (payload.email or "").strip().lower()
   if "@" not in email_norm or len(email_norm) < 5:
     raise HTTPException(status_code=400, detail="Valid email address is required.")
@@ -93,8 +164,9 @@ def register_user(payload: RegisterRequest, request: Request):
 
 
 @router.post("/login")
-def login_user(payload: LoginRequest):
+def login_user(payload: LoginRequest, request: Request):
   """Authenticate user credentials and issue a signed HS256 JWT."""
+  _enforce_auth_rate_limit(request, "login", "ALPHATRADE_AUTH_RATE_LIMIT_LOGIN", 10)
   email_norm = (payload.email or "").strip().lower()
   pwd = payload.password or ""
   if len(pwd) > 128:
