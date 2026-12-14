@@ -336,6 +336,8 @@ def initialize_runtime() -> None:
 
     from app.compliance.worm_logger import SEBIWORMTradeLogger
     _worm_logger = SEBIWORMTradeLogger()
+    _daily_runner.worm_logger = _worm_logger
+    _daily_runner.capital_router.worm_logger = _worm_logger
     if _demo_mode:
       if not _worm_logger._chain:
         _worm_logger.append_entry(event_type="ORDER_PLACED", cl_ord_id="DEMO_INIT",

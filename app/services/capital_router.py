@@ -150,10 +150,14 @@ class CapitalTierRouter:
 
     if self.worm_logger is not None:
       try:
-        self.worm_logger.append_event(
+        self.worm_logger.append_entry(
             event_type="CAPITAL_TIER_LOCKED",
-            payload=decision.to_dict(),
-            timestamp_utc=ts,
+            cl_ord_id=f"TIER_{session_date}",
+            symbol=decision.tier_name,
+            side="INFO",
+            quantity=0,
+            price=cash,
+            custom_timestamp_utc=ts,
         )
       except Exception as exc:
         logger.warning("Failed to log capital tier to WORM logger: %s", exc)

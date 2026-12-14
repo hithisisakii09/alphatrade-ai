@@ -31,7 +31,7 @@ def test_capital_tier_router_selects_and_locks_daily_tiers(monkeypatch):
   assert "ORB_V2" in d_micro.enabled_strategies
   assert "ETF_DUAL_MOMENTUM" in d_micro.enabled_strategies
   assert d_micro.max_fee_to_notional_pct == Decimal("0.0200")
-  worm.append_event.assert_called_once()
+  worm.append_entry.assert_called_once()
 
   # Locked for the session date even if cash changes mid-day
   d_same = router.evaluate_and_lock(Decimal("60000.00"), now_utc=ist_datetime(2026, 11, 11, 11, 0))
