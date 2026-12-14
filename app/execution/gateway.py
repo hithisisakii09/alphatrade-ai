@@ -1338,6 +1338,37 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       logger.warning("Error fetching option LTP for token %s: %s", symbol_token, exc)
     return None
 
+  def get_option_spread_pct(self, symbol_token: str) -> Decimal | None:
+    """Fetches bid/ask depth via Angel One FULL quote and returns (ask - bid) / mid."""
+    assert_live_mode_authorized()
+    if not self.is_connected():
+      self.connect()
+    try:
+      self._rate_limiter.wait()
+      resp = self._get_client().post(
+          "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote",
+          json={"mode": "FULL", "exchangeTokens": {"NFO": [str(symbol_token)]}},
+          headers=self._get_auth_headers(),
+      )
+      if resp.status_code == 200:
+        fetched = (resp.json().get("data") or {}).get("fetched", [])
+        for item in fetched:
+          if str(item.get("symbolToken")) == str(symbol_token):
+            depth = item.get("depth") or {}
+            buys = depth.get("buy") or []
+            sells = depth.get("sell") or []
+            if not buys or not sells:
+              return None
+            bid = to_decimal(str(buys[0].get("price") or 0))
+            ask = to_decimal(str(sells[0].get("price") or 0))
+            if bid > Decimal("0") and ask >= bid:
+              mid = (bid + ask) / Decimal("2")
+              if mid > Decimal("0"):
+                return round_price((ask - bid) / mid)
+    except Exception as exc:
+      logger.warning("Error fetching option depth spread for token %s: %s", symbol_token, exc)
+    return None
+
   def find_budget_option(
       self,
       resolver: Any,

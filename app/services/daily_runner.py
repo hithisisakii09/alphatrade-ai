@@ -187,6 +187,7 @@ class ScheduledDailyRunner:
       options_resolver: Any = None,
       enable_options_runner: bool | None = None,
       worm_logger: Any = None,
+      meta_ensemble: Any = None,
   ):
     assert_safe_execution_mode()
     self.config = config or load_app_config(database_url=database_url)
@@ -222,6 +223,7 @@ class ScheduledDailyRunner:
         exclude_midday_chop=bool(getattr(self.risk_profile, "exclude_midday_chop", False)),
     )
     self.worm_logger = worm_logger
+    self.meta_ensemble = meta_ensemble
     self.capital_router = CapitalTierRouter(worm_logger=self.worm_logger)
     self._protective_slm_orders: dict[str, str] = {}
     self.validator = CandleIngestionValidator()
@@ -1171,6 +1173,32 @@ class ScheduledDailyRunner:
                   trade_sig.status = f"REJECTED_{risk_dec.reason_code}"
                 db.commit()
 
+            elif (
+                self.meta_ensemble is not None
+                and active_tier is not None
+                and ist_time < entry_cutoff
+                and (
+                    "VWAP_REVERSION" in active_tier.enabled_strategies
+                    or "STAT_ARB" in active_tier.enabled_strategies
+                )
+            ):
+              self._evaluate_meta_ensemble_for_symbol(
+                  db=db,
+                  ledger=ledger,
+                  broker=broker,
+                  sym=sym,
+                  session_date=session_date,
+                  valid_bars=valid_bars,
+                  latest_bar=latest_bar,
+                  orb_state=orb_state,
+                  regime_state=regime_state,
+                  active_tier=active_tier,
+                  latest_atr=None,
+                  upper_circuit=upper_circuit,
+                  lower_circuit=lower_circuit,
+                  summary=summary,
+              )
+
         except ProviderAuthenticationError:
           if summary["symbols_evaluated"] == 0 and not is_live_mode_authorized():
             return self._skip_no_credentials(session_date, dt_ist)
@@ -1351,6 +1379,116 @@ class ScheduledDailyRunner:
           option_ltp_override=option_ltp_override,
           expiry=expiry,
       )
+
+  def _evaluate_meta_ensemble_for_symbol(
+      self,
+      db: Any,
+      ledger: PortfolioLedger,
+      broker: PaperBroker,
+      sym: str,
+      session_date: str,
+      valid_bars: list[CandleBar],
+      latest_bar: CandleBar,
+      orb_state: Any,
+      regime_state: Any,
+      active_tier: Any,
+      latest_atr: Decimal | None,
+      upper_circuit: Decimal | None,
+      lower_circuit: Decimal | None,
+      summary: dict[str, Any],
+  ) -> None:
+    try:
+      ens_orders = self.meta_ensemble.evaluate_ensemble(sym, valid_bars, regime_state=regime_state)
+    except Exception as exc:
+      logger.warning("MetaStrategyEnsemble evaluation failed for %s: %s", sym, exc)
+      return
+
+    if latest_atr is None and len(valid_bars) >= 15:
+      atr_series = compute_atr_series(valid_bars, 14)
+      latest_atr = atr_series[-1] if atr_series else None
+
+    allow_vwap = "VWAP_REVERSION" in active_tier.enabled_strategies
+    allow_statarb = "STAT_ARB" in active_tier.enabled_strategies
+    for ens_ord in ens_orders or []:
+      if getattr(ens_ord, "side", "").upper() != "BUY":
+        continue
+      parts = [str(s).upper() for s in (getattr(ens_ord, "participating_strategies", None) or [])]
+      if parts:
+        is_allowed = any(
+            (allow_vwap and "VWAP" in p) or (allow_statarb and "STAT" in p)
+            for p in parts
+        )
+        if not is_allowed:
+          continue
+      open_syms = {p.symbol for p in ledger.get_open_positions()}
+      ref_price = to_decimal(ens_ord.reference_price)
+      stop_anchor = to_decimal(ens_ord.stop_loss_price) if getattr(ens_ord, "stop_loss_price", None) else orb_state.orb_low
+      risk_dec = self.risk_engine.evaluate_entry_signal(
+          symbol=sym,
+          session_date=session_date,
+          signal_timestamp_utc=latest_bar.timestamp_utc,
+          candidate_entry_price=ref_price,
+          orb_low=stop_anchor,
+          current_capital_inr=self.risk_profile.reference_capital,
+          available_cash_inr=ledger.get_cash_balance(),
+          deployed_exposure_inr=ledger.get_deployed_exposure(),
+          open_positions_Symbols=open_syms,
+          daily_realized_pnl_inr=ledger.get_daily_realized_pnl(session_date),
+          daily_unrealized_pnl_inr=ledger.get_daily_unrealized_pnl(),
+          atr_value=latest_atr,
+          bar_volume=latest_bar.volume,
+          max_fee_to_notional_pct=active_tier.max_fee_to_notional_pct,
+      )
+      if not risk_dec.approved or risk_dec.approved_quantity <= 0:
+        continue
+
+      idem_key = f"ENSEMBLE_{ens_ord.ensemble_order_id}"
+      order, _ = broker.submit_order(
+          idempotency_key=idem_key,
+          symbol=sym,
+          session_date=session_date,
+          side="BUY",
+          quantity=risk_dec.approved_quantity,
+          reference_price=ref_price,
+          timestamp_utc=latest_bar.timestamp_utc,
+          signal_id=ens_ord.ensemble_order_id,
+      )
+      summary["orders_placed"].append({"order_id": order.order_id, "symbol": sym, "qty": order.requested_qty})
+      if is_live_mode_authorized() and self.live_gateway:
+        try:
+          live_resp = self.live_gateway.place_order(BrokerOrderRequest(
+              symbol=sym,
+              side="BUY",
+              quantity=risk_dec.approved_quantity,
+              price=ref_price,
+              order_type="MARKET",
+              product_type="MIS",
+              idempotency_key=idem_key,
+          ))
+          if live_resp.status not in ("ACCEPTED", "FILLED"):
+            continue
+        except Exception as exc:
+          logger.warning("Live MetaEnsemble order failed for %s: %s", sym, exc)
+          continue
+      fill = broker.execute_fill_on_bar(
+          order,
+          bar_open_price=ref_price,
+          timestamp_utc=latest_bar.timestamp_utc,
+          orb_low=stop_anchor,
+          upper_circuit=upper_circuit,
+          lower_circuit=lower_circuit,
+      )
+      if fill:
+        summary["orders_filled"].append({
+            "order_id": order.order_id,
+            "fill_id": fill.fill_id,
+            "symbol": sym,
+            "fill_price": str(fill.fill_price),
+        })
+        if is_live_mode_authorized() and self.live_gateway:
+          self._place_protective_slm(sym, fill.quantity, risk_dec.initial_stop_price, latest_bar.timestamp_utc)
+      db.commit()
+      break
 
   def _place_protective_slm(self, symbol: str, quantity: int, stop_price: Decimal, ts: datetime) -> None:
     if not self.live_gateway or quantity <= 0:
@@ -1718,6 +1856,15 @@ class ScheduledDailyRunner:
           "surplus_above_cap_inr": str(surplus_above_cap),
           "option_type": opt_type,
       }
+
+    if hasattr(self.live_gateway, "get_option_spread_pct"):
+      spread_pct = self.live_gateway.get_option_spread_pct(contract.token)
+      if spread_pct is not None and spread_pct > Decimal("0.015"):
+        return {
+            "status": "SPREAD_TOO_WIDE",
+            "spread_pct": str(spread_pct),
+            "symbol": contract.symbol,
+        }
 
     target_lots = self.options_engine.compute_target_lots(trading_budget, ltp, contract.lotsize)
     if target_lots < 1:
