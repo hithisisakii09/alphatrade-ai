@@ -15,6 +15,7 @@ from app.backtest.engine import EventDrivenBacktester
 from app.core.clock import IST, NSECalendar, ist_datetime, to_ist
 from app.core.config import AppConfig, load_app_config
 from app.core.database import (
+    MarketCandleRecord,
     OrderRecord,
     PositionRecord,
     RiskDecisionRecord,
@@ -830,6 +831,8 @@ class ScheduledDailyRunner:
             pass
         active_tier = self.capital_router.evaluate_and_lock(tier_cash, now_utc=ts)
 
+      nifty_strongly_bearish = self._is_nifty_bearish_for_tick(custom_bars_by_symbol)
+
       for sym in target_symbols:
         try:
           # 1. Ingest 1m candles with Live Incremental Caching
@@ -985,7 +988,8 @@ class ScheduledDailyRunner:
                 else None
             )
             cum_vol = sum(b.volume for b in valid_bars)
-            rvol = compute_time_of_day_rvol(cum_vol, [max(1, cum_vol // 2)])
+            rvol_baselines = self._get_historical_rvol_baselines(db, sym, session_date, ist_time, cum_vol)
+            rvol = compute_time_of_day_rvol(cum_vol, rvol_baselines)
 
             htf_ema = (
                 compute_higher_timeframe_ema(
@@ -1020,7 +1024,7 @@ class ScheduledDailyRunner:
                 rvol=rvol,
                 estimated_spread_pct=Decimal("0.0005"),
                 prev_daily_close=prev_close,
-                nifty_strongly_bearish=False,
+                nifty_strongly_bearish=nifty_strongly_bearish,
                 htf_ema=htf_ema,
                 vwap_std=vwap_std,
                 regime_state=regime_state,
@@ -1272,7 +1276,7 @@ class ScheduledDailyRunner:
         symbol=active_pos.symbol,
         side="SELL",
         quantity=active_pos.quantity,
-        order_type="LIMIT",
+        order_type="MARKET",
         price=ltp,
         exchange="NFO",
         symbol_token=active_pos.token,
@@ -1396,6 +1400,60 @@ class ScheduledDailyRunner:
     self._cancel_protective_slm(symbol)
     self._place_protective_slm(symbol, quantity, stop_price, ts)
 
+  def _is_live_gateway_connected(self) -> bool:
+    if not self.live_gateway:
+      return False
+    if hasattr(self.live_gateway, "is_connected"):
+      return bool(self.live_gateway.is_connected())
+    return bool(getattr(self.live_gateway, "connected", False))
+
+  def _is_nifty_bearish_for_tick(
+      self,
+      custom_bars_by_symbol: dict[str, list[CandleBar]] | None,
+  ) -> bool:
+    nifty_bars: list[CandleBar] = []
+    if custom_bars_by_symbol and "NIFTY" in custom_bars_by_symbol:
+      nifty_bars = custom_bars_by_symbol["NIFTY"]
+    else:
+      nifty_bars = self.candle_cache.get_bars("NIFTY")
+    if len(nifty_bars) < 15:
+      return False
+    nifty_orb = compute_opening_range(nifty_bars, self.config.strategy.opening_range_minutes)
+    if not nifty_orb.is_complete or nifty_orb.orb_low is None:
+      return False
+    nifty_vwap = compute_session_vwap(nifty_bars)
+    return self.strategy_engine.is_nifty_strongly_bearish(
+        nifty_close=nifty_bars[-1].close,
+        nifty_vwap=nifty_vwap,
+        nifty_orb_low=nifty_orb.orb_low,
+    )
+
+  def _get_historical_rvol_baselines(self, db: Any, symbol: str, session_date: str, ist_time: time, fallback_cum_vol: int) -> list[int]:
+    try:
+      prior_rows = (
+          db.query(MarketCandleRecord)
+          .filter(MarketCandleRecord.symbol == symbol)
+          .order_by(MarketCandleRecord.timestamp_utc.desc())
+          .limit(2000)
+          .all()
+      )
+      by_date: dict[str, int] = {}
+      for row in prior_rows:
+        ts_utc = row.timestamp_utc
+        vol = row.volume
+        dt_i = to_ist(ts_utc)
+        d_str = dt_i.date().isoformat()
+        if d_str >= session_date:
+          continue
+        if dt_i.time() <= ist_time:
+          by_date[d_str] = by_date.get(d_str, 0) + int(vol or 0)
+      baselines = [v for v in by_date.values() if v > 0]
+      if baselines:
+        return baselines
+    except Exception:
+      pass
+    return [max(1, fallback_cum_vol // 2)]
+
   @staticmethod
   def _compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float:
     if len(nifty_bars) < 2:
@@ -1441,7 +1499,11 @@ class ScheduledDailyRunner:
       except Exception:
         pass
       active_tier = self.capital_router.evaluate_and_lock(tier_cash, now_utc=ts)
-    if active_tier is not None and active_tier.fno_paper_only and not getattr(self.live_gateway, "fno_paper_mode_only", False):
+    if (
+        active_tier is not None
+        and (active_tier.fno_paper_only or "OPTIONS_MOMENTUM" not in active_tier.enabled_strategies)
+        and not getattr(self.live_gateway, "fno_paper_mode_only", False)
+    ):
       return {"status": "FNO_BLOCKED_BY_CAPITAL_TIER", "tier": active_tier.tier_name}
 
     fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
@@ -1669,7 +1731,12 @@ class ScheduledDailyRunner:
 
     notional_inr = ltp * Decimal(order_qty)
     if notional_inr > Decimal("0"):
-      est_rt_fee = self.cost_engine.estimate_roundtrip_cost(order_qty, ltp)
+      is_paper_fno = getattr(self.live_gateway, "fno_paper_mode_only", False)
+      est_rt_fee = (
+          self.cost_engine.estimate_roundtrip_cost(order_qty, ltp)
+          if is_paper_fno
+          else self.cost_engine.estimate_fno_option_roundtrip_cost(order_qty, ltp)
+      )
       fee_pct = est_rt_fee / notional_inr
       fee_cap = active_tier.max_fee_to_notional_pct if active_tier is not None else Decimal("0.0150")
       if fee_pct > fee_cap:
@@ -2116,7 +2183,7 @@ class ScheduledDailyRunner:
         )
         etf_gw = (
             self.live_gateway
-            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+            if (is_live_mode_authorized() and self._is_live_gateway_connected())
             else self.etf_paper_gateway
         )
         gw_resp = etf_gw.place_order(gw_req)
@@ -2177,7 +2244,7 @@ class ScheduledDailyRunner:
         )
         etf_gw = (
             self.live_gateway
-            if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+            if (is_live_mode_authorized() and self._is_live_gateway_connected())
             else self.etf_paper_gateway
         )
         gw_resp = etf_gw.place_order(gw_req)
@@ -2258,7 +2325,7 @@ class ScheduledDailyRunner:
           delta_qty = target_qty - cur_qty
           etf_gw = (
               self.live_gateway
-              if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+              if (is_live_mode_authorized() and self._is_live_gateway_connected())
               else self.etf_paper_gateway
           )
           if delta_qty > 0:

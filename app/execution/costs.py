@@ -140,3 +140,31 @@ class NSECostEngine:
         + sell_leg.spread_cost_inr
         + sell_leg.slippage_cost_inr
     )
+
+  def estimate_fno_option_roundtrip_cost(
+      self,
+      quantity: int,
+      entry_premium: Decimal,
+      exit_premium: Decimal | None = None,
+  ) -> Decimal:
+    """Returns estimated NSE NFO option-buyer round-trip cost (statutory + flat Rs.20/leg + friction)."""
+    if quantity <= 0:
+      raise ValueError("Quantity must be > 0")
+    ep = to_decimal(entry_premium)
+    xp = to_decimal(exit_premium) if exit_premium is not None else ep
+    if ep <= Decimal("0") or xp <= Decimal("0"):
+      raise ValueError("Premium must be > 0")
+    qty_d = Decimal(quantity)
+    buy_turn = round_paise(ep * qty_d)
+    sell_turn = round_paise(xp * qty_d)
+
+    flat_brok = self.profile.brokerage_flat_cap_inr if self.profile.brokerage_flat_cap_inr > Decimal("0") else Decimal("20.00")
+    brok_total = round_paise(flat_brok * Decimal("2"))
+    # NSE Options statutory rates: 0.10% STT on sell, 0.03503% exchange txn, 0.003% buy stamp, SEBI/IPFT, 18% GST
+    stt_sell = round_paise(sell_turn * Decimal("0.001"))
+    exch_txn = round_paise((buy_turn + sell_turn) * Decimal("0.0003503"))
+    sebi_ipft = round_paise((buy_turn + sell_turn) * (self.profile.sebi_turnover_pct + self.profile.ipft_pct))
+    stamp_buy = round_paise(buy_turn * Decimal("0.00003"))
+    gst = round_paise((brok_total + exch_txn + sebi_ipft) * self.profile.gst_pct)
+    friction = round_paise((buy_turn + sell_turn) * (self.profile.half_spread_pct + self.profile.slippage_pct))
+    return round_paise(brok_total + stt_sell + exch_txn + sebi_ipft + stamp_buy + gst + friction)
