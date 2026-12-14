@@ -14,16 +14,13 @@ from app.backtest.engine import EventDrivenBacktester
 from app.core.clock import IST, NSECalendar, ist_datetime, to_ist
 from app.core.config import AppConfig, load_app_config
 from app.core.database import (
-    DailyMetricRecord,
     OrderRecord,
     PositionRecord,
     RiskDecisionRecord,
-    Session,
     TradeSignalRecord,
     init_db,
 )
 from app.core.execution_guard import (
-    assert_paper_mode,
     assert_safe_execution_mode,
     is_live_mode_authorized,
 )

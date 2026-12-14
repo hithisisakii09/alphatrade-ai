@@ -6,7 +6,7 @@ Execution: Strictly zero-lookahead, next-open execution.
 Safety: Enforces assert_safe_execution_mode().
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 import math

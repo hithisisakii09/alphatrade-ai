@@ -1,9 +1,8 @@
 """Market domain router: Health, market status, data quality, streaming, depth, and strategy status."""
 
 from datetime import datetime, timezone
-from decimal import Decimal
 import os
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Query
 from app.market.microstructure import analyze_order_book
 from app.market.regime import VolatilityRegimeClassifier
 
@@ -12,7 +11,6 @@ from app.api.deps import (
     require_api_key,
     _calendar,
     _cfg,
-    _daily_runner,
     _meta_ensemble,
     _runtime,
     _SessionLocal,
@@ -105,7 +103,7 @@ def get_strategy_ensemble_status(symbol: str = "RELIANCE"):
 
 
 @router.get("/strategy/ensemble/signals", dependencies=[Depends(require_api_key)])
-def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int = 60):
+def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int = Query(default=60, ge=10, le=5000)):
   regime_state = get_regime_state(symbol, lookback_bars)
 
   with _SessionLocal() as session:
@@ -169,7 +167,7 @@ def get_order_book_depth_endpoint(symbol: str):
 
 
 @router.get("/market/regime", dependencies=[Depends(require_api_key)])
-def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = 60):
+def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = Query(default=60, ge=10, le=5000)):
   """M19 — HMM Volatility Regime: classify current market regime from recent 1-min candle bars."""
   with _SessionLocal() as session:
     recs = (
@@ -222,11 +220,17 @@ def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = 60):
 @router.get("/market/candles-summary", dependencies=[Depends(require_api_key)])
 def get_market_candles_summary():
   with _SessionLocal() as db:
+    if getattr(db, "dialect", None) == "postgresql":
+      db._ensure_conn()
     cur = db.conn.cursor()
-    total_candles = cur.execute("SELECT count(*) FROM market_candles").fetchone()[0]
-    by_symbol_rows = cur.execute(
-        "SELECT symbol, count(*) FROM market_candles GROUP BY symbol ORDER BY count(*) DESC"
-    ).fetchall()
+    try:
+      total_candles = cur.execute("SELECT count(*) FROM market_candles").fetchone()[0]
+      by_symbol_rows = cur.execute(
+          "SELECT symbol, count(*) FROM market_candles GROUP BY symbol ORDER BY count(*) DESC"
+      ).fetchall()
+    finally:
+      if hasattr(cur, "close"):
+        cur.close()
     return {
         "total_candles": total_candles,
         "symbols_count": len(by_symbol_rows),

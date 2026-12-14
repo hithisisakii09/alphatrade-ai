@@ -8,12 +8,12 @@ Conforms strictly to institutional market microstructure execution standards:
 4. Fail-closed safety guard enforcement (assert_paper_mode()).
 """
 
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 
 

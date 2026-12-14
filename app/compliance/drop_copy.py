@@ -8,14 +8,14 @@ Institutional Invariants:
 """
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 import threading
 import logging
 from typing import Any, Callable
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import to_decimal
 
 

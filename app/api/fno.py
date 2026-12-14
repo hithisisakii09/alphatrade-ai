@@ -20,7 +20,6 @@ from app.api.deps import (
     to_decimal,
     to_ist,
     BrokerOrderRequest,
-    LiveAngelSmartAPIGateway,
     PortfolioLedger,
     PositionRecord,
 )

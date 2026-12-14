@@ -7,15 +7,15 @@ Conforms strictly to institutional execution integrity standards:
 4. Automated fail-safe risk reduction: Trips RiskEngine kill-switch fail-closed upon critical variance.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from decimal import Decimal
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
-from app.core.money import round_paise, round_price, to_decimal
-from app.execution.gateway import BrokerGateway, BrokerPosition, BrokerMarginInfo
+from app.core.execution_guard import assert_safe_execution_mode
+from app.core.money import round_paise, to_decimal
+from app.execution.gateway import BrokerGateway, BrokerPosition
 
 
 @dataclass(frozen=True)

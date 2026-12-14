@@ -26,11 +26,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
-from app.core.money import round_paise, round_price, to_decimal
+from app.core.execution_guard import assert_safe_execution_mode
+from app.core.money import round_price, to_decimal
 from app.risk.engine import RiskEngine
 
 

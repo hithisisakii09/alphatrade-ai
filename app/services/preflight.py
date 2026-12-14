@@ -9,7 +9,7 @@ Institutional Invariants:
 4. Pre-session verification budget: entire 10-point audit executes in < 50.0 ms.
 """
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -20,8 +20,7 @@ import time
 from typing import Any
 
 from app.compliance.worm_logger import SEBIWORMTradeLogger
-from app.core.config import load_app_config
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode, is_live_mode_authorized, LiveTradingProhibitedError
+from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode, is_live_mode_authorized
 from app.core.money import to_decimal
 from app.execution.algo_slicer import ParentOrderRequest, TWAPExecutionEngine
 from app.market.regime import MarketRegime, RegimeState

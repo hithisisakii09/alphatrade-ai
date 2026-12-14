@@ -8,7 +8,7 @@ import logging
 import sqlite3
 from app.core.database import Session
 from app.core.database import FillRecord, OrderRecord, PositionRecord
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import round_paise, to_decimal
 from app.execution.costs import NSECostEngine
 from app.portfolio.ledger import PortfolioLedger

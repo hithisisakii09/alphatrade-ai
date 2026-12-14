@@ -5,17 +5,16 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import hmac
-import json
 import logging
 import os
 import struct
 import threading
 import time
-from typing import Any, Protocol
+from typing import Protocol
 import httpx
 
 from app.core.clock import IST, to_ist
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.data.models import CandleBar
 
 logger = logging.getLogger(__name__)

@@ -10,15 +10,15 @@ Conforms strictly to institutional market data standards:
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from decimal import Decimal, ROUND_HALF_UP
 import struct
 import threading
 import logging
 import time
 from typing import Any, Callable
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
-from app.core.money import round_paise, round_price, to_decimal
+from app.core.execution_guard import assert_safe_execution_mode
+from app.core.money import round_price, to_decimal
 from app.market.microstructure import OrderBookDepth, OrderBookLevel
 
 

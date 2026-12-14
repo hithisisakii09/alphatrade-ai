@@ -9,7 +9,7 @@ Conforms strictly to institutional sub-second execution standards:
 6. Enforces strict fail-closed paper execution guard (assert_paper_mode()).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, time, timezone
 from decimal import Decimal
 import time as pytime
@@ -17,8 +17,7 @@ from typing import Any
 import uuid
 
 from app.core.clock import to_ist
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
-from app.core.money import round_price, to_decimal
+from app.core.execution_guard import assert_safe_execution_mode
 from app.data.streaming import StreamingTickPacket
 from app.market.microstructure import (
     MicrostructureLiquidityGate,

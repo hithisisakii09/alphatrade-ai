@@ -13,7 +13,7 @@ from app.market.indicators import (
     check_two_day_high_breakout,
     check_vwap_breakout_exhaustion,
 )
-from app.market.regime import MarketRegime, RegimeState
+from app.market.regime import RegimeState
 
 
 @dataclass(frozen=True)

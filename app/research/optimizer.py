@@ -27,20 +27,17 @@ This module is designed for PAPER-only offline research. No live orders ever.
 
 from __future__ import annotations
 
-import itertools
 import math
 import random
 import time
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from decimal import Decimal
+from typing import Any, Dict, List, Optional, Tuple
 
-from app.backtest.engine import EventDrivenBacktester, BacktestMetricsSummary
-from app.core.clock import to_ist
+from app.backtest.engine import EventDrivenBacktester
 from app.core.config import AppConfig, load_app_config
-from app.core.database import MarketCandleRecord, init_db, BacktestTradeRecord
 from app.core.execution_guard import assert_paper_mode
-from app.core.money import round_paise, round_price, to_decimal
+from app.core.money import round_price, to_decimal
 from app.data.models import CandleBar
 from app.research.ablation import compute_expectancy_stats, compute_wilson_score_interval
 from app.research.walk_forward import split_bars_chronologically

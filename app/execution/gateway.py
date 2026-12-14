@@ -14,7 +14,7 @@ Conforms strictly to institutional execution architecture:
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from decimal import Decimal
 import hashlib
 import json
 import logging
@@ -26,8 +26,8 @@ import httpx
 
 from app.execution.order_journal import OrderDispatchJournal
 from app.core.config import get_order_journal_path
-from app.core.clock import IST, to_ist
-from app.core.execution_guard import assert_live_mode_authorized, assert_paper_mode, assert_safe_execution_mode
+from app.core.clock import to_ist
+from app.core.execution_guard import assert_live_mode_authorized, assert_safe_execution_mode
 from app.core.money import round_paise, round_price, to_decimal
 from app.data.providers import ANGEL_SYMBOL_TOKENS, _RateLimiter, generate_totp
 
@@ -545,8 +545,8 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
           self.refresh_token = data.get("refresh_token")
           if self.jwt_token:
             self._connected = True
-      except Exception:
-        pass
+      except Exception as exc:
+        logger.debug("Ignoring cached Angel One session load failure: %s", exc)
 
   def _save_cached_session(self) -> None:
     """Persist session tokens to disk only when ALPHATRADE_PERSIST_SESSION=true.
@@ -1187,7 +1187,6 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     if not self.is_connected():
       self.connect()
     self._rate_limiter.wait()
-    client = self._get_client()
     try:
       resp = self._read_get(self.ORDER_BOOK_URL)
       resp.raise_for_status()
@@ -1264,7 +1263,6 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     if not self.is_connected():
       self.connect()
     self._rate_limiter.wait()
-    client = self._get_client()
     try:
       resp = self._read_get(self.RMS_URL)
       resp.raise_for_status()
@@ -1353,7 +1351,6 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
   ) -> tuple[Any, Decimal]:
     """Finds an affordable NIFTY option contract within [min_premium, max_premium] for available cash."""
     assert_live_mode_authorized()
-    step = Decimal("50")
     spot_dec = to_decimal(spot)
     opt_type = option_type.strip().upper()
     if hasattr(resolver, "_ensure_loaded"):

@@ -138,6 +138,13 @@
       border-bottom: 1px solid var(--border);
       padding-bottom: 0;
       flex-wrap: wrap;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .table-container {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      max-width: 100%;
     }
     .tab-indicator {
       position: absolute;
@@ -389,6 +396,25 @@
       margin-bottom: 1.25rem;
       transition: background-color 260ms var(--ease-out-expo), border-color 260ms var(--ease-out-expo);
     }
+    .skeleton {
+      position: relative;
+      overflow: hidden;
+      color: transparent !important;
+      background: var(--surface-2) !important;
+      border-radius: 6px;
+      min-height: 1.4em;
+    }
+    .skeleton::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      transform: translateX(-100%);
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+      animation: shimmerSweep 1.25s infinite;
+    }
+    @keyframes shimmerSweep {
+      100% { transform: translateX(100%); }
+    }
     .flash-green { animation: flashGreen 520ms var(--ease-out-expo); }
     .flash-red { animation: flashRed 520ms var(--ease-out-expo); }
     @keyframes flashGreen {
@@ -613,10 +639,79 @@
       border-color: #EF4444;
       color: #FFFFFF;
     }
+
+    /* 3-Zone Header, Waking Banner, Onboarding Card & Toasts */
     .header-zone-left { display: flex; flex-direction: column; gap: 0.15rem; }
     .header-brand-row { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
     .header-zone-center { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: center; }
     .header-zone-right { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
+    .waking-banner {
+      background: var(--amber-bg);
+      color: var(--amber);
+      border-bottom: 1px solid var(--amber);
+      padding: 0.55rem 1.5rem;
+      font-size: 0.84rem;
+      font-weight: 600;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 0.6rem;
+    }
+    .onboarding-card {
+      background: var(--card);
+      border: 1px solid var(--accent);
+      border-radius: 6px;
+      padding: 1.1rem 1.25rem;
+      margin-bottom: 1.25rem;
+      display: none;
+    }
+    .onboarding-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.85rem;
+      margin-top: 0.75rem;
+    }
+    .onboarding-step {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.75rem 0.9rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.45rem;
+      font-size: 0.83rem;
+    }
+    .toast-container {
+      position: fixed;
+      bottom: 1.25rem;
+      right: 1.25rem;
+      z-index: 10000;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      max-width: 360px;
+    }
+    .toast-item {
+      background: var(--navy);
+      color: #F8FAFC;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      padding: 0.7rem 0.95rem;
+      font-size: 0.83rem;
+      font-weight: 500;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22);
+      animation: toastSlideIn 240ms var(--ease-out-expo) both;
+    }
+    @keyframes toastSlideIn {
+      from { opacity: 0; transform: translateX(24px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    .toast-item.ok { border-left-color: var(--green); }
+    .toast-item.warn { border-left-color: var(--amber); }
+    .toast-item.error { border-left-color: var(--red); }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation-duration: 0.01ms !important;
@@ -627,17 +722,57 @@
   </style>
 </head>
 <body>
-  <!-- Operator API Key Modal -->
-  <div id="key-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="key-modal-title">
-    <div class="modal-card">
-      <h3 id="key-modal-title" style="margin-bottom:0.75rem;">Operator API Authentication</h3>
-      <p style="font-size:0.9rem; color:var(--muted); margin-bottom:1rem;">Enter your <code>ALPHATRADE_API_KEY</code> to authenticate requests. Key is stored strictly in your browser's <code>sessionStorage</code> and never leaked to the server.</p>
-      <div style="display:flex; gap:10px; margin-bottom:1rem;">
-        <input id="key-input" type="password" placeholder="Enter X-API-Key" style="flex:1; padding:0.6rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="API Key Input" />
-        <button onclick="saveApiKey()" style="padding:0.6rem 1rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer;" aria-label="Save Key">Save</button>
-        <button onclick="closeKeyModal()" style="padding:0.6rem 1rem; border-radius:6px; background:var(--muted); color:#fff; border:none; cursor:pointer;" aria-label="Cancel">Cancel</button>
+  <!-- Compatibility shell for legacy #key-modal references -->
+  <div id="key-modal" style="display:none;" aria-hidden="true"></div>
+
+  <!-- Unified Sign In / Register, Broker Vault & Advanced Settings Modal -->
+  <div id="account-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+    <div class="modal-card" style="max-width:500px;">
+      <h3 id="account-modal-title" style="margin-bottom:0.4rem;">Sign In / Register &amp; Broker Vault</h3>
+      <p style="font-size:0.84rem; color:var(--muted); margin-bottom:0.9rem;">Sign in or register for cloud paper trading. JWT is stored in <code>sessionStorage</code>; Angel One secrets are Fernet-encrypted server-side and never echoed.</p>
+
+      <div id="account-auth-section">
+        <div style="display:flex; flex-direction:column; gap:0.55rem; margin-bottom:0.75rem;">
+          <input id="auth-email-input" type="email" placeholder="Email address" style="padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Email" />
+          <input id="auth-password-input" type="password" placeholder="Password (min 8 chars)" style="padding:0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Account Password" onkeydown="if(event.key==='Enter') submitAuthForm('login')" />
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:0.75rem; flex-wrap:wrap;">
+          <button onclick="submitAuthForm('login')" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--accent); color:#fff; border:none; cursor:pointer; font-weight:600;">Sign In</button>
+          <button onclick="submitAuthForm('register')" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer; font-weight:600;">Register</button>
+          <button onclick="logoutUser()" style="padding:0.55rem 0.9rem; border-radius:6px; background:var(--border); color:var(--text); border:none; cursor:pointer;">Sign Out</button>
+        </div>
       </div>
-      <div id="key-status-msg" style="font-size:0.85rem; color:var(--muted);"></div>
+
+      <hr style="border:none; border-top:1px solid var(--border); margin:0.75rem 0;" />
+
+      <div id="broker-vault-section">
+        <h4 style="font-size:0.92rem; margin-bottom:0.45rem;">Angel One SmartAPI Credentials</h4>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem; margin-bottom:0.75rem;">
+          <input id="vault-client-code" type="text" placeholder="Client Code" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Client Code" />
+          <input id="vault-api-key" type="password" placeholder="SmartAPI Key" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel API Key" />
+          <input id="vault-pin" type="password" placeholder="Trading PIN" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel Trading PIN" />
+          <input id="vault-totp" type="password" placeholder="TOTP Secret" style="padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="Angel TOTP Secret" />
+        </div>
+        <div style="display:flex; gap:8px; justify-content:space-between; align-items:center;">
+          <button onclick="saveBrokerCredentials()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer; font-weight:600;">Save Encrypted Vault</button>
+          <button onclick="closeAccountModal()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--muted); color:#fff; border:none; cursor:pointer;">Close</button>
+        </div>
+      </div>
+
+      <details id="advanced-auth-details" style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid var(--border);">
+        <summary style="cursor:pointer; font-size:0.82rem; font-weight:600; color:var(--muted);">Advanced: Operator API Key &amp; Custom Backend URL</summary>
+        <div style="margin-top:0.65rem;">
+          <label for="api-base-input" style="display:block; font-size:0.78rem; font-weight:600; color:var(--muted); margin-bottom:0.25rem;">Custom Backend API URL (optional)</label>
+          <input id="api-base-input" type="url" placeholder="https://alphatrade-ai-0zyl.onrender.com" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); margin-bottom:0.55rem;" aria-label="Backend API URL Input" />
+          <div style="display:flex; gap:8px;">
+            <input id="key-input" type="password" placeholder="Operator X-API-Key (optional)" style="flex:1; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text);" aria-label="API Key Input" />
+            <button onclick="saveApiKey()" style="padding:0.5rem 0.9rem; border-radius:6px; background:var(--navy); color:#fff; border:none; cursor:pointer; font-weight:600;" aria-label="Save Key">Save</button>
+          </div>
+          <div id="key-status-msg" style="font-size:0.8rem; color:var(--muted); margin-top:0.35rem;"></div>
+        </div>
+      </details>
+
+      <div id="account-status-msg" style="font-size:0.84rem; margin-top:0.75rem; color:var(--muted);"></div>
     </div>
   </div>
 
@@ -672,7 +807,7 @@
       <div class="header-brand-row">
         <span class="at-logo-badge" aria-hidden="true">AT</span>
         <h1>AlphaTrade AI v2.0</h1>
-        <span id="badge-market" class="badge live-dot"><span class="pulse-dot"></span>CONNECTED</span>
+        <span id="badge-market" class="badge live-dot"><span id="health-dot" class="pulse-dot"></span>CONNECTED</span>
         <span id="badge-feed" class="badge feed">ANGEL_SMARTAPI</span>
       </div>
       <p id="dashboard-subtitle">Institutional NSE Intraday ORB &amp; ETF Dual Momentum Console</p>
@@ -684,13 +819,21 @@
         </span>
         <span id="mode-slider-label">PAPER</span>
       </button>
-      <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: CHECKING...</span>
+      <span id="badge-paper-only-user" class="badge paper" style="display:none;">PAPER ONLY</span>
+      <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: PAPER-ONLY</span>
     </div>
     <div class="header-zone-right">
-      <span id="badge-auth" class="badge paper" onclick="openKeyModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 LOCKED (Click to Authenticate)</span>
+      <button class="badge" onclick="triggerLiveTick(event)" style="cursor:pointer; background:rgba(29,78,216,0.28); border:1px solid rgba(96,165,250,0.45); color:#EFF6FF;" title="Run 1-minute market evaluation tick">&#x26a1; Run 1m Tick</button>
+      <span id="badge-auth" class="badge paper" onclick="openAccountModal()" style="cursor:pointer;" aria-live="polite" aria-label="Authentication Status">🔒 SIGN IN / REGISTER</span>
+      <span id="badge-account" class="badge" onclick="openAccountModal()" style="cursor:pointer;" aria-label="Account and Broker Vault">👤 VAULT</span>
       <button id="theme-toggle" class="badge" onclick="toggleTheme()" aria-label="Toggle High-Contrast Theme" style="cursor:pointer; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.08); color:#F8FAFC;">🌓 THEME</button>
+      <button id="btn-header-signout" class="badge" onclick="logoutUser()" style="display:none; cursor:pointer; background:rgba(220,38,38,0.2); border:1px solid rgba(239,68,68,0.45); color:#FECACA;">Sign Out</button>
     </div>
   </header>
+  <div id="waking-banner" class="waking-banner" role="status" aria-live="polite">
+    <span>⏳ Waking cloud server (~30s)… retrying automatically every 5s.</span>
+  </div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <main>
     <div class="top-controls">
@@ -730,6 +873,25 @@
 
     <!-- 1. Market Overview -->
     <section id="view-market" class="view-panel active">
+      <div id="onboarding-card" class="onboarding-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <strong style="font-size:0.95rem; color:var(--text);">Getting Started — Cloud Paper Trading Checklist</strong>
+          <span class="pill ok">PAPER MODE ACTIVE</span>
+        </div>
+        <div class="onboarding-steps">
+          <div class="onboarding-step">
+            <div><strong>1. Account Signed In ✓</strong><div style="color:var(--muted); margin-top:0.2rem;">Authenticated session active in <code>sessionStorage</code>.</div></div>
+          </div>
+          <div class="onboarding-step">
+            <div><strong id="onboarding-step2-title">2. Save Angel One Credentials</strong><div style="color:var(--muted); margin-top:0.2rem;">Fernet-encrypted server-side vault for market data &amp; paper sync.</div></div>
+            <div><button class="refresh-btn" onclick="openAccountModal()">Open Broker Vault</button></div>
+          </div>
+          <div class="onboarding-step">
+            <div><strong>3. Autonomous Paper Runner Active at 09:10 IST</strong><div style="color:var(--muted); margin-top:0.2rem;">ScheduledDailyRunner evaluates ORB &amp; ETF Dual Momentum automatically.</div></div>
+            <div><button class="refresh-btn" onclick="triggerLiveTick(event)">&#x26a1; Run 1m Market Tick</button></div>
+          </div>
+        </div>
+      </div>
       <div class="kpi-grid">
         <div class="card">
           <h3>Exchange &amp; Market State</h3>
@@ -1908,8 +2070,8 @@
   <script>
     // Rebuild display markup using a strict tag/attribute allowlist. API strings
     // never become executable DOM, event handlers, URLs, or arbitrary attributes.
-    const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON SVG G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
-    const displayAttrs = new Set('class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox x y x1 y1 x2 y2 width height d points fill stroke stroke-width text-anchor dominant-baseline font-size opacity'.split(' '));
+    const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON CODE SVG DEFS LINEARGRADIENT STOP G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
+    const displayAttrs = new Set('id class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox x y x1 y1 x2 y2 cx cy r offset stop-color stop-opacity width height d points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin text-anchor dominant-baseline font-size opacity'.split(' '));
     Object.defineProperty(Element.prototype, 'safeContent', {
       set(markup) {
         const context = this.tagName.toLowerCase();
@@ -1931,7 +2093,8 @@
               const svg = insideSvg || child.tagName.toUpperCase() === 'SVG';
               const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', child.tagName.toLowerCase()) : document.createElement(child.tagName.toLowerCase());
               for (const attr of child.attributes) {
-                if (displayAttrs.has(attr.name) && !/url\s*\(|javascript:/i.test(attr.value)) node.setAttribute(attr.name, attr.value);
+                const isSafeInternalUrl = attr.name === 'fill' && /^url\(#[\w-]+\)$/i.test(attr.value.trim());
+                if (displayAttrs.has(attr.name) && (isSafeInternalUrl || !/url\s*\(|javascript:/i.test(attr.value))) node.setAttribute(attr.name, attr.value);
               }
               for (const property of child.style) {
                 const value = child.style.getPropertyValue(property);
@@ -1976,6 +2139,10 @@
       setTimeout(() => el.classList.remove(cls), 540);
     }
 
+    function clearSkeletons() {
+      document.querySelectorAll('.skeleton').forEach(el => el.classList.remove('skeleton'));
+    }
+
     function updateTabIndicator(btn) {
       const ind = document.getElementById('tab-indicator');
       const target = btn || document.querySelector('.tabs .tab-btn.active');
@@ -1987,6 +2154,7 @@
     function setElText(id, text) {
       const el = document.getElementById(id);
       if (el) {
+        el.classList.remove('skeleton');
         const prev = el.textContent;
         el.textContent = text;
         if (id && (id.startsWith('kpi-') || id.startsWith('etf-') || id.startsWith('ana-'))) {
@@ -1997,7 +2165,10 @@
 
     function setElHtml(id, html) {
       const el = document.getElementById(id);
-      if (el) el.safeContent = html;
+      if (el) {
+        el.classList.remove('skeleton');
+        el.safeContent = html;
+      }
     }
 
     function setElStyle(id, prop, val) {
@@ -2055,6 +2226,33 @@
       document.documentElement.setAttribute('data-theme', 'light');
     }
 
+    // Configurable Backend API Base URL (window.__ALPHATRADE_API_BASE__ -> localStorage -> Render production default)
+    function getApiBaseUrl() {
+      const raw = (typeof window.__ALPHATRADE_API_BASE__ === 'string' && window.__ALPHATRADE_API_BASE__.trim())
+        || localStorage.getItem('ALPHATRADE_API_BASE_URL')
+        || 'https://alphatrade-ai-0zyl.onrender.com';
+      return raw.trim().replace(/\/+$/, '');
+    }
+
+    function showToast(message, type = 'ok') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const el = document.createElement('div');
+      el.className = `toast-item ${type}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        if (el.parentNode) el.parentNode.removeChild(el);
+      }, 4200);
+    }
+
+    function apiUrl(endpoint) {
+      if (!endpoint) return getApiBaseUrl();
+      if (/^https?:\/\//i.test(endpoint)) return endpoint;
+      const base = getApiBaseUrl();
+      return base ? `${base}${endpoint.startsWith('/') ? '' : '/'}${endpoint}` : endpoint;
+    }
+
     // Client-side API Key Management
     function getStoredApiKey() {
       return sessionStorage.getItem('ALPHATRADE_API_KEY') || localStorage.getItem('ALPHATRADE_API_KEY') || '';
@@ -2065,39 +2263,54 @@
       if (!badge) return;
       if (locked) {
         badge.className = 'badge paper';
-        badge.innerHTML = '🔒 LOCKED (401 - Click to Authenticate)';
+        badge.textContent = '🔒 SIGN IN / REGISTER';
       } else {
         badge.className = 'badge live';
-        badge.innerHTML = '🔓 UNLOCKED';
+        badge.textContent = '🔓 AUTHENTICATED';
       }
     }
 
     function openKeyModal() {
-      const modal = document.getElementById('key-modal');
-      if (modal) modal.style.display = 'flex';
-      const inp = document.getElementById('key-input');
-      if (inp) {
-        inp.value = getStoredApiKey();
-        inp.focus();
+      openAccountModal();
+      const details = document.getElementById('advanced-auth-details');
+      if (details) details.open = true;
+      const baseInp = document.getElementById('api-base-input');
+      if (baseInp) {
+        baseInp.value = localStorage.getItem('ALPHATRADE_API_BASE_URL')
+          || (typeof window.__ALPHATRADE_API_BASE__ === 'string' ? window.__ALPHATRADE_API_BASE__ : '')
+          || '';
       }
+      const inp = document.getElementById('key-input');
+      if (inp) inp.value = getStoredApiKey();
     }
 
     function closeKeyModal() {
-      const modal = document.getElementById('key-modal');
-      if (modal) modal.style.display = 'none';
+      closeAccountModal();
     }
 
     function saveApiKey() {
+      const baseInp = document.getElementById('api-base-input');
+      const baseVal = baseInp ? baseInp.value.trim().replace(/\/+$/, '') : '';
+      if (baseVal) {
+        localStorage.setItem('ALPHATRADE_API_BASE_URL', baseVal);
+      } else {
+        localStorage.removeItem('ALPHATRADE_API_BASE_URL');
+      }
+
       const inp = document.getElementById('key-input');
       const val = inp ? inp.value.trim() : '';
       if (val) {
         sessionStorage.setItem('ALPHATRADE_API_KEY', val);
         updateAuthBadge(false);
-        closeKeyModal();
+        closeAccountModal();
+        showToast('Operator settings saved.', 'ok');
         if (typeof refreshAllData === 'function') refreshAllData();
       } else {
         sessionStorage.removeItem('ALPHATRADE_API_KEY');
-        updateAuthBadge(true);
+        updateAuthBadge(!getStoredJwt());
+        showToast('Backend API URL updated.', 'ok');
+        closeAccountModal();
+        if (typeof refreshAllData === 'function') refreshAllData();
       }
     }
 
@@ -2155,7 +2368,7 @@
       } else {
         // Immediate emergency de-escalation: LIVE CASH -> PAPER
         try {
-          const resp = await fetch('/system/execution-mode', {
+          const resp = await fetch(apiUrl('/system/execution-mode'), {
             method: 'POST',
             headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
             body: JSON.stringify({mode: 'PAPER'}),
@@ -2188,7 +2401,7 @@
       }
 
       try {
-        const resp = await fetch('/system/execution-mode', {
+        const resp = await fetch(apiUrl('/system/execution-mode'), {
           method: 'POST',
           headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
           body: JSON.stringify({mode: 'LIVE_CASH', confirmation: 'LIVE CASH'}),
@@ -2216,23 +2429,191 @@
     }
 
     // Initialize badge state on load
-    if (getStoredApiKey()) {
+    if (getStoredApiKey() || getStoredJwt()) {
       updateAuthBadge(false);
     }
-
-    // ---------------------------------------------------------------------------
-    // API helpers — sends X-API-Key from sessionStorage
-    // ---------------------------------------------------------------------------
-    function _getApiHeaders() {
-      const key = getStoredApiKey();
-      return key ? {'X-API-Key': key} : {};
+    if (getStoredJwt()) {
+      syncCurrentUser();
     }
 
-    async function fetchJson(endpoint) {
+    function getStoredJwt() {
+      return sessionStorage.getItem('ALPHATRADE_JWT') || '';
+    }
+
+    function openAccountModal() {
+      const modal = document.getElementById('account-modal');
+      if (modal) modal.style.display = 'flex';
+      const baseInp = document.getElementById('api-base-input');
+      if (baseInp) {
+        baseInp.value = localStorage.getItem('ALPHATRADE_API_BASE_URL')
+          || (typeof window.__ALPHATRADE_API_BASE__ === 'string' ? window.__ALPHATRADE_API_BASE__ : '')
+          || '';
+      }
+      const keyInp = document.getElementById('key-input');
+      if (keyInp) keyInp.value = getStoredApiKey();
+    }
+
+    function closeAccountModal() {
+      const modal = document.getElementById('account-modal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function applyUserRoleConstraints(user) {
+      window._currentUser = user || null;
+      const paperBadge = document.getElementById('badge-paper-only-user');
+      const modeSwitch = document.getElementById('mode-toggle-switch');
+      const acctBadge = document.getElementById('badge-account');
+      const signOutBtn = document.getElementById('btn-header-signout');
+      const step2Title = document.getElementById('onboarding-step2-title');
+      if (user && user.email && acctBadge) {
+        acctBadge.textContent = `👤 ${user.email}`;
+      } else if (acctBadge) {
+        acctBadge.textContent = '👤 VAULT';
+      }
+      if (signOutBtn) {
+        signOutBtn.style.display = (user || getStoredApiKey()) ? 'inline-block' : 'none';
+      }
+      if (step2Title) {
+        step2Title.textContent = (user && user.broker_configured)
+          ? '2. Angel One Credentials Saved ✓'
+          : '2. Save Angel One Credentials';
+      }
+      const isNonOwnerUser = Boolean(user && user.role === 'USER');
+      if (paperBadge) {
+        paperBadge.style.display = isNonOwnerUser ? 'inline-block' : 'none';
+      }
+      if (modeSwitch) {
+        modeSwitch.style.display = isNonOwnerUser ? 'none' : 'inline-flex';
+        modeSwitch.disabled = isNonOwnerUser;
+        modeSwitch.style.opacity = isNonOwnerUser ? '0.55' : '';
+        modeSwitch.style.cursor = isNonOwnerUser ? 'not-allowed' : '';
+        modeSwitch.title = isNonOwnerUser ? 'Non-owner accounts are restricted to PAPER mode.' : '';
+      }
+    }
+
+    async function syncCurrentUser() {
+      const me = await fetchJson('/auth/me');
+      if (me && me.email) {
+        applyUserRoleConstraints(me);
+      }
+    }
+
+    async function submitAuthForm(mode, autoFromRegister = false) {
+      const email = (document.getElementById('auth-email-input')?.value || '').trim();
+      const password = document.getElementById('auth-password-input')?.value || '';
+      const msgEl = document.getElementById('account-status-msg');
+      const endpoint = mode === 'register' ? '/auth/register' : '/auth/login';
       try {
-        const resp = await fetch(endpoint, {headers: _getApiHeaders()});
+        const resp = await fetch(apiUrl(endpoint), {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({email, password}),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const errMsg = `Auth failed (${resp.status}): ${data.detail || resp.statusText}`;
+          if (msgEl) msgEl.textContent = errMsg;
+          showToast(errMsg, 'error');
+          return;
+        }
+        if (mode === 'register') {
+          if (msgEl) msgEl.textContent = `Registered ${data.email} (${data.role}). Signing in...`;
+          return submitAuthForm('login', true);
+        }
+        if (data.access_token) {
+          sessionStorage.setItem('ALPHATRADE_JWT', data.access_token);
+          updateAuthBadge(false);
+          applyUserRoleConstraints(data.user);
+          await syncCurrentUser();
+          const okMsg = autoFromRegister
+            ? `Account created & signed in as ${data.user.email} (${data.user.role}).`
+            : `Signed in as ${data.user.email} (${data.user.role}).`;
+          if (msgEl) msgEl.textContent = okMsg;
+          showToast(okMsg, 'ok');
+          closeAccountModal();
+          if (typeof refreshAllData === 'function') refreshAllData();
+        }
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `Network error: ${err.message}`;
+        showToast(`Network error: ${err.message}`, 'error');
+      }
+    }
+
+    function logoutUser() {
+      sessionStorage.removeItem('ALPHATRADE_JWT');
+      applyUserRoleConstraints(null);
+      updateAuthBadge(!getStoredApiKey());
+      const msgEl = document.getElementById('account-status-msg');
+      if (msgEl) msgEl.textContent = 'Signed out.';
+      showToast('Signed out.', 'warn');
+    }
+
+    async function saveBrokerCredentials() {
+      const msgEl = document.getElementById('account-status-msg');
+      const body = {
+        client_code: (document.getElementById('vault-client-code')?.value || '').trim(),
+        api_key: (document.getElementById('vault-api-key')?.value || '').trim(),
+        pin: (document.getElementById('vault-pin')?.value || '').trim(),
+        totp_secret: (document.getElementById('vault-totp')?.value || '').trim(),
+      };
+      try {
+        const resp = await fetch(apiUrl('/auth/broker-credentials'), {
+          method: 'PUT',
+          headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
+          body: JSON.stringify(body),
+        });
+        const res = await resp.json().catch(() => ({}));
+        if (resp.ok && res && res.configured) {
+          if (msgEl) msgEl.textContent = `Encrypted ${res.broker} credentials saved (${res.updated_at_utc}).`;
+          ['vault-client-code', 'vault-api-key', 'vault-pin', 'vault-totp'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+          });
+          if (window._currentUser) {
+            window._currentUser.broker_configured = true;
+            applyUserRoleConstraints(window._currentUser);
+          }
+          showToast('Angel One credentials encrypted & saved.', 'ok');
+        } else {
+          const errMsg = res.detail || 'Failed to save credentials. Ensure you are signed in via JWT.';
+          if (msgEl) msgEl.textContent = errMsg;
+          showToast(errMsg, 'error');
+        }
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `Network error: ${err.message}`;
+        showToast(`Network error: ${err.message}`, 'error');
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // API helpers — sends Authorization: Bearer <jwt> or X-API-Key fallback
+    // ---------------------------------------------------------------------------
+    function _getApiHeaders() {
+      const headers = {};
+      const jwtToken = getStoredJwt();
+      const key = getStoredApiKey();
+      if (jwtToken) {
+        headers['Authorization'] = `Bearer ${jwtToken}`;
+      } else if (key) {
+        headers['X-API-Key'] = key;
+      }
+      return headers;
+    }
+
+    async function fetchJson(endpoint, timeoutMs = 15000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(apiUrl(endpoint), {
+          headers: _getApiHeaders(),
+          signal: controller.signal,
+        });
         if (resp.status === 401) {
+          sessionStorage.removeItem('ALPHATRADE_JWT');
+          applyUserRoleConstraints(null);
           updateAuthBadge(true);
+          setElText('sync-status', 'Sign in to load portfolio & orders');
+          clearSkeletons();
           return null;
         }
         if (!resp.ok) return null;
@@ -2241,61 +2622,152 @@
       } catch (e) {
         console.warn('Fetch failed for', endpoint, e);
         return null;
+      } finally {
+        clearTimeout(timer);
       }
     }
 
-    async function postJson(endpoint, body) {
+    async function postJson(endpoint, body, timeoutMs = 15000) {
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const resp = await fetch(endpoint, {
+        const resp = await fetch(apiUrl(endpoint), {
           method: 'POST',
           headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
           body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
         });
         if (resp.status === 401) {
+          sessionStorage.removeItem('ALPHATRADE_JWT');
+          applyUserRoleConstraints(null);
           updateAuthBadge(true);
-          return null;
+          setElText('sync-status', 'Sign in to load portfolio & orders');
+          clearSkeletons();
+          throw new Error('Authentication required (401)');
         }
         if (getStoredApiKey()) updateAuthBadge(false);
-        return await resp.json();
-      } catch (e) {
-        console.warn('POST failed for', endpoint, e);
-        return null;
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.detail || data.message || `HTTP ${resp.status}`);
+        }
+        return data;
+      } finally {
+        clearTimeout(timerId);
       }
     }
 
-    async function refreshAllData() {
-      setElText('sync-status', 'Fetching data...');
+    let _wakingRetryTimer = null;
+    let healthCheckInFlight = false;
+    let refreshInFlight = false;
 
-      // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
-      const health = await fetchJson('/health');
-      if (health) {
-        const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
-        updateModeSwitchUI(isLive);
-        const subtitle = document.getElementById('dashboard-subtitle');
-        if (subtitle) {
-          if (isLive) {
-            subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
-            subtitle.style.color = '#FCA5A5';
-          } else {
-            subtitle.textContent = 'Deterministic Quantitative Research & Paper-Trading Dashboard • Read-Only Console';
-            subtitle.style.color = '';
-          }
-        }
-        // Update preflight guard label
-        const guardEl = document.getElementById('preflight-kpi-guard');
-        const guardSub = document.getElementById('preflight-kpi-guard-sub');
-        if (guardEl) {
-          if (health.execution_mode === 'LIVE') {
-            guardEl.textContent = '⚡ LIVE ARMED';
-            guardEl.style.color = '#EF4444';
-            if (guardSub) guardSub.textContent = 'Two-Factor Live Authorization Active';
-          } else {
-            guardEl.textContent = 'PAPER STRICT';
-            guardEl.style.color = 'var(--green)';
-            if (guardSub) guardSub.textContent = 'assert_paper_mode() Enforced';
-          }
-        }
+    function _isAccountModalOpen() {
+      const modal = document.getElementById('account-modal');
+      return Boolean(modal && modal.style.display === 'flex');
+    }
+
+    function _hasAuthCredentials() {
+      return Boolean(getStoredJwt() || getStoredApiKey());
+    }
+
+    async function checkHealthOnce() {
+      if (healthCheckInFlight) return null;
+      healthCheckInFlight = true;
+      try {
+        return await fetchJson('/health', 12000);
+      } finally {
+        healthCheckInFlight = false;
       }
+    }
+
+    function setServerWakingState(isWaking) {
+      const banner = document.getElementById('waking-banner');
+      const dot = document.getElementById('health-dot');
+      const badge = document.getElementById('badge-market');
+      if (banner) banner.style.display = isWaking ? 'flex' : 'none';
+      if (dot) {
+        dot.style.background = isWaking ? '#F59E0B' : '#10B981';
+        dot.style.boxShadow = isWaking ? '0 0 6px #F59E0B' : '0 0 6px #10B981';
+      }
+      if (badge) {
+        const dotSpan = document.createElement('span');
+        dotSpan.id = 'health-dot';
+        dotSpan.className = 'pulse-dot';
+        dotSpan.style.background = isWaking ? '#F59E0B' : '#10B981';
+        dotSpan.style.boxShadow = isWaking ? '0 0 6px #F59E0B' : '0 0 6px #10B981';
+        badge.replaceChildren(dotSpan, document.createTextNode(isWaking ? 'WAKING...' : 'CONNECTED'));
+      }
+      if (isWaking && !_wakingRetryTimer) {
+        _wakingRetryTimer = setInterval(async () => {
+          if (_isAccountModalOpen() || healthCheckInFlight) return;
+          const probe = await checkHealthOnce();
+          if (probe) {
+            clearInterval(_wakingRetryTimer);
+            _wakingRetryTimer = null;
+            setServerWakingState(false);
+            showToast('Cloud backend connected.', 'ok');
+            refreshAllData(true);
+          }
+        }, 5000);
+      } else if (!isWaking && _wakingRetryTimer) {
+        clearInterval(_wakingRetryTimer);
+        _wakingRetryTimer = null;
+      }
+    }
+
+    function _isTabActive(panelId) {
+      const el = document.getElementById(panelId);
+      return Boolean(el && el.classList.contains('active'));
+    }
+
+    async function refreshAllData(force = false) {
+      if (!force && (document.hidden || _isAccountModalOpen())) return;
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      try {
+        setElText('sync-status', 'Fetching data...');
+
+        // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
+        const health = await checkHealthOnce();
+        if (!health) {
+          setServerWakingState(true);
+          setElText('sync-status', 'Waking cloud server...');
+          return;
+        }
+        setServerWakingState(false);
+        if (health) {
+          const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
+          updateModeSwitchUI(isLive);
+          const subtitle = document.getElementById('dashboard-subtitle');
+          if (subtitle) {
+            if (isLive) {
+              subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
+              subtitle.style.color = '#FCA5A5';
+            } else {
+              subtitle.textContent = 'Deterministic Quantitative Research & Paper-Trading Dashboard • Read-Only Console';
+              subtitle.style.color = '';
+            }
+          }
+          const guardEl = document.getElementById('preflight-kpi-guard');
+          const guardSub = document.getElementById('preflight-kpi-guard-sub');
+          if (guardEl) {
+            if (health.execution_mode === 'LIVE') {
+              guardEl.textContent = '⚡ LIVE ARMED';
+              guardEl.style.color = '#EF4444';
+              if (guardSub) guardSub.textContent = 'Two-Factor Live Authorization Active';
+            } else {
+              guardEl.textContent = 'PAPER STRICT';
+              guardEl.style.color = 'var(--green)';
+              if (guardSub) guardSub.textContent = 'assert_paper_mode() Enforced';
+            }
+          }
+        }
+
+        // Do not fire authenticated endpoints before login
+        if (!_hasAuthCredentials()) {
+          setElText('sync-status', 'Sign in to load portfolio & orders');
+          clearSkeletons();
+          return;
+        }
 
       // 1. Portfolio & Daily Report
       const portfolio = await fetchJson('/portfolio');
@@ -2337,9 +2809,9 @@
         if (posData && posData.positions && posData.positions.length > 0) {
           posTbody.safeContent = posData.positions.map(p => `
             <tr>
-              <td><strong>${p.symbol}</strong></td>
-              <td><span class="pill ${p.status === 'OPEN' ? 'warn' : 'ok'}">${p.status}</span></td>
-              <td>${p.quantity}</td>
+              <td><strong>${escapeHtml(p.symbol)}</strong></td>
+              <td><span class="pill ${p.status === 'OPEN' ? 'warn' : 'ok'}">${escapeHtml(p.status)}</span></td>
+              <td>${escapeHtml(p.quantity)}</td>
               <td>₹${Number(p.entry_price).toFixed(2)}</td>
               <td>${p.exit_price ? '₹' + Number(p.exit_price).toFixed(2) : '—'}</td>
               <td>₹${Number(p.initial_stop_price).toFixed(2)}</td>
@@ -2349,7 +2821,7 @@
               <td style="font-weight:600; color:${Number(p.realized_pnl_inr) >= 0 ? 'var(--green)' : 'var(--red)'};">
                 ${Number(p.realized_pnl_inr) >= 0 ? '+' : ''}₹${Number(p.realized_pnl_inr).toFixed(2)}
               </td>
-              <td><span class="pill ok">${p.exit_reason || 'IN_POSITION'}</span></td>
+              <td><span class="pill ok">${escapeHtml(p.exit_reason || 'IN_POSITION')}</span></td>
               <td>
                 ${p.status === 'OPEN' 
                   ? `<button class="tab-btn active" style="padding:0.25rem 0.55rem; font-size:0.75rem; background:#B91C1C; border-color:#B91C1C; color:#fff;" data-exit-symbol="${escapeHtml(p.symbol)}">⚡ Sell ASAP</button>`
@@ -2370,20 +2842,28 @@
         if (orderData && orderData.orders && orderData.orders.length > 0) {
           ordTbody.safeContent = orderData.orders.map(o => `
             <tr>
-              <td><code>${o.order_id}</code></td>
-              <td style="font-size:0.78rem;">${o.idempotency_key}</td>
-              <td><strong>${o.symbol}</strong></td>
-              <td><span class="pill ${o.side === 'BUY' ? 'ok' : 'warn'}">${o.side}</span></td>
-              <td>${o.requested_qty}</td>
-              <td>${o.filled_qty}</td>
+              <td><code>${escapeHtml(o.order_id)}</code></td>
+              <td style="font-size:0.78rem;">${escapeHtml(o.idempotency_key)}</td>
+              <td><strong>${escapeHtml(o.symbol)}</strong></td>
+              <td><span class="pill ${o.side === 'BUY' ? 'ok' : 'warn'}">${escapeHtml(o.side)}</span></td>
+              <td>${escapeHtml(o.requested_qty)}</td>
+              <td>${escapeHtml(o.filled_qty)}</td>
               <td>₹${Number(o.reference_price).toFixed(2)}</td>
-              <td><span class="pill ${o.status === 'FILLED' ? 'ok' : 'warn'}">${o.status}</span></td>
-              <td>${o.reason || '—'}</td>
+              <td><span class="pill ${o.status === 'FILLED' ? 'ok' : 'warn'}">${escapeHtml(o.status)}</span></td>
+              <td>${escapeHtml(o.reason || '—')}</td>
             </tr>
           `).join('');
         } else {
           ordTbody.safeContent = '<tr><td colspan="9" style="text-align:center; color:var(--muted);">No orders submitted yet.</td></tr>';
         }
+      }
+
+      const onboardingCard = document.getElementById('onboarding-card');
+      if (onboardingCard) {
+        const isAuthed = Boolean(getStoredJwt() || getStoredApiKey());
+        const posCount = (posData && posData.positions) ? posData.positions.length : 0;
+        const ordCount = (orderData && orderData.orders) ? orderData.orders.length : 0;
+        onboardingCard.style.display = (isAuthed && posCount === 0 && ordCount === 0) ? 'block' : 'none';
       }
 
       // 4. Market Status
@@ -2400,9 +2880,9 @@
         if (btData && btData.backtest_runs && btData.backtest_runs.length > 0) {
           btTbody.safeContent = btData.backtest_runs.map((r, i) => `
             <tr style="cursor:pointer;" data-run-id="${i}">
-              <td><code>${r.run_id}</code></td>
-              <td style="font-size:0.8rem;">${r.dataset_id}</td>
-              <td><strong>${r.total_trades}</strong></td>
+              <td><code>${escapeHtml(r.run_id)}</code></td>
+              <td style="font-size:0.8rem;">${escapeHtml(r.dataset_id)}</td>
+              <td><strong>${escapeHtml(r.total_trades)}</strong></td>
               <td>${Number(r.win_rate_pct).toFixed(1)}%</td>
               <td>${Number(r.profit_factor).toFixed(2)}</td>
               <td style="color:${Number(r.net_expectancy_inr) >= 0 ? 'var(--green)' : 'var(--red)'}; font-weight:600;">
@@ -2411,7 +2891,7 @@
               <td>${Number(r.net_expectancy_r) >= 0 ? '+' : ''}${Number(r.net_expectancy_r).toFixed(2)} R</td>
               <td>${Number(r.max_drawdown_pct).toFixed(2)}%</td>
               <td>${Number(r.avg_cost_to_risk_pct).toFixed(1)}%</td>
-              <td><span class="pill ${r.evidence_classification === 'POSITIVE_EVIDENCE' ? 'ok' : 'warn'}">${r.evidence_classification}</span></td>
+              <td><span class="pill ${r.evidence_classification === 'POSITIVE_EVIDENCE' ? 'ok' : 'warn'}">${escapeHtml(r.evidence_classification)}</span></td>
             </tr>
           `).join('');
 
@@ -2431,9 +2911,9 @@
         if (cTbody && cData.by_symbol) {
           cTbody.safeContent = cData.by_symbol.map(s => `
             <tr>
-              <td><strong>${s.symbol}</strong></td>
+              <td><strong>${escapeHtml(s.symbol)}</strong></td>
               <td>NSE Cash</td>
-              <td>${s.bars_count} bars</td>
+              <td>${escapeHtml(s.bars_count)} bars</td>
               <td><span class="pill ok">VALIDATED (0 Anomalies)</span></td>
             </tr>
           `).join('');
@@ -2495,10 +2975,10 @@
         if (runnerJobsTbody && runnerData.jobs && runnerData.jobs.length > 0) {
           runnerJobsTbody.safeContent = runnerData.jobs.map(j => `
             <tr>
-              <td><code>${j.id}</code></td>
-              <td><strong>${j.name}</strong></td>
-              <td>${j.next_run_time ? j.next_run_time.split('.')[0] : 'Pending'}</td>
-              <td><span class="pill ok">${j.trigger}</span></td>
+              <td><code>${escapeHtml(j.id)}</code></td>
+              <td><strong>${escapeHtml(j.name)}</strong></td>
+              <td>${escapeHtml(j.next_run_time ? j.next_run_time.split('.')[0] : 'Pending')}</td>
+              <td><span class="pill ok">${escapeHtml(j.trigger)}</span></td>
             </tr>
           `).join('');
         }
@@ -2554,10 +3034,10 @@
         if (secTbody && anaData.sector_breakdown && anaData.sector_breakdown.length > 0) {
           secTbody.safeContent = anaData.sector_breakdown.map(s => `
             <tr>
-              <td><strong>${s.sector}</strong></td>
-              <td>${s.trade_count}</td>
-              <td><span style="color:var(--green); font-weight:600;">${s.wins}</span></td>
-              <td><span style="color:var(--red); font-weight:600;">${s.losses}</span></td>
+              <td><strong>${escapeHtml(s.sector)}</strong></td>
+              <td>${escapeHtml(s.trade_count)}</td>
+              <td><span style="color:var(--green); font-weight:600;">${escapeHtml(s.wins)}</span></td>
+              <td><span style="color:var(--red); font-weight:600;">${escapeHtml(s.losses)}</span></td>
               <td>${Number(s.win_rate_pct).toFixed(1)}%</td>
               <td>₹${Number(s.total_fees_inr).toFixed(2)}</td>
               <td style="font-weight:600; color:${Number(s.net_pnl_inr) >= 0 ? 'var(--green)' : 'var(--red)'};">
@@ -2568,42 +3048,34 @@
         }
       }
 
-      // 10. Monte Carlo Simulation Data (Fetch once or on demand)
-      if (!window._mcLoaded) {
-        refreshMonteCarloData();
+      const bgTasks = [];
+      if (force || _isTabActive('tab-backtest')) {
+        if (!window._mcLoaded) bgTasks.push(refreshMonteCarloData());
+      }
+      if (force || _isTabActive('tab-risk')) {
+        bgTasks.push(refreshVaRData(), refreshAllocationAndStress(), refreshDriftData());
+      }
+      if (force || _isTabActive('tab-execution')) {
+        bgTasks.push(refreshImpactData(), refreshGatewayAndReconciler(), refreshAlgoAndTCA());
+      }
+      if (force || _isTabActive('tab-market')) {
+        bgTasks.push(refreshRegimeData(), refreshStreamingData());
+      }
+      if (force || _isTabActive('tab-ensemble')) {
+        bgTasks.push(refreshEnsembleTelemetry());
+      }
+      if (force || _isTabActive('tab-fno')) {
+        bgTasks.push(refreshOptionsEngineData());
+      }
+      if (bgTasks.length > 0) {
+        await Promise.allSettled(bgTasks);
       }
 
-      // 11. Portfolio VaR & CVaR Risk Engine
-      refreshVaRData();
-
-      // 12. Execution Quality & Market Impact Analytics
-      refreshImpactData();
-
-      // 13. HMM Volatility Regime Monitor
-      refreshRegimeData();
-
-      // 14. Strategy Drift Surveillance Monitor
-      refreshDriftData();
-
-      // 15. Dynamic Capital Allocation & Margin Stress Monitor
-      refreshAllocationAndStress();
-
-      // 16. Multi-Broker Gateway & Shadow Reconciler Monitor
-      refreshGatewayAndReconciler();
-
-      // 17. Algorithmic Order Execution Slicer & TCA Monitor (M25)
-      refreshAlgoAndTCA();
-
-      // 18. Real-Time Streaming & MBP Depth Monitor (M26)
-      refreshStreamingData();
-
-      // 19. Multi-Strategy Meta-Ensemble Monitor (M27)
-      refreshEnsembleTelemetry();
-
-      // 20. F&O NIFTY Index Options Engine Monitor
-      refreshOptionsEngineData();
-
       setElText('sync-status', 'Last synced at ' + new Date().toLocaleTimeString());
+      clearSkeletons();
+      } finally {
+        refreshInFlight = false;
+      }
     }
 
     async function refreshOptionsEngineData() {
@@ -2656,13 +3128,13 @@
               <div style="background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1.2rem; display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:1rem;">
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Contract</div>
-                  <div style="font-size:1.1rem; font-weight:700; color:var(--text);">${p.symbol}</div>
+                  <div style="font-size:1.1rem; font-weight:700; color:var(--text);">${escapeHtml(p.symbol)}</div>
                   <span class="pill ${p.option_type === 'CE' ? 'ok' : 'danger'}">${p.option_type === 'CE' ? 'CALL (BULLISH)' : 'PUT (BEARISH)'}</span>
                 </div>
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Quantity / Lot</div>
-                  <div style="font-size:1.1rem; font-weight:700;">${p.quantity} shares (1 Lot)</div>
-                  <div style="font-size:0.8rem; color:var(--muted);">Expiry: ${p.expiry}</div>
+                  <div style="font-size:1.1rem; font-weight:700;">${escapeHtml(p.quantity)} shares (1 Lot)</div>
+                  <div style="font-size:0.8rem; color:var(--muted);">Expiry: ${escapeHtml(p.expiry)}</div>
                 </div>
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Entry Premium</div>
@@ -2728,7 +3200,7 @@
           if (container && v.correlation_matrix) {
             const symbols = Object.keys(v.correlation_matrix);
             if (symbols.length > 0) {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Weight</th><th>Daily Vol</th>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Weight</th><th>Daily Vol</th>';
               symbols.forEach(s => { html += `<th>${s}</th>`; });
               html += '</tr></thead><tbody>';
 
@@ -2744,7 +3216,7 @@
                 });
                 html += '</tr>';
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               container.safeContent = html;
             } else {
               container.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No open positions currently in portfolio.</p>';
@@ -2782,12 +3254,12 @@
           if (container && imp.by_symbol) {
             const syms = Object.keys(imp.by_symbol);
             if (syms.length > 0) {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Orders</th><th>Shares</th><th>Turnover (INR)</th><th>Fees</th><th>Implementation Shortfall</th><th>Avg Slippage</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Orders</th><th>Shares</th><th>Turnover (INR)</th><th>Fees</th><th>Implementation Shortfall</th><th>Avg Slippage</th></tr></thead><tbody>';
               syms.forEach(sym => {
                 const d = imp.by_symbol[sym];
                 html += `<tr><td><strong>${sym}</strong></td><td>${d.orders_count}</td><td>${d.total_shares}</td><td>₹${Number(d.total_turnover_inr).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td><td>₹${Number(d.total_fees_inr).toFixed(2)}</td><td style="color:${Number(d.implementation_shortfall_inr) >= 0 ? 'var(--red)' : 'var(--green)'};">₹${Number(d.implementation_shortfall_inr).toFixed(2)}</td><td><strong>${Number(d.avg_slippage_bps).toFixed(2)} bps</strong></td></tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               container.safeContent = html;
             } else {
               container.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No historical orders executed yet.</p>';
@@ -3026,7 +3498,7 @@
 
           const recsBox = document.getElementById('drift-recs-box');
           if (recsBox && data.recommendations) {
-            recsBox.safeContent = `<strong>Status: ${data.alert_status}</strong><br>` + data.recommendations.map(r => `• ${r}`).join('<br>');
+            recsBox.safeContent = `<strong>Status: ${escapeHtml(data.alert_status)}</strong><br>` + data.recommendations.map(r => `• ${escapeHtml(r)}`).join('<br>');
             recsBox.style.borderLeftColor = data.alert_status === 'NORMAL' ? 'var(--teal)' : (data.alert_status === 'WATCH' ? 'var(--amber)' : 'var(--red)');
           }
         }
@@ -3099,21 +3571,21 @@
       const tbody = document.getElementById('bt-trades-tbody');
       if (!tbody) return;
       if (!r.trades || r.trades.length === 0) {
-        tbody.safeContent = `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No trades triggered in run ${r.run_id} (breakout conditions not met).</td></tr>`;
+        tbody.safeContent = `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No trades triggered in run ${escapeHtml(r.run_id)} (breakout conditions not met).</td></tr>`;
         return;
       }
       tbody.safeContent = r.trades.map(t => `
         <tr>
-          <td><strong>${t.symbol}</strong></td>
-          <td>${t.session_date}</td>
-          <td>${t.quantity}</td>
+          <td><strong>${escapeHtml(t.symbol)}</strong></td>
+          <td>${escapeHtml(t.session_date)}</td>
+          <td>${escapeHtml(t.quantity)}</td>
           <td>₹${Number(t.entry_price).toFixed(2)}</td>
           <td>₹${Number(t.exit_price).toFixed(2)}</td>
           <td style="font-weight:600; color:${Number(t.net_pnl_inr) >= 0 ? 'var(--green)' : 'var(--red)'};">
             ${Number(t.net_pnl_inr) >= 0 ? '+' : ''}₹${Number(t.net_pnl_inr).toFixed(2)}
           </td>
           <td>${Number(t.r_multiple_net).toFixed(2)} R</td>
-          <td><span class="pill ok">${t.exit_reason}</span></td>
+          <td><span class="pill ok">${escapeHtml(t.exit_reason)}</span></td>
         </tr>
       `).join('');
     }
@@ -3127,8 +3599,7 @@
         btn.disabled = true;
       }
       try {
-        const resp = await fetch('/backtest/run', { method: 'POST', headers: _getApiHeaders() });
-        const res = await resp.json();
+        const res = await postJson('/backtest/run', undefined, 60000);
         if (res.status === 'SUCCESS') {
           alert(`Simulation Completed Successfully!\nRun ID: ${res.run_id}\nTotal Trades: ${res.total_trades}\nWin Rate: ${Number(res.win_rate_pct).toFixed(1)}%\nProfit Factor: ${res.profit_factor}\nNet Exp: ₹${Number(res.net_expectancy_inr).toFixed(2)} (${res.net_expectancy_r} R)\nClassification: ${res.evidence_classification}`);
         } else {
@@ -3171,7 +3642,7 @@
 
           const allocContainer = document.getElementById('alloc-table-container');
           if (allocContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Price (₹)</th><th>Daily Vol</th><th>Optimal Weight</th><th>Target Notional</th><th>Shares</th><th>PRC (%)</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Price (₹)</th><th>Daily Vol</th><th>Optimal Weight</th><th>Target Notional</th><th>Shares</th><th>PRC (%)</th></tr></thead><tbody>';
             allocRes.allocations.forEach(a => {
               const wtPct = (Number(a.weight) * 100).toFixed(2);
               const prcPct = Number(a.percentage_risk_contribution_pct).toFixed(2);
@@ -3185,7 +3656,7 @@
                 <td><span class="pill ok">${prcPct}%</span></td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             allocContainer.safeContent = html;
           }
         }
@@ -3207,7 +3678,7 @@
 
           const stressContainer = document.getElementById('stress-table-container');
           if (stressContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Scenario</th><th>Description</th><th>Stressed Notional</th><th>Required Margin</th><th>Loss / Haircut</th><th>Stressed Cash</th><th>Utilization</th><th>Headroom</th><th>Status</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Scenario</th><th>Description</th><th>Stressed Notional</th><th>Required Margin</th><th>Loss / Haircut</th><th>Stressed Cash</th><th>Utilization</th><th>Headroom</th><th>Status</th></tr></thead><tbody>';
             stressRes.scenarios.forEach(s => {
               const badge = s.breached
                 ? '<span class="pill alert">BREACH</span>'
@@ -3224,7 +3695,7 @@
                 <td>${badge}</td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             stressContainer.safeContent = html;
           }
         }
@@ -3258,7 +3729,7 @@
 
           const sorContainer = document.getElementById('sor-venues-container');
           if (sorContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Gateway Name</th><th>Protocol</th><th>Status</th><th>Latency</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Gateway Name</th><th>Protocol</th><th>Status</th><th>Latency</th></tr></thead><tbody>';
             gwRes.gateways.forEach(g => {
               const statusPill = g.connected
                 ? '<span class="pill ok">CONNECTED</span>'
@@ -3270,7 +3741,7 @@
                 <td>${g.latency_ms.toFixed(2)} ms</td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             sorContainer.safeContent = html;
           }
         }
@@ -3297,7 +3768,7 @@
             if (!reconRes.discrepancies || reconRes.discrepancies.length === 0) {
               discContainer.safeContent = '<p style="color:var(--green); font-size:0.85rem; margin-top:0.5rem;">✓ 100% State Parity between Internal Ledger and External Broker.</p>';
             } else {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Type</th><th>Symbol</th><th>Internal</th><th>Broker</th><th>Variance</th><th>Severity</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Type</th><th>Symbol</th><th>Internal</th><th>Broker</th><th>Variance</th><th>Severity</th></tr></thead><tbody>';
               reconRes.discrepancies.forEach(d => {
                 const sevPill = d.severity === 'CRITICAL'
                   ? '<span class="pill alert">CRITICAL</span>'
@@ -3311,7 +3782,7 @@
                   <td>${sevPill}</td>
                 </tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               discContainer.safeContent = html;
             }
           }
@@ -3350,7 +3821,7 @@
 
             const slicesContainer = document.getElementById('algo-slices-container');
             if (slicesContainer && firstAlgo.slices) {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Slice ID</th><th>Qty</th><th>Status</th><th>Target Price</th><th>Executed Price</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Slice ID</th><th>Qty</th><th>Status</th><th>Target Price</th><th>Executed Price</th></tr></thead><tbody>';
               firstAlgo.slices.forEach(s => {
                 const statusPill = s.status === 'FILLED' 
                   ? '<span class="pill ok">FILLED</span>'
@@ -3363,7 +3834,7 @@
                   <td>${Number(s.executed_price) > 0 ? '₹' + Number(s.executed_price).toFixed(2) : '—'}</td>
                 </tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               slicesContainer.safeContent = html;
             }
           }
@@ -3389,13 +3860,13 @@
 
           const tcaContainer = document.getElementById('tca-summary-container');
           if (tcaContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Component</th><th>INR Amount</th><th>Basis Points (bps)</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Component</th><th>INR Amount</th><th>Basis Points (bps)</th></tr></thead><tbody>';
             html += `<tr><td><strong>Market Impact / Execution Cost</strong></td><td>₹${Number(rep.market_impact_inr).toFixed(2)}</td><td>${Number(rep.market_impact_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr><td><strong>Delay / Latency Cost</strong></td><td>₹${Number(rep.delay_cost_inr).toFixed(2)}</td><td>${Number(rep.delay_cost_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr><td><strong>Opportunity Cost (Unfilled)</strong></td><td>₹${Number(rep.opportunity_cost_inr).toFixed(2)}</td><td>${Number(rep.opportunity_cost_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr><td><strong>Brokerage &amp; Statutory Fees</strong></td><td>₹${Number(rep.total_fees_inr).toFixed(2)}</td><td>${Number(rep.fees_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr style="font-weight:700; border-top:2px solid var(--border);"><td>Total Implementation Shortfall</td><td>₹${Number(rep.total_shortfall_inr).toFixed(2)}</td><td>${Number(rep.total_shortfall_bps).toFixed(2)} bps</td></tr>`;
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             tcaContainer.safeContent = html;
           }
         }
@@ -3457,7 +3928,7 @@
 
           const ladderContainer = document.getElementById('streaming-ladder-container');
           if (ladderContainer) {
-            let html = '<table style="margin-top:0.5rem; font-size:0.82rem;">';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;">';
             html += '<thead><tr><th style="color:var(--green);">Bid Qty</th><th style="color:var(--green);">Bid (₹)</th><th style="color:var(--red);">Ask (₹)</th><th style="color:var(--red);">Ask Qty</th></tr></thead><tbody>';
             const numLevels = Math.max(b.bids ? b.bids.length : 0, b.asks ? b.asks.length : 0, 5);
             for (let i = 0; i < numLevels; i++) {
@@ -3474,7 +3945,7 @@
                 <td style="color:var(--red); font-weight:600;">${askQty}</td>
               </tr>`;
             }
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             ladderContainer.safeContent = html;
           }
 
@@ -3483,13 +3954,13 @@
             const spreadBps = Number(m.spread_bps);
             const isSpreadOk = spreadBps <= 15.0;
             const obiVal = Number(m.order_book_imbalance);
-            let html = '<table style="margin-top:0.5rem; font-size:0.82rem;">';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;">';
             html += '<thead><tr><th>Microstructure Metric</th><th>Current Value</th><th>Institutional Gate</th></tr></thead><tbody>';
             html += `<tr><td><strong>Bid-Ask Spread</strong></td><td>${spreadBps.toFixed(2)} bps (₹${Number(m.spread_inr).toFixed(2)})</td><td>${isSpreadOk ? '<span class="pill ok">PASS (&le; 15 bps)</span>' : '<span class="pill warn">WIDE SPREAD</span>'}</td></tr>`;
             html += `<tr><td><strong>Order Book Imbalance (OBI)</strong></td><td>${obiVal >= 0 ? '+' : ''}${obiVal.toFixed(3)}</td><td><span class="pill ok">${obiVal > 0 ? 'BUY PRESSURE' : (obiVal < 0 ? 'SELL PRESSURE' : 'NEUTRAL')}</span></td></tr>`;
             html += `<tr><td><strong>Depth Volume Ratio</strong></td><td>${Number(m.depth_ratio).toFixed(2)}x (Bid: ${m.total_bid_volume} / Ask: ${m.total_ask_volume})</td><td><span class="pill ok">ADEQUATE</span></td></tr>`;
             html += `<tr><td><strong>Tick Evaluation Engine</strong></td><td>SnapQuote Mode 3 Real-Time</td><td><span class="pill ok">p95 &le; 5.0 ms</span></td></tr>`;
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             gateContainer.safeContent = html;
           }
         }
@@ -3526,7 +3997,7 @@
 
           const stratContainer = document.getElementById('ensemble-strategies-container');
           if (stratContainer && statusData.strategies) {
-            let html = '<table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Strategy Engine</th><th>Family</th><th>Dynamic Weight</th><th>Regime Alignment</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Strategy Engine</th><th>Family</th><th>Dynamic Weight</th><th>Regime Alignment</th></tr></thead><tbody>';
             statusData.strategies.forEach(s => {
               const wt = (Number(s.current_weight) * 100).toFixed(1);
               let alignPill = '<span class="pill ok">PRIMARY</span>';
@@ -3538,7 +4009,7 @@
                 <td>${alignPill}</td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             stratContainer.safeContent = html;
           }
         }
@@ -3551,11 +4022,11 @@
           if (sigContainer) {
             if (!signalsData.orders || signalsData.orders.length === 0) {
               setElText('ensemble-sub-conviction', 'No consensus trigger');
-              sigContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${sym} under prevailing ${signalsData.regime} regime.</p>`;
+              sigContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${escapeHtml(sym)} under prevailing ${escapeHtml(signalsData.regime)} regime.</p>`;
             } else {
               const firstOrd = signalsData.orders[0];
               setElText('ensemble-sub-conviction', `Conviction: ${(Number(firstOrd.effective_conviction)*100).toFixed(1)}%`);
-              let html = '<table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Order ID</th><th>Side</th><th>Ref Price</th><th>Stop Loss</th><th>Target</th><th>Conviction</th><th>Strategies</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Order ID</th><th>Side</th><th>Ref Price</th><th>Stop Loss</th><th>Target</th><th>Conviction</th><th>Strategies</th></tr></thead><tbody>';
               signalsData.orders.forEach(o => {
                 const strats = o.participating_strategies.join(', ');
                 html += `<tr>
@@ -3568,7 +4039,7 @@
                   <td style="font-size:0.75rem;">${strats}</td>
                 </tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               sigContainer.safeContent = html;
             }
           }
@@ -3592,8 +4063,7 @@
         btn.disabled = true;
       }
       try {
-        const resp = await fetch('/runner/tick', { method: 'POST', headers: _getApiHeaders() });
-        const res = await resp.json();
+        const res = await postJson('/runner/tick');
         if (res.status === 'SUCCESS' && res.summary) {
           alert(`Live Evaluation Tick Finished!\nStatus: ${res.summary.status}\nSymbols Evaluated: ${res.summary.symbols_evaluated}\nSignals Generated: ${res.summary.signals_generated.length}\nOrders Placed: ${res.summary.orders_placed.length}\nPositions Closed: ${res.summary.positions_closed.length}`);
         } else {
@@ -3615,8 +4085,7 @@
       const targetEndpoint = window._pollerEnabled ? '/runner/poller/disable' : '/runner/poller/enable';
       try {
         if (btn) btn.disabled = true;
-        const resp = await fetch(targetEndpoint, { method: 'POST', headers: _getApiHeaders() });
-        await resp.json();
+        await postJson(targetEndpoint);
         await refreshAllData();
       } catch (e) {
         alert('Failed to toggle auto-poller: ' + e.message);
@@ -3643,20 +4112,20 @@
           parityEl.textContent = reh.reconciliation_status;
           parityEl.style.color = reh.reconciliation_status === 'HEALTHY' ? 'var(--green)' : 'var(--red)';
           const rehCont = document.getElementById('recovery-rehydration-container');
-          if (rehCont) rehCont.safeContent = '<table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>' +
+          if (rehCont) rehCont.safeContent = '<div class="table-container"><table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>' +
             '<tr><td>Snapshot ID</td><td><code>' + reh.snapshot_id + '</code></td></tr>' +
             '<tr><td>Positions Restored</td><td>' + reh.positions_restored + '</td></tr>' +
             '<tr><td>Algos Rearmed</td><td>' + reh.algos_rearmed + '</td></tr>' +
             '<tr><td>Latency</td><td>' + reh.latency_ms.toFixed(2) + ' ms</td></tr>' +
             '<tr><td>Status</td><td><span class="pill ' + (reh.reconciliation_status === 'HEALTHY' ? 'ok' : 'warn') + '">' + reh.reconciliation_status + '</span></td></tr>' +
-            '</tbody></table>';
+            '</tbody></table></div>';
         }
         const telCont = document.getElementById('recovery-telemetry-container');
-        if (telCont) telCont.safeContent = '<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>' +
+        if (telCont) telCont.safeContent = '<div class="table-container"><table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>' +
           '<tr><td>Path</td><td><code style="font-size:0.75rem;">' + d.latest_snapshot_path + '</code></td></tr>' +
           '<tr><td>Snapshots Created</td><td>' + d.total_snapshots_created + '</td></tr>' +
           '<tr><td>Timestamp</td><td>' + d.timestamp_utc + '</td></tr>' +
-          '</tbody></table>';
+          '</tbody></table></div>';
       } catch(err) { console.error('Recovery status error:', err); }
       if (e && e.target) e.target.textContent = '\u{1F504} Refresh Recovery Status';
     }
@@ -3664,12 +4133,14 @@
     async function triggerRecoveryCheckpoint(e) {
       if (e && e.target) { e.target.textContent = 'Saving...'; e.target.disabled = true; }
       try {
-        const r = await fetch('/system/recovery/checkpoint', {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson('/system/recovery/checkpoint');
         alert('Snapshot Created!\nID: ' + d.snapshot_id + '\nSHA-256: ' + d.sha256 + '\nPositions: ' + d.positions_captured);
         refreshRecoveryStatus(null);
-      } catch(err) { alert('Checkpoint failed: ' + err); }
-      if (e && e.target) { e.target.textContent = '\u26A1 Trigger Hot Checkpoint'; e.target.disabled = false; }
+      } catch(err) {
+        alert('Checkpoint failed: ' + (err && err.message ? err.message : err));
+      } finally {
+        if (e && e.target) { e.target.textContent = '\u26A1 Trigger Hot Checkpoint'; e.target.disabled = false; }
+      }
     }
 
     // 21. Regulatory Compliance, SEBI WORM Audit & FIX Drop-Copy (M29)
@@ -3694,7 +4165,7 @@
 
           const auditCont = document.getElementById('compliance-audit-container');
           if (auditCont && audit.recent_entries) {
-            let html = '<table><thead><tr><th>Seq</th><th>Event</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Hash</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table><thead><tr><th>Seq</th><th>Event</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Hash</th></tr></thead><tbody>';
             for (const r of audit.recent_entries) {
               html += '<tr><td><code>' + r.sequence_num + '</code></td>' +
                 '<td><strong>' + r.event_type + '</strong></td>' +
@@ -3704,7 +4175,7 @@
                 '<td>₹' + r.price + '</td>' +
                 '<td><code style="font-size:0.7rem;">' + r.entry_hash.substring(0, 10) + '...</code></td></tr>';
             }
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             auditCont.safeContent = html;
           }
         }
@@ -3715,7 +4186,7 @@
 
           const fixCont = document.getElementById('compliance-dropcopy-container');
           if (fixCont && fix.recent_messages) {
-            let html = '<table><thead><tr><th>Seq</th><th>ClOrdID</th><th>Status</th><th>Symbol</th><th>Qty</th><th>Wire Sample</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table><thead><tr><th>Seq</th><th>ClOrdID</th><th>Status</th><th>Symbol</th><th>Qty</th><th>Wire Sample</th></tr></thead><tbody>';
             for (const m of fix.recent_messages) {
               html += '<tr><td><code>' + m.msg_seq_num + '</code></td>' +
                 '<td><code style="font-size:0.75rem;">' + m.cl_ord_id + '</code></td>' +
@@ -3724,7 +4195,7 @@
                 '<td>' + m.order_qty + '</td>' +
                 '<td><code style="font-size:0.65rem;" title="' + m.printable_fix + '">' + m.printable_fix.substring(0, 25) + '...</code></td></tr>';
             }
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             fixCont.safeContent = html;
           }
         }
@@ -3825,8 +4296,7 @@
     async function triggerPreFlightAudit(e) {
       if (e && e.target) { e.target.textContent = 'Auditing...'; e.target.disabled = true; }
       try {
-        const r = await fetch('/system/preflight/run', {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson('/system/preflight/run');
         alert('Pre-Flight Audit Complete!\n\nVerdict: ' + d.overall_decision +
           '\nPassed: ' + d.passed_count + ' / ' + d.checks.length +
           '\nWarnings: ' + d.warning_count +
@@ -3834,16 +4304,16 @@
           '\nTotal Latency: ' + d.total_latency_ms.toFixed(2) + ' ms');
         await refreshPreFlightStatus(null);
       } catch(err) {
-        alert('Pre-flight run failed: ' + err);
+        alert('Pre-flight run failed: ' + (err && err.message ? err.message : err));
+      } finally {
+        if (e && e.target) { e.target.textContent = '\u26A1 Run Pre-Flight Audit'; e.target.disabled = false; }
       }
-      if (e && e.target) { e.target.textContent = '\u26A1 Run Pre-Flight Audit'; e.target.disabled = false; }
     }
 
     async function exitPositionAsap(symbol) {
       if (!confirm(`Are you sure you want to sell ${symbol} autonomously ASAP to free wallet capital for the next trade?`)) return;
       try {
-        const r = await fetch(`/positions/${encodeURIComponent(symbol)}/exit`, {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson(`/positions/${encodeURIComponent(symbol)}/exit`);
         if (d.status === 'SUCCESS') {
           alert(`✅ Position for ${symbol} closed autonomously!\nExit Price: ₹${d.exit_price}\nRealized P&L: ₹${d.realized_pnl_inr}\nUpdated Wallet Balance: ₹${d.new_cash_balance_inr}\n\nWallet is now freed for the next trade!`);
           await refreshAllData();
@@ -3851,15 +4321,14 @@
           alert(`⚠️ Notice: ${d.message || d.status}`);
         }
       } catch(err) {
-        alert('Exit failed: ' + err);
+        alert('Exit failed: ' + (err && err.message ? err.message : err));
       }
     }
 
     async function exitAllPositionsAsap() {
       if (!confirm('Are you sure you want to autonomously close ALL open positions right now and free all margin?')) return;
       try {
-        const r = await fetch('/positions/exit-all', {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson('/positions/exit-all');
         if (d.status === 'SUCCESS') {
           alert(`✅ Closed ${d.total_closed} position(s) autonomously!\nAvailable Wallet Cash: ₹${d.available_cash_inr}\n\nAll funds are freed and ready for the next trade!`);
           await refreshAllData();
@@ -3867,20 +4336,28 @@
           alert(`⚠️ Result: ${JSON.stringify(d)}`);
         }
       } catch(err) {
-        alert('Close all failed: ' + err);
+        alert('Close all failed: ' + (err && err.message ? err.message : err));
       }
     }
 
-    // Auto-refresh every 5 seconds
-    setInterval(refreshAllData, 5000);
-    // Initial fetch on load
-    refreshAllData();
-    // M28: Initial recovery status load
-    refreshRecoveryStatus(null);
-    // M29: Initial compliance status load
-    refreshComplianceTelemetry(null);
-    // M30: Initial preflight readiness load
-    refreshPreFlightStatus(null);
+    // Auto-refresh every 5 seconds (paused while auth modal is open)
+    setInterval(() => refreshAllData(false), 5000);
+    // Initial fetch on load (apply subtle shimmer until first response)
+    if (_hasAuthCredentials()) {
+      document.querySelectorAll('.kpi-grid .card .val').forEach(el => {
+        if (el.textContent.trim() === '—' || el.textContent.trim() === '--') el.classList.add('skeleton');
+      });
+    }
+    updateTabIndicator();
+    refreshAllData(true);
+    if (_hasAuthCredentials()) {
+      // M28: Initial recovery status load
+      refreshRecoveryStatus(null);
+      // M29: Initial compliance status load
+      refreshComplianceTelemetry(null);
+      // M30: Initial preflight readiness load
+      refreshPreFlightStatus(null);
+    }
   </script>
 </body>
 </html>

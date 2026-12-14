@@ -10,14 +10,13 @@ from decimal import Decimal
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
-from app.core.money import round_price, to_decimal
+from app.core.execution_guard import assert_safe_execution_mode
+from app.core.money import round_price
 from app.data.models import CandleBar
 from app.market.regime import MarketRegime, RegimeState
 from app.strategy.ensemble.base import (
     AbstractAlphaStrategy,
     EnsembleSignal,
-    StrategyType,
 )
 from app.strategy.ensemble.orb_trend import ORBTrendStrategy
 from app.strategy.ensemble.stat_arb import PairsSpreadReversionStrategy

@@ -4,13 +4,12 @@ Tracks normalized price ratio spread z-scores across cointegrated liquid constit
 (e.g., HDFCBANK vs ICICIBANK, TCS vs INFY).
 """
 
-from datetime import datetime, timezone
 from decimal import Decimal
 import math
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import round_price, to_decimal
 from app.data.models import CandleBar
 from app.market.regime import MarketRegime, RegimeState

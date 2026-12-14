@@ -421,8 +421,8 @@ def set_runtime_execution_mode(target_mode: str) -> dict[str, Any]:
       if getattr(_daily_runner, "live_gateway", None) is not None:
         try:
           _daily_runner.live_gateway.disconnect()
-        except Exception:
-          pass
+        except Exception as exc:
+          logger.debug("Ignoring live_gateway.disconnect() error on mode switch: %s", exc)
         _daily_runner.live_gateway = None
       if _shadow_reconciler is not None and _paper_gw is not None:
         _shadow_reconciler.gateway = _paper_gw

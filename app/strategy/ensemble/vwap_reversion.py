@@ -4,13 +4,13 @@ Exploits statistical price over-extension relative to session Volume-Weighted Av
 during range-bound NEUTRAL volatility regimes.
 """
 
-from datetime import datetime, time, timezone
+from datetime import time
 from decimal import Decimal
 from typing import Any
 import uuid
 
 from app.core.clock import to_ist
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import round_price, to_decimal
 from app.data.models import CandleBar
 from app.market.indicators import (

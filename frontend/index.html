@@ -138,6 +138,13 @@
       border-bottom: 1px solid var(--border);
       padding-bottom: 0;
       flex-wrap: wrap;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .table-container {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      max-width: 100%;
     }
     .tab-indicator {
       position: absolute;
@@ -2256,10 +2263,10 @@
       if (!badge) return;
       if (locked) {
         badge.className = 'badge paper';
-        badge.innerHTML = '🔒 SIGN IN / REGISTER';
+        badge.textContent = '🔒 SIGN IN / REGISTER';
       } else {
         badge.className = 'badge live';
-        badge.innerHTML = '🔓 AUTHENTICATED';
+        badge.textContent = '🔓 AUTHENTICATED';
       }
     }
 
@@ -2620,12 +2627,15 @@
       }
     }
 
-    async function postJson(endpoint, body) {
+    async function postJson(endpoint, body, timeoutMs = 15000) {
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const resp = await fetch(apiUrl(endpoint), {
           method: 'POST',
           headers: {'Content-Type': 'application/json', ..._getApiHeaders()},
           body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
         });
         if (resp.status === 401) {
           sessionStorage.removeItem('ALPHATRADE_JWT');
@@ -2633,13 +2643,16 @@
           updateAuthBadge(true);
           setElText('sync-status', 'Sign in to load portfolio & orders');
           clearSkeletons();
-          return null;
+          throw new Error('Authentication required (401)');
         }
         if (getStoredApiKey()) updateAuthBadge(false);
-        return await resp.json();
-      } catch (e) {
-        console.warn('POST failed for', endpoint, e);
-        return null;
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.detail || data.message || `HTTP ${resp.status}`);
+        }
+        return data;
+      } finally {
+        clearTimeout(timerId);
       }
     }
 
@@ -2676,7 +2689,12 @@
         dot.style.boxShadow = isWaking ? '0 0 6px #F59E0B' : '0 0 6px #10B981';
       }
       if (badge) {
-        badge.innerHTML = `<span id="health-dot" class="pulse-dot" style="background:${isWaking ? '#F59E0B' : '#10B981'}; box-shadow:0 0 6px ${isWaking ? '#F59E0B' : '#10B981'};"></span>${isWaking ? 'WAKING...' : 'CONNECTED'}`;
+        const dotSpan = document.createElement('span');
+        dotSpan.id = 'health-dot';
+        dotSpan.className = 'pulse-dot';
+        dotSpan.style.background = isWaking ? '#F59E0B' : '#10B981';
+        dotSpan.style.boxShadow = isWaking ? '0 0 6px #F59E0B' : '0 0 6px #10B981';
+        badge.replaceChildren(dotSpan, document.createTextNode(isWaking ? 'WAKING...' : 'CONNECTED'));
       }
       if (isWaking && !_wakingRetryTimer) {
         _wakingRetryTimer = setInterval(async () => {
@@ -2696,8 +2714,13 @@
       }
     }
 
+    function _isTabActive(panelId) {
+      const el = document.getElementById(panelId);
+      return Boolean(el && el.classList.contains('active'));
+    }
+
     async function refreshAllData(force = false) {
-      if (!force && _isAccountModalOpen()) return;
+      if (!force && (document.hidden || _isAccountModalOpen())) return;
       if (refreshInFlight) return;
       refreshInFlight = true;
       try {
@@ -2786,9 +2809,9 @@
         if (posData && posData.positions && posData.positions.length > 0) {
           posTbody.safeContent = posData.positions.map(p => `
             <tr>
-              <td><strong>${p.symbol}</strong></td>
-              <td><span class="pill ${p.status === 'OPEN' ? 'warn' : 'ok'}">${p.status}</span></td>
-              <td>${p.quantity}</td>
+              <td><strong>${escapeHtml(p.symbol)}</strong></td>
+              <td><span class="pill ${p.status === 'OPEN' ? 'warn' : 'ok'}">${escapeHtml(p.status)}</span></td>
+              <td>${escapeHtml(p.quantity)}</td>
               <td>₹${Number(p.entry_price).toFixed(2)}</td>
               <td>${p.exit_price ? '₹' + Number(p.exit_price).toFixed(2) : '—'}</td>
               <td>₹${Number(p.initial_stop_price).toFixed(2)}</td>
@@ -2798,7 +2821,7 @@
               <td style="font-weight:600; color:${Number(p.realized_pnl_inr) >= 0 ? 'var(--green)' : 'var(--red)'};">
                 ${Number(p.realized_pnl_inr) >= 0 ? '+' : ''}₹${Number(p.realized_pnl_inr).toFixed(2)}
               </td>
-              <td><span class="pill ok">${p.exit_reason || 'IN_POSITION'}</span></td>
+              <td><span class="pill ok">${escapeHtml(p.exit_reason || 'IN_POSITION')}</span></td>
               <td>
                 ${p.status === 'OPEN' 
                   ? `<button class="tab-btn active" style="padding:0.25rem 0.55rem; font-size:0.75rem; background:#B91C1C; border-color:#B91C1C; color:#fff;" data-exit-symbol="${escapeHtml(p.symbol)}">⚡ Sell ASAP</button>`
@@ -2819,15 +2842,15 @@
         if (orderData && orderData.orders && orderData.orders.length > 0) {
           ordTbody.safeContent = orderData.orders.map(o => `
             <tr>
-              <td><code>${o.order_id}</code></td>
-              <td style="font-size:0.78rem;">${o.idempotency_key}</td>
-              <td><strong>${o.symbol}</strong></td>
-              <td><span class="pill ${o.side === 'BUY' ? 'ok' : 'warn'}">${o.side}</span></td>
-              <td>${o.requested_qty}</td>
-              <td>${o.filled_qty}</td>
+              <td><code>${escapeHtml(o.order_id)}</code></td>
+              <td style="font-size:0.78rem;">${escapeHtml(o.idempotency_key)}</td>
+              <td><strong>${escapeHtml(o.symbol)}</strong></td>
+              <td><span class="pill ${o.side === 'BUY' ? 'ok' : 'warn'}">${escapeHtml(o.side)}</span></td>
+              <td>${escapeHtml(o.requested_qty)}</td>
+              <td>${escapeHtml(o.filled_qty)}</td>
               <td>₹${Number(o.reference_price).toFixed(2)}</td>
-              <td><span class="pill ${o.status === 'FILLED' ? 'ok' : 'warn'}">${o.status}</span></td>
-              <td>${o.reason || '—'}</td>
+              <td><span class="pill ${o.status === 'FILLED' ? 'ok' : 'warn'}">${escapeHtml(o.status)}</span></td>
+              <td>${escapeHtml(o.reason || '—')}</td>
             </tr>
           `).join('');
         } else {
@@ -2857,9 +2880,9 @@
         if (btData && btData.backtest_runs && btData.backtest_runs.length > 0) {
           btTbody.safeContent = btData.backtest_runs.map((r, i) => `
             <tr style="cursor:pointer;" data-run-id="${i}">
-              <td><code>${r.run_id}</code></td>
-              <td style="font-size:0.8rem;">${r.dataset_id}</td>
-              <td><strong>${r.total_trades}</strong></td>
+              <td><code>${escapeHtml(r.run_id)}</code></td>
+              <td style="font-size:0.8rem;">${escapeHtml(r.dataset_id)}</td>
+              <td><strong>${escapeHtml(r.total_trades)}</strong></td>
               <td>${Number(r.win_rate_pct).toFixed(1)}%</td>
               <td>${Number(r.profit_factor).toFixed(2)}</td>
               <td style="color:${Number(r.net_expectancy_inr) >= 0 ? 'var(--green)' : 'var(--red)'}; font-weight:600;">
@@ -2868,7 +2891,7 @@
               <td>${Number(r.net_expectancy_r) >= 0 ? '+' : ''}${Number(r.net_expectancy_r).toFixed(2)} R</td>
               <td>${Number(r.max_drawdown_pct).toFixed(2)}%</td>
               <td>${Number(r.avg_cost_to_risk_pct).toFixed(1)}%</td>
-              <td><span class="pill ${r.evidence_classification === 'POSITIVE_EVIDENCE' ? 'ok' : 'warn'}">${r.evidence_classification}</span></td>
+              <td><span class="pill ${r.evidence_classification === 'POSITIVE_EVIDENCE' ? 'ok' : 'warn'}">${escapeHtml(r.evidence_classification)}</span></td>
             </tr>
           `).join('');
 
@@ -2888,9 +2911,9 @@
         if (cTbody && cData.by_symbol) {
           cTbody.safeContent = cData.by_symbol.map(s => `
             <tr>
-              <td><strong>${s.symbol}</strong></td>
+              <td><strong>${escapeHtml(s.symbol)}</strong></td>
               <td>NSE Cash</td>
-              <td>${s.bars_count} bars</td>
+              <td>${escapeHtml(s.bars_count)} bars</td>
               <td><span class="pill ok">VALIDATED (0 Anomalies)</span></td>
             </tr>
           `).join('');
@@ -2952,10 +2975,10 @@
         if (runnerJobsTbody && runnerData.jobs && runnerData.jobs.length > 0) {
           runnerJobsTbody.safeContent = runnerData.jobs.map(j => `
             <tr>
-              <td><code>${j.id}</code></td>
-              <td><strong>${j.name}</strong></td>
-              <td>${j.next_run_time ? j.next_run_time.split('.')[0] : 'Pending'}</td>
-              <td><span class="pill ok">${j.trigger}</span></td>
+              <td><code>${escapeHtml(j.id)}</code></td>
+              <td><strong>${escapeHtml(j.name)}</strong></td>
+              <td>${escapeHtml(j.next_run_time ? j.next_run_time.split('.')[0] : 'Pending')}</td>
+              <td><span class="pill ok">${escapeHtml(j.trigger)}</span></td>
             </tr>
           `).join('');
         }
@@ -3011,10 +3034,10 @@
         if (secTbody && anaData.sector_breakdown && anaData.sector_breakdown.length > 0) {
           secTbody.safeContent = anaData.sector_breakdown.map(s => `
             <tr>
-              <td><strong>${s.sector}</strong></td>
-              <td>${s.trade_count}</td>
-              <td><span style="color:var(--green); font-weight:600;">${s.wins}</span></td>
-              <td><span style="color:var(--red); font-weight:600;">${s.losses}</span></td>
+              <td><strong>${escapeHtml(s.sector)}</strong></td>
+              <td>${escapeHtml(s.trade_count)}</td>
+              <td><span style="color:var(--green); font-weight:600;">${escapeHtml(s.wins)}</span></td>
+              <td><span style="color:var(--red); font-weight:600;">${escapeHtml(s.losses)}</span></td>
               <td>${Number(s.win_rate_pct).toFixed(1)}%</td>
               <td>₹${Number(s.total_fees_inr).toFixed(2)}</td>
               <td style="font-weight:600; color:${Number(s.net_pnl_inr) >= 0 ? 'var(--green)' : 'var(--red)'};">
@@ -3025,40 +3048,28 @@
         }
       }
 
-      // 10. Monte Carlo Simulation Data (Fetch once or on demand)
-      if (!window._mcLoaded) {
-        refreshMonteCarloData();
+      const bgTasks = [];
+      if (force || _isTabActive('tab-backtest')) {
+        if (!window._mcLoaded) bgTasks.push(refreshMonteCarloData());
       }
-
-      // 11. Portfolio VaR & CVaR Risk Engine
-      refreshVaRData();
-
-      // 12. Execution Quality & Market Impact Analytics
-      refreshImpactData();
-
-      // 13. HMM Volatility Regime Monitor
-      refreshRegimeData();
-
-      // 14. Strategy Drift Surveillance Monitor
-      refreshDriftData();
-
-      // 15. Dynamic Capital Allocation & Margin Stress Monitor
-      refreshAllocationAndStress();
-
-      // 16. Multi-Broker Gateway & Shadow Reconciler Monitor
-      refreshGatewayAndReconciler();
-
-      // 17. Algorithmic Order Execution Slicer & TCA Monitor (M25)
-      refreshAlgoAndTCA();
-
-      // 18. Real-Time Streaming & MBP Depth Monitor (M26)
-      refreshStreamingData();
-
-      // 19. Multi-Strategy Meta-Ensemble Monitor (M27)
-      refreshEnsembleTelemetry();
-
-      // 20. F&O NIFTY Index Options Engine Monitor
-      refreshOptionsEngineData();
+      if (force || _isTabActive('tab-risk')) {
+        bgTasks.push(refreshVaRData(), refreshAllocationAndStress(), refreshDriftData());
+      }
+      if (force || _isTabActive('tab-execution')) {
+        bgTasks.push(refreshImpactData(), refreshGatewayAndReconciler(), refreshAlgoAndTCA());
+      }
+      if (force || _isTabActive('tab-market')) {
+        bgTasks.push(refreshRegimeData(), refreshStreamingData());
+      }
+      if (force || _isTabActive('tab-ensemble')) {
+        bgTasks.push(refreshEnsembleTelemetry());
+      }
+      if (force || _isTabActive('tab-fno')) {
+        bgTasks.push(refreshOptionsEngineData());
+      }
+      if (bgTasks.length > 0) {
+        await Promise.allSettled(bgTasks);
+      }
 
       setElText('sync-status', 'Last synced at ' + new Date().toLocaleTimeString());
       clearSkeletons();
@@ -3117,13 +3128,13 @@
               <div style="background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1.2rem; display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:1rem;">
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Contract</div>
-                  <div style="font-size:1.1rem; font-weight:700; color:var(--text);">${p.symbol}</div>
+                  <div style="font-size:1.1rem; font-weight:700; color:var(--text);">${escapeHtml(p.symbol)}</div>
                   <span class="pill ${p.option_type === 'CE' ? 'ok' : 'danger'}">${p.option_type === 'CE' ? 'CALL (BULLISH)' : 'PUT (BEARISH)'}</span>
                 </div>
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Quantity / Lot</div>
-                  <div style="font-size:1.1rem; font-weight:700;">${p.quantity} shares (1 Lot)</div>
-                  <div style="font-size:0.8rem; color:var(--muted);">Expiry: ${p.expiry}</div>
+                  <div style="font-size:1.1rem; font-weight:700;">${escapeHtml(p.quantity)} shares (1 Lot)</div>
+                  <div style="font-size:0.8rem; color:var(--muted);">Expiry: ${escapeHtml(p.expiry)}</div>
                 </div>
                 <div>
                   <div style="font-size:0.8rem; color:var(--muted); text-transform:uppercase;">Entry Premium</div>
@@ -3189,7 +3200,7 @@
           if (container && v.correlation_matrix) {
             const symbols = Object.keys(v.correlation_matrix);
             if (symbols.length > 0) {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Weight</th><th>Daily Vol</th>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Weight</th><th>Daily Vol</th>';
               symbols.forEach(s => { html += `<th>${s}</th>`; });
               html += '</tr></thead><tbody>';
 
@@ -3205,7 +3216,7 @@
                 });
                 html += '</tr>';
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               container.safeContent = html;
             } else {
               container.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No open positions currently in portfolio.</p>';
@@ -3243,12 +3254,12 @@
           if (container && imp.by_symbol) {
             const syms = Object.keys(imp.by_symbol);
             if (syms.length > 0) {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Orders</th><th>Shares</th><th>Turnover (INR)</th><th>Fees</th><th>Implementation Shortfall</th><th>Avg Slippage</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Orders</th><th>Shares</th><th>Turnover (INR)</th><th>Fees</th><th>Implementation Shortfall</th><th>Avg Slippage</th></tr></thead><tbody>';
               syms.forEach(sym => {
                 const d = imp.by_symbol[sym];
                 html += `<tr><td><strong>${sym}</strong></td><td>${d.orders_count}</td><td>${d.total_shares}</td><td>₹${Number(d.total_turnover_inr).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td><td>₹${Number(d.total_fees_inr).toFixed(2)}</td><td style="color:${Number(d.implementation_shortfall_inr) >= 0 ? 'var(--red)' : 'var(--green)'};">₹${Number(d.implementation_shortfall_inr).toFixed(2)}</td><td><strong>${Number(d.avg_slippage_bps).toFixed(2)} bps</strong></td></tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               container.safeContent = html;
             } else {
               container.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No historical orders executed yet.</p>';
@@ -3487,7 +3498,7 @@
 
           const recsBox = document.getElementById('drift-recs-box');
           if (recsBox && data.recommendations) {
-            recsBox.safeContent = `<strong>Status: ${data.alert_status}</strong><br>` + data.recommendations.map(r => `• ${r}`).join('<br>');
+            recsBox.safeContent = `<strong>Status: ${escapeHtml(data.alert_status)}</strong><br>` + data.recommendations.map(r => `• ${escapeHtml(r)}`).join('<br>');
             recsBox.style.borderLeftColor = data.alert_status === 'NORMAL' ? 'var(--teal)' : (data.alert_status === 'WATCH' ? 'var(--amber)' : 'var(--red)');
           }
         }
@@ -3560,21 +3571,21 @@
       const tbody = document.getElementById('bt-trades-tbody');
       if (!tbody) return;
       if (!r.trades || r.trades.length === 0) {
-        tbody.safeContent = `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No trades triggered in run ${r.run_id} (breakout conditions not met).</td></tr>`;
+        tbody.safeContent = `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No trades triggered in run ${escapeHtml(r.run_id)} (breakout conditions not met).</td></tr>`;
         return;
       }
       tbody.safeContent = r.trades.map(t => `
         <tr>
-          <td><strong>${t.symbol}</strong></td>
-          <td>${t.session_date}</td>
-          <td>${t.quantity}</td>
+          <td><strong>${escapeHtml(t.symbol)}</strong></td>
+          <td>${escapeHtml(t.session_date)}</td>
+          <td>${escapeHtml(t.quantity)}</td>
           <td>₹${Number(t.entry_price).toFixed(2)}</td>
           <td>₹${Number(t.exit_price).toFixed(2)}</td>
           <td style="font-weight:600; color:${Number(t.net_pnl_inr) >= 0 ? 'var(--green)' : 'var(--red)'};">
             ${Number(t.net_pnl_inr) >= 0 ? '+' : ''}₹${Number(t.net_pnl_inr).toFixed(2)}
           </td>
           <td>${Number(t.r_multiple_net).toFixed(2)} R</td>
-          <td><span class="pill ok">${t.exit_reason}</span></td>
+          <td><span class="pill ok">${escapeHtml(t.exit_reason)}</span></td>
         </tr>
       `).join('');
     }
@@ -3588,8 +3599,7 @@
         btn.disabled = true;
       }
       try {
-        const resp = await fetch(apiUrl('/backtest/run'), { method: 'POST', headers: _getApiHeaders() });
-        const res = await resp.json();
+        const res = await postJson('/backtest/run', undefined, 60000);
         if (res.status === 'SUCCESS') {
           alert(`Simulation Completed Successfully!\nRun ID: ${res.run_id}\nTotal Trades: ${res.total_trades}\nWin Rate: ${Number(res.win_rate_pct).toFixed(1)}%\nProfit Factor: ${res.profit_factor}\nNet Exp: ₹${Number(res.net_expectancy_inr).toFixed(2)} (${res.net_expectancy_r} R)\nClassification: ${res.evidence_classification}`);
         } else {
@@ -3632,7 +3642,7 @@
 
           const allocContainer = document.getElementById('alloc-table-container');
           if (allocContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Price (₹)</th><th>Daily Vol</th><th>Optimal Weight</th><th>Target Notional</th><th>Shares</th><th>PRC (%)</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Price (₹)</th><th>Daily Vol</th><th>Optimal Weight</th><th>Target Notional</th><th>Shares</th><th>PRC (%)</th></tr></thead><tbody>';
             allocRes.allocations.forEach(a => {
               const wtPct = (Number(a.weight) * 100).toFixed(2);
               const prcPct = Number(a.percentage_risk_contribution_pct).toFixed(2);
@@ -3646,7 +3656,7 @@
                 <td><span class="pill ok">${prcPct}%</span></td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             allocContainer.safeContent = html;
           }
         }
@@ -3668,7 +3678,7 @@
 
           const stressContainer = document.getElementById('stress-table-container');
           if (stressContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Scenario</th><th>Description</th><th>Stressed Notional</th><th>Required Margin</th><th>Loss / Haircut</th><th>Stressed Cash</th><th>Utilization</th><th>Headroom</th><th>Status</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Scenario</th><th>Description</th><th>Stressed Notional</th><th>Required Margin</th><th>Loss / Haircut</th><th>Stressed Cash</th><th>Utilization</th><th>Headroom</th><th>Status</th></tr></thead><tbody>';
             stressRes.scenarios.forEach(s => {
               const badge = s.breached
                 ? '<span class="pill alert">BREACH</span>'
@@ -3685,7 +3695,7 @@
                 <td>${badge}</td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             stressContainer.safeContent = html;
           }
         }
@@ -3719,7 +3729,7 @@
 
           const sorContainer = document.getElementById('sor-venues-container');
           if (sorContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Gateway Name</th><th>Protocol</th><th>Status</th><th>Latency</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Gateway Name</th><th>Protocol</th><th>Status</th><th>Latency</th></tr></thead><tbody>';
             gwRes.gateways.forEach(g => {
               const statusPill = g.connected
                 ? '<span class="pill ok">CONNECTED</span>'
@@ -3731,7 +3741,7 @@
                 <td>${g.latency_ms.toFixed(2)} ms</td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             sorContainer.safeContent = html;
           }
         }
@@ -3758,7 +3768,7 @@
             if (!reconRes.discrepancies || reconRes.discrepancies.length === 0) {
               discContainer.safeContent = '<p style="color:var(--green); font-size:0.85rem; margin-top:0.5rem;">✓ 100% State Parity between Internal Ledger and External Broker.</p>';
             } else {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Type</th><th>Symbol</th><th>Internal</th><th>Broker</th><th>Variance</th><th>Severity</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Type</th><th>Symbol</th><th>Internal</th><th>Broker</th><th>Variance</th><th>Severity</th></tr></thead><tbody>';
               reconRes.discrepancies.forEach(d => {
                 const sevPill = d.severity === 'CRITICAL'
                   ? '<span class="pill alert">CRITICAL</span>'
@@ -3772,7 +3782,7 @@
                   <td>${sevPill}</td>
                 </tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               discContainer.safeContent = html;
             }
           }
@@ -3811,7 +3821,7 @@
 
             const slicesContainer = document.getElementById('algo-slices-container');
             if (slicesContainer && firstAlgo.slices) {
-              let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Slice ID</th><th>Qty</th><th>Status</th><th>Target Price</th><th>Executed Price</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Slice ID</th><th>Qty</th><th>Status</th><th>Target Price</th><th>Executed Price</th></tr></thead><tbody>';
               firstAlgo.slices.forEach(s => {
                 const statusPill = s.status === 'FILLED' 
                   ? '<span class="pill ok">FILLED</span>'
@@ -3824,7 +3834,7 @@
                   <td>${Number(s.executed_price) > 0 ? '₹' + Number(s.executed_price).toFixed(2) : '—'}</td>
                 </tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               slicesContainer.safeContent = html;
             }
           }
@@ -3850,13 +3860,13 @@
 
           const tcaContainer = document.getElementById('tca-summary-container');
           if (tcaContainer) {
-            let html = '<table style="margin-top:0.5rem;"><thead><tr><th>Component</th><th>INR Amount</th><th>Basis Points (bps)</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Component</th><th>INR Amount</th><th>Basis Points (bps)</th></tr></thead><tbody>';
             html += `<tr><td><strong>Market Impact / Execution Cost</strong></td><td>₹${Number(rep.market_impact_inr).toFixed(2)}</td><td>${Number(rep.market_impact_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr><td><strong>Delay / Latency Cost</strong></td><td>₹${Number(rep.delay_cost_inr).toFixed(2)}</td><td>${Number(rep.delay_cost_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr><td><strong>Opportunity Cost (Unfilled)</strong></td><td>₹${Number(rep.opportunity_cost_inr).toFixed(2)}</td><td>${Number(rep.opportunity_cost_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr><td><strong>Brokerage &amp; Statutory Fees</strong></td><td>₹${Number(rep.total_fees_inr).toFixed(2)}</td><td>${Number(rep.fees_bps).toFixed(2)} bps</td></tr>`;
             html += `<tr style="font-weight:700; border-top:2px solid var(--border);"><td>Total Implementation Shortfall</td><td>₹${Number(rep.total_shortfall_inr).toFixed(2)}</td><td>${Number(rep.total_shortfall_bps).toFixed(2)} bps</td></tr>`;
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             tcaContainer.safeContent = html;
           }
         }
@@ -3918,7 +3928,7 @@
 
           const ladderContainer = document.getElementById('streaming-ladder-container');
           if (ladderContainer) {
-            let html = '<table style="margin-top:0.5rem; font-size:0.82rem;">';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;">';
             html += '<thead><tr><th style="color:var(--green);">Bid Qty</th><th style="color:var(--green);">Bid (₹)</th><th style="color:var(--red);">Ask (₹)</th><th style="color:var(--red);">Ask Qty</th></tr></thead><tbody>';
             const numLevels = Math.max(b.bids ? b.bids.length : 0, b.asks ? b.asks.length : 0, 5);
             for (let i = 0; i < numLevels; i++) {
@@ -3935,7 +3945,7 @@
                 <td style="color:var(--red); font-weight:600;">${askQty}</td>
               </tr>`;
             }
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             ladderContainer.safeContent = html;
           }
 
@@ -3944,13 +3954,13 @@
             const spreadBps = Number(m.spread_bps);
             const isSpreadOk = spreadBps <= 15.0;
             const obiVal = Number(m.order_book_imbalance);
-            let html = '<table style="margin-top:0.5rem; font-size:0.82rem;">';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;">';
             html += '<thead><tr><th>Microstructure Metric</th><th>Current Value</th><th>Institutional Gate</th></tr></thead><tbody>';
             html += `<tr><td><strong>Bid-Ask Spread</strong></td><td>${spreadBps.toFixed(2)} bps (₹${Number(m.spread_inr).toFixed(2)})</td><td>${isSpreadOk ? '<span class="pill ok">PASS (&le; 15 bps)</span>' : '<span class="pill warn">WIDE SPREAD</span>'}</td></tr>`;
             html += `<tr><td><strong>Order Book Imbalance (OBI)</strong></td><td>${obiVal >= 0 ? '+' : ''}${obiVal.toFixed(3)}</td><td><span class="pill ok">${obiVal > 0 ? 'BUY PRESSURE' : (obiVal < 0 ? 'SELL PRESSURE' : 'NEUTRAL')}</span></td></tr>`;
             html += `<tr><td><strong>Depth Volume Ratio</strong></td><td>${Number(m.depth_ratio).toFixed(2)}x (Bid: ${m.total_bid_volume} / Ask: ${m.total_ask_volume})</td><td><span class="pill ok">ADEQUATE</span></td></tr>`;
             html += `<tr><td><strong>Tick Evaluation Engine</strong></td><td>SnapQuote Mode 3 Real-Time</td><td><span class="pill ok">p95 &le; 5.0 ms</span></td></tr>`;
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             gateContainer.safeContent = html;
           }
         }
@@ -3987,7 +3997,7 @@
 
           const stratContainer = document.getElementById('ensemble-strategies-container');
           if (stratContainer && statusData.strategies) {
-            let html = '<table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Strategy Engine</th><th>Family</th><th>Dynamic Weight</th><th>Regime Alignment</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Strategy Engine</th><th>Family</th><th>Dynamic Weight</th><th>Regime Alignment</th></tr></thead><tbody>';
             statusData.strategies.forEach(s => {
               const wt = (Number(s.current_weight) * 100).toFixed(1);
               let alignPill = '<span class="pill ok">PRIMARY</span>';
@@ -3999,7 +4009,7 @@
                 <td>${alignPill}</td>
               </tr>`;
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             stratContainer.safeContent = html;
           }
         }
@@ -4012,11 +4022,11 @@
           if (sigContainer) {
             if (!signalsData.orders || signalsData.orders.length === 0) {
               setElText('ensemble-sub-conviction', 'No consensus trigger');
-              sigContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${sym} under prevailing ${signalsData.regime} regime.</p>`;
+              sigContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${escapeHtml(sym)} under prevailing ${escapeHtml(signalsData.regime)} regime.</p>`;
             } else {
               const firstOrd = signalsData.orders[0];
               setElText('ensemble-sub-conviction', `Conviction: ${(Number(firstOrd.effective_conviction)*100).toFixed(1)}%`);
-              let html = '<table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Order ID</th><th>Side</th><th>Ref Price</th><th>Stop Loss</th><th>Target</th><th>Conviction</th><th>Strategies</th></tr></thead><tbody>';
+              let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Order ID</th><th>Side</th><th>Ref Price</th><th>Stop Loss</th><th>Target</th><th>Conviction</th><th>Strategies</th></tr></thead><tbody>';
               signalsData.orders.forEach(o => {
                 const strats = o.participating_strategies.join(', ');
                 html += `<tr>
@@ -4029,7 +4039,7 @@
                   <td style="font-size:0.75rem;">${strats}</td>
                 </tr>`;
               });
-              html += '</tbody></table>';
+              html += '</tbody></table></div>';
               sigContainer.safeContent = html;
             }
           }
@@ -4053,8 +4063,7 @@
         btn.disabled = true;
       }
       try {
-        const resp = await fetch(apiUrl('/runner/tick'), { method: 'POST', headers: _getApiHeaders() });
-        const res = await resp.json();
+        const res = await postJson('/runner/tick');
         if (res.status === 'SUCCESS' && res.summary) {
           alert(`Live Evaluation Tick Finished!\nStatus: ${res.summary.status}\nSymbols Evaluated: ${res.summary.symbols_evaluated}\nSignals Generated: ${res.summary.signals_generated.length}\nOrders Placed: ${res.summary.orders_placed.length}\nPositions Closed: ${res.summary.positions_closed.length}`);
         } else {
@@ -4076,8 +4085,7 @@
       const targetEndpoint = window._pollerEnabled ? '/runner/poller/disable' : '/runner/poller/enable';
       try {
         if (btn) btn.disabled = true;
-        const resp = await fetch(apiUrl(targetEndpoint), { method: 'POST', headers: _getApiHeaders() });
-        await resp.json();
+        await postJson(targetEndpoint);
         await refreshAllData();
       } catch (e) {
         alert('Failed to toggle auto-poller: ' + e.message);
@@ -4104,20 +4112,20 @@
           parityEl.textContent = reh.reconciliation_status;
           parityEl.style.color = reh.reconciliation_status === 'HEALTHY' ? 'var(--green)' : 'var(--red)';
           const rehCont = document.getElementById('recovery-rehydration-container');
-          if (rehCont) rehCont.safeContent = '<table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>' +
+          if (rehCont) rehCont.safeContent = '<div class="table-container"><table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>' +
             '<tr><td>Snapshot ID</td><td><code>' + reh.snapshot_id + '</code></td></tr>' +
             '<tr><td>Positions Restored</td><td>' + reh.positions_restored + '</td></tr>' +
             '<tr><td>Algos Rearmed</td><td>' + reh.algos_rearmed + '</td></tr>' +
             '<tr><td>Latency</td><td>' + reh.latency_ms.toFixed(2) + ' ms</td></tr>' +
             '<tr><td>Status</td><td><span class="pill ' + (reh.reconciliation_status === 'HEALTHY' ? 'ok' : 'warn') + '">' + reh.reconciliation_status + '</span></td></tr>' +
-            '</tbody></table>';
+            '</tbody></table></div>';
         }
         const telCont = document.getElementById('recovery-telemetry-container');
-        if (telCont) telCont.safeContent = '<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>' +
+        if (telCont) telCont.safeContent = '<div class="table-container"><table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>' +
           '<tr><td>Path</td><td><code style="font-size:0.75rem;">' + d.latest_snapshot_path + '</code></td></tr>' +
           '<tr><td>Snapshots Created</td><td>' + d.total_snapshots_created + '</td></tr>' +
           '<tr><td>Timestamp</td><td>' + d.timestamp_utc + '</td></tr>' +
-          '</tbody></table>';
+          '</tbody></table></div>';
       } catch(err) { console.error('Recovery status error:', err); }
       if (e && e.target) e.target.textContent = '\u{1F504} Refresh Recovery Status';
     }
@@ -4125,12 +4133,14 @@
     async function triggerRecoveryCheckpoint(e) {
       if (e && e.target) { e.target.textContent = 'Saving...'; e.target.disabled = true; }
       try {
-        const r = await fetch(apiUrl('/system/recovery/checkpoint'), {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson('/system/recovery/checkpoint');
         alert('Snapshot Created!\nID: ' + d.snapshot_id + '\nSHA-256: ' + d.sha256 + '\nPositions: ' + d.positions_captured);
         refreshRecoveryStatus(null);
-      } catch(err) { alert('Checkpoint failed: ' + err); }
-      if (e && e.target) { e.target.textContent = '\u26A1 Trigger Hot Checkpoint'; e.target.disabled = false; }
+      } catch(err) {
+        alert('Checkpoint failed: ' + (err && err.message ? err.message : err));
+      } finally {
+        if (e && e.target) { e.target.textContent = '\u26A1 Trigger Hot Checkpoint'; e.target.disabled = false; }
+      }
     }
 
     // 21. Regulatory Compliance, SEBI WORM Audit & FIX Drop-Copy (M29)
@@ -4155,7 +4165,7 @@
 
           const auditCont = document.getElementById('compliance-audit-container');
           if (auditCont && audit.recent_entries) {
-            let html = '<table><thead><tr><th>Seq</th><th>Event</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Hash</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table><thead><tr><th>Seq</th><th>Event</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Hash</th></tr></thead><tbody>';
             for (const r of audit.recent_entries) {
               html += '<tr><td><code>' + r.sequence_num + '</code></td>' +
                 '<td><strong>' + r.event_type + '</strong></td>' +
@@ -4165,7 +4175,7 @@
                 '<td>₹' + r.price + '</td>' +
                 '<td><code style="font-size:0.7rem;">' + r.entry_hash.substring(0, 10) + '...</code></td></tr>';
             }
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             auditCont.safeContent = html;
           }
         }
@@ -4176,7 +4186,7 @@
 
           const fixCont = document.getElementById('compliance-dropcopy-container');
           if (fixCont && fix.recent_messages) {
-            let html = '<table><thead><tr><th>Seq</th><th>ClOrdID</th><th>Status</th><th>Symbol</th><th>Qty</th><th>Wire Sample</th></tr></thead><tbody>';
+            let html = '<div class="table-container"><table><thead><tr><th>Seq</th><th>ClOrdID</th><th>Status</th><th>Symbol</th><th>Qty</th><th>Wire Sample</th></tr></thead><tbody>';
             for (const m of fix.recent_messages) {
               html += '<tr><td><code>' + m.msg_seq_num + '</code></td>' +
                 '<td><code style="font-size:0.75rem;">' + m.cl_ord_id + '</code></td>' +
@@ -4185,7 +4195,7 @@
                 '<td>' + m.order_qty + '</td>' +
                 '<td><code style="font-size:0.65rem;" title="' + m.printable_fix + '">' + m.printable_fix.substring(0, 25) + '...</code></td></tr>';
             }
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             fixCont.safeContent = html;
           }
         }
@@ -4286,8 +4296,7 @@
     async function triggerPreFlightAudit(e) {
       if (e && e.target) { e.target.textContent = 'Auditing...'; e.target.disabled = true; }
       try {
-        const r = await fetch(apiUrl('/system/preflight/run'), {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson('/system/preflight/run');
         alert('Pre-Flight Audit Complete!\n\nVerdict: ' + d.overall_decision +
           '\nPassed: ' + d.passed_count + ' / ' + d.checks.length +
           '\nWarnings: ' + d.warning_count +
@@ -4295,16 +4304,16 @@
           '\nTotal Latency: ' + d.total_latency_ms.toFixed(2) + ' ms');
         await refreshPreFlightStatus(null);
       } catch(err) {
-        alert('Pre-flight run failed: ' + err);
+        alert('Pre-flight run failed: ' + (err && err.message ? err.message : err));
+      } finally {
+        if (e && e.target) { e.target.textContent = '\u26A1 Run Pre-Flight Audit'; e.target.disabled = false; }
       }
-      if (e && e.target) { e.target.textContent = '\u26A1 Run Pre-Flight Audit'; e.target.disabled = false; }
     }
 
     async function exitPositionAsap(symbol) {
       if (!confirm(`Are you sure you want to sell ${symbol} autonomously ASAP to free wallet capital for the next trade?`)) return;
       try {
-        const r = await fetch(apiUrl(`/positions/${encodeURIComponent(symbol)}/exit`), {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson(`/positions/${encodeURIComponent(symbol)}/exit`);
         if (d.status === 'SUCCESS') {
           alert(`✅ Position for ${symbol} closed autonomously!\nExit Price: ₹${d.exit_price}\nRealized P&L: ₹${d.realized_pnl_inr}\nUpdated Wallet Balance: ₹${d.new_cash_balance_inr}\n\nWallet is now freed for the next trade!`);
           await refreshAllData();
@@ -4312,15 +4321,14 @@
           alert(`⚠️ Notice: ${d.message || d.status}`);
         }
       } catch(err) {
-        alert('Exit failed: ' + err);
+        alert('Exit failed: ' + (err && err.message ? err.message : err));
       }
     }
 
     async function exitAllPositionsAsap() {
       if (!confirm('Are you sure you want to autonomously close ALL open positions right now and free all margin?')) return;
       try {
-        const r = await fetch(apiUrl('/positions/exit-all'), {method: 'POST', headers: _getApiHeaders()});
-        const d = await r.json();
+        const d = await postJson('/positions/exit-all');
         if (d.status === 'SUCCESS') {
           alert(`✅ Closed ${d.total_closed} position(s) autonomously!\nAvailable Wallet Cash: ₹${d.available_cash_inr}\n\nAll funds are freed and ready for the next trade!`);
           await refreshAllData();
@@ -4328,7 +4336,7 @@
           alert(`⚠️ Result: ${JSON.stringify(d)}`);
         }
       } catch(err) {
-        alert('Close all failed: ' + err);
+        alert('Close all failed: ' + (err && err.message ? err.message : err));
       }
     }
 

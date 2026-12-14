@@ -2,18 +2,14 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 from decimal import Decimal
-import json
 import logging
 import os
 import re
-import threading
 from typing import Any
 import httpx
 
-from app.core.clock import to_ist
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
+from app.core.execution_guard import assert_safe_execution_mode
 
 logger = logging.getLogger(__name__)
 

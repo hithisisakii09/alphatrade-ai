@@ -8,19 +8,21 @@ Institutional Invariants:
 5. Strict fail-closed paper mode execution enforcement via assert_paper_mode().
 """
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import json
 import logging
 import os
+import tempfile
+import threading
 import time
 from typing import Any
 import uuid
 
-from app.core.execution_guard import assert_paper_mode, assert_safe_execution_mode
-from app.core.money import round_price, to_decimal
+from app.core.execution_guard import assert_safe_execution_mode
+from app.core.money import to_decimal
 
 logger = logging.getLogger("DisasterRecovery")
 
@@ -101,6 +103,7 @@ class HotStateSnapshotManager:
     self.last_snapshot_time: float = time.time()
     self.total_snapshots_created: int = 0
     self.last_rehydration_report: RehydrationReport | None = None
+    self._lock = threading.Lock()
 
   def _calculate_payload_hash(self, payload: dict[str, Any]) -> str:
     """Computes SHA-256 hash of canonical JSON string excluding the checksum field."""
@@ -167,14 +170,32 @@ class HotStateSnapshotManager:
     checksum = self._calculate_payload_hash(raw_payload)
     raw_payload["sha256_checksum"] = checksum
 
-    # Atomic write pattern: write to tmp file, then atomic rename
-    tmp_path = f"{self.latest_snapshot_path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-      json.dump(raw_payload, f, indent=2)
-
-    os.replace(tmp_path, self.latest_snapshot_path)
-    self.last_snapshot_time = time.time()
-    self.total_snapshots_created += 1
+    # Atomic write pattern: write + fsync to NamedTemporaryFile, then atomic rename
+    with self._lock:
+      tmp_path = None
+      try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=self.snapshot_dir,
+            prefix="hot_state_",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+          tmp_path = f.name
+          json.dump(raw_payload, f, indent=2)
+          f.flush()
+          os.fsync(f.fileno())
+        os.replace(tmp_path, self.latest_snapshot_path)
+      except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+          try:
+            os.remove(tmp_path)
+          except OSError:
+            pass
+        raise
+      self.last_snapshot_time = time.time()
+      self.total_snapshots_created += 1
 
     snapshot = StateSnapshot.from_dict(raw_payload)
     logger.info("HotStateSnapshot created: %s (SHA-256: %s)", snap_id, checksum[:12])
@@ -186,8 +207,14 @@ class HotStateSnapshotManager:
     if not os.path.exists(self.latest_snapshot_path):
       return None
 
-    with open(self.latest_snapshot_path, "r", encoding="utf-8") as f:
-      payload = json.load(f)
+    try:
+      with open(self.latest_snapshot_path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    except (json.JSONDecodeError, ValueError, TypeError, OSError) as exc:
+      raise SnapshotIntegrityError(f"Corrupt or unreadable snapshot file: {exc}") from exc
+
+    if not isinstance(payload, dict):
+      raise SnapshotIntegrityError("Snapshot payload must be a JSON object.")
 
     # Cryptographic integrity check
     recorded_checksum = payload.get("sha256_checksum", "")
@@ -195,10 +222,13 @@ class HotStateSnapshotManager:
 
     if recorded_checksum != computed_checksum:
       raise SnapshotIntegrityError(
-          f"Snapshot integrity violation! Recorded: {recorded_checksum[:12]}, Computed: {computed_checksum[:12]}"
+          f"Snapshot integrity violation! Recorded: {str(recorded_checksum)[:12]}, Computed: {computed_checksum[:12]}"
       )
 
-    return StateSnapshot.from_dict(payload)
+    try:
+      return StateSnapshot.from_dict(payload)
+    except (KeyError, ValueError, TypeError) as exc:
+      raise SnapshotIntegrityError(f"Invalid snapshot schema: {exc}") from exc
 
   def rehydrate_system_state(
       self,
@@ -210,13 +240,14 @@ class HotStateSnapshotManager:
     t0 = time.time()
     snapshot = self.load_latest_snapshot()
 
-    if not snapshot:
+    if not snapshot or (expected_session_date is not None and snapshot.session_date != expected_session_date):
+      status_label = "STALE_SNAPSHOT_REJECTED" if snapshot else "HEALTHY"
       report = RehydrationReport(
           rehydration_id=f"REHYD_NONE_{uuid.uuid4().hex[:6]}",
-          snapshot_id="NONE",
+          snapshot_id=snapshot.snapshot_id if snapshot else "NONE",
           positions_restored=0,
           algos_rearmed=0,
-          reconciliation_status="HEALTHY",
+          reconciliation_status=status_label,
           latency_ms=(time.time() - t0) * 1000.0,
           timestamp_utc=datetime.now(timezone.utc),
       )
@@ -229,13 +260,19 @@ class HotStateSnapshotManager:
 
     # If an M24 RealTimeShadowReconciler is supplied, audit broker parity post-rehydration
     if reconciler:
-      internal_map = {
-          p["symbol"]: (p["quantity"], to_decimal(p["entry_price"]))
-          for p in snapshot.open_positions
-      }
+      internal_map: dict[str, tuple[int, Decimal]] = {}
+      for p in snapshot.open_positions:
+        sym = p["symbol"]
+        qty = int(p["quantity"])
+        px = to_decimal(p["entry_price"])
+        if sym in internal_map:
+          prev_qty, _ = internal_map[sym]
+          internal_map[sym] = (prev_qty + qty, px)
+        else:
+          internal_map[sym] = (qty, px)
       internal_margin = sum(
-          (to_decimal(p["quantity"]) * to_decimal(p["entry_price"]) * Decimal("0.20"))
-          for p in snapshot.open_positions
+          ((to_decimal(p["quantity"]) * to_decimal(p["entry_price"]) * Decimal("0.20")) for p in snapshot.open_positions),
+          Decimal("0.00"),
       )
       recon_report = reconciler.reconcile(
           explicit_internal_positions=internal_map,
@@ -261,7 +298,7 @@ class HotStateSnapshotManager:
     """Returns disaster recovery diagnostics and snapshot health."""
     assert_safe_execution_mode()
     snapshot_exists = os.path.exists(self.latest_snapshot_path)
-    snapshot_age_sec = (time.time() - self.last_snapshot_time) if snapshot_exists else 0.0
+    snapshot_age_sec = (time.time() - os.path.getmtime(self.latest_snapshot_path)) if snapshot_exists else 0.0
 
     return {
         "snapshot_exists": snapshot_exists,
