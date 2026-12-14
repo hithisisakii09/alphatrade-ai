@@ -6,6 +6,7 @@ from decimal import Decimal
 import hashlib
 import hmac
 import logging
+import math
 import os
 import struct
 import threading
@@ -14,7 +15,11 @@ from typing import Protocol
 import httpx
 
 from app.core.clock import IST, to_ist
-from app.core.execution_guard import assert_safe_execution_mode
+from app.core.execution_guard import (
+    assert_paper_mode,
+    assert_safe_execution_mode,
+    is_live_mode_authorized,
+)
 from app.data.models import CandleBar
 
 logger = logging.getLogger(__name__)
@@ -505,6 +510,138 @@ class LocalCsvDataProvider:
     return bars
 
 
+class YahooFinanceDataProvider:
+  """Dependency-free Yahoo Finance v8 chart API provider for PAPER cloud mode only."""
+
+  provider_name = "YFINANCE"
+  BASE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
+  SYMBOL_MAP: dict[str, str] = {
+      "NIFTY": "^NSEI",
+      "NIFTY50": "^NSEI",
+      "BANKNIFTY": "^NSEBANK",
+  }
+
+  def __init__(self, timeout_sec: float = 10.0, min_interval_sec: float = 0.25):
+    assert_paper_mode()
+    self.timeout_sec = timeout_sec
+    self._rate_limiter = _RateLimiter(min_interval_sec=min_interval_sec)
+
+  @classmethod
+  def to_yahoo_symbol(cls, symbol: str) -> str:
+    sym = symbol.strip().upper()
+    if sym in cls.SYMBOL_MAP:
+      return cls.SYMBOL_MAP[sym]
+    if sym.startswith("^") or sym.endswith((".NS", ".BO")):
+      return sym
+    return f"{sym}.NS"
+
+  @staticmethod
+  def parse_chart_response(
+      symbol: str,
+      payload: dict,
+      start_utc: datetime,
+      end_utc: datetime,
+  ) -> list[CandleBar]:
+    chart = payload.get("chart") or {}
+    if chart.get("error"):
+      raise ProviderDataError(f"Yahoo Finance API error for {symbol}: {chart['error']}")
+    results = chart.get("result") or []
+    if not results:
+      return []
+    entry = results[0] or {}
+    timestamps = entry.get("timestamp") or []
+    quotes = (entry.get("indicators") or {}).get("quote") or []
+    if not timestamps or not quotes:
+      return []
+    quote = quotes[0] or {}
+    opens = quote.get("open") or []
+    highs = quote.get("high") or []
+    lows = quote.get("low") or []
+    closes = quote.get("close") or []
+    volumes = quote.get("volume") or []
+
+    bars: list[CandleBar] = []
+    for idx, ts_raw in enumerate(timestamps):
+      if ts_raw is None:
+        continue
+      try:
+        o = opens[idx] if idx < len(opens) else None
+        h = highs[idx] if idx < len(highs) else None
+        l_val = lows[idx] if idx < len(lows) else None
+        c = closes[idx] if idx < len(closes) else None
+        v = volumes[idx] if idx < len(volumes) else 0
+        if any(x is None for x in (o, h, l_val, c)):
+          continue
+        if not all(math.isfinite(float(x)) for x in (o, h, l_val, c)):
+          continue
+        ts = datetime.fromtimestamp(int(ts_raw), tz=timezone.utc)
+        if not (start_utc <= ts <= end_utc):
+          continue
+        vol_int = int(v) if (v is not None and math.isfinite(float(v)) and float(v) >= 0) else 0
+        bars.append(
+            CandleBar(
+                symbol=symbol,
+                interval_minutes=1,
+                timestamp_utc=ts,
+                open=Decimal(str(o)),
+                high=Decimal(str(h)),
+                low=Decimal(str(l_val)),
+                close=Decimal(str(c)),
+                volume=vol_int,
+                source="YFINANCE",
+            )
+        )
+      except (TypeError, ValueError):
+        continue
+
+    bars.sort(key=lambda b: b.timestamp_utc)
+    return bars
+
+  def fetch_1m_candles(
+      self,
+      symbol: str,
+      start_utc: datetime,
+      end_utc: datetime,
+  ) -> list[CandleBar]:
+    assert_paper_mode()
+    if is_live_mode_authorized():
+      raise ProviderAuthenticationError("YahooFinanceDataProvider is forbidden in LIVE_CASH mode.")
+
+    yahoo_sym = self.to_yahoo_symbol(symbol)
+    url = f"{self.BASE_URL}/{yahoo_sym}"
+    params = {"interval": "1m", "range": "1d"}
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json",
+    }
+
+    self._rate_limiter.wait()
+    try:
+      with httpx.Client(timeout=self.timeout_sec) as client:
+        resp = client.get(url, params=params, headers=headers)
+      if resp.status_code == 429:
+        logger.warning("Yahoo Finance rate limited (429) for %s (%s)", symbol, yahoo_sym)
+        raise ProviderDataError(f"Yahoo Finance rate limit (429) for {symbol}")
+      if resp.status_code != 200:
+        logger.warning(
+            "Yahoo Finance HTTP %s for %s (%s): %s",
+            resp.status_code,
+            symbol,
+            yahoo_sym,
+            resp.text[:200],
+        )
+        raise ProviderDataError(f"Yahoo Finance HTTP {resp.status_code} for {symbol}")
+      payload = resp.json()
+    except httpx.HTTPError as exc:
+      logger.warning("Yahoo Finance request failed for %s (%s): %s", symbol, yahoo_sym, exc)
+      raise ProviderDataError(f"Yahoo Finance network error for {symbol}: {exc}") from exc
+
+    return self.parse_chart_response(symbol, payload, start_utc, end_utc)
+
+
 def get_data_provider(provider_name: str | None = None) -> MarketDataProvider:
   name = (provider_name or os.environ.get("ALPHATRADE_DATA_PROVIDER", "ANGEL_SMARTAPI")).upper()
   if name == "ANGEL_SMARTAPI":
@@ -515,5 +652,7 @@ def get_data_provider(provider_name: str | None = None) -> MarketDataProvider:
     return UpstoxV3DataProvider()
   elif name == "LOCAL_CSV":
     return LocalCsvDataProvider()
+  elif name == "YFINANCE":
+    return YahooFinanceDataProvider()
   else:
     raise ValueError(f"Unknown market data provider: {provider_name}")

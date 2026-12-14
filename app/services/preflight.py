@@ -150,6 +150,12 @@ class PreFlightReadinessEngine:
   def _audit_broker_credentials_and_totp(self) -> PreFlightCheckItem:
     t0 = time.time()
     try:
+      provider = os.environ.get("ALPHATRADE_DATA_PROVIDER", "ANGEL_SMARTAPI").strip().upper()
+      if provider in ("YFINANCE", "LOCAL_CSV"):
+        if is_live_mode_authorized():
+          return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.FAILED, (time.time() - t0) * 1000, f"LIVE mode authorized but non-broker data provider {provider} is forbidden in LIVE_CASH", True)
+        return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.PASSED, (time.time() - t0) * 1000, f"Paper mode active with credential-free {provider} data provider", False)
+
       has_key = bool(os.environ.get("ANGEL_API_KEY"))
       has_client = bool(os.environ.get("ANGEL_CLIENT_ID"))
       has_pin = bool(os.environ.get("ANGEL_PIN"))

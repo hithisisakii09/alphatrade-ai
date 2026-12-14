@@ -97,7 +97,7 @@ class AppConfig(BaseModel):
   database_url: str = Field(default="sqlite:///./alphatrade_v2.db")
   active_risk_profile: str = Field(default="STANDARD_RESEARCH_100K")
   active_cost_profile: str = Field(default="PERCENTAGE_CAPPED_DEFAULT")
-  data_provider: str = Field(default="FYERS_V3")
+  data_provider: str = Field(default="ANGEL_SMARTAPI")
   strategy: StrategyConfigModel
   costs: dict[str, CostProfileConfig]
   cost_version: str
@@ -154,7 +154,7 @@ def load_app_config(
       database_url=database_url or os.environ.get("ALPHATRADE_DATABASE_URL", "sqlite:///./alphatrade_v2.db"),
       active_risk_profile=active_profile,
       active_cost_profile=cost_profile_name or "PERCENTAGE_CAPPED_DEFAULT",
-      data_provider=os.environ.get("ALPHATRADE_DATA_PROVIDER", "FYERS_V3"),
+      data_provider=os.environ.get("ALPHATRADE_DATA_PROVIDER", "ANGEL_SMARTAPI"),
       strategy=StrategyConfigModel(**strat_raw),
       costs={k: CostProfileConfig(**v) for k, v in cost_raw["profiles"].items()},
       cost_version=cost_raw["version"],
