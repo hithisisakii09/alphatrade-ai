@@ -45,6 +45,8 @@ class RiskProfileConfig(BaseModel):
   require_two_day_high_breakout: bool | None = Field(default=None)
   require_vwap_volatility_cap: bool | None = Field(default=None)
   max_vwap_std_multiplier: Decimal | None = Field(default=None)
+  exclude_midday_chop: bool = Field(default=False)
+  max_fee_to_notional_pct: Decimal | None = Field(default=None)
 
 
 class StrategyConfigModel(BaseModel):

@@ -213,6 +213,7 @@ class AngelOptionChainResolver:
       client: Any = None,
       headers: dict | None = None,
       spot_price: Decimal | None = None,
+      prefer_high_delta: bool = False,
   ) -> tuple[OptionContract | None, Decimal]:
     """Finds an OTM option contract whose lot cost is strictly within max_budget_inr using live quotes."""
     self._ensure_loaded()
@@ -253,6 +254,8 @@ class AngelOptionChainResolver:
       if premium.is_finite() and premium > 0 and premium * contract.lotsize <= max_budget_inr:
         valid.append((contract, premium))
     if valid:
+      if prefer_high_delta or max_budget_inr >= Decimal("20000.00"):
+        return min(valid, key=lambda pair: abs(pair[0].strike - spot_price))
       return min(valid, key=lambda pair: abs(pair[1] - target_premium_inr))
     return None, Decimal("0.00")
 

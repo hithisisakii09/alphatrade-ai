@@ -47,6 +47,7 @@ from app.market.indicators import (
 )
 from app.portfolio.ledger import PortfolioLedger
 from app.market.regime import VolatilityRegimeClassifier
+from app.services.capital_router import CapitalTierRouter
 from app.reporting.reports import generate_daily_report
 from app.risk.engine import RiskEngine
 from app.risk.var import PortfolioVaREngine
@@ -212,7 +213,13 @@ class ScheduledDailyRunner:
         registry=self.registry,
         var_engine=self.var_engine,
     )
-    self.strategy_engine = ORBStrategyEngine(self.config.strategy, self.registry)
+    self.strategy_engine = ORBStrategyEngine(
+        self.config.strategy,
+        self.registry,
+        exclude_midday_chop=bool(getattr(self.risk_profile, "exclude_midday_chop", False)),
+    )
+    self.capital_router = CapitalTierRouter()
+    self._protective_slm_orders: dict[str, str] = {}
     self.validator = CandleIngestionValidator()
     # NANO_5K profile targets low-price NSE stocks affordable with ₹5,000 capital.
     # Stocks selected are typically priced below ₹300/share allowing 10–25 shares
@@ -525,6 +532,17 @@ class ScheduledDailyRunner:
             )
         except Exception as e:
           logger.warning(f"Could not sync RMS margin at market open: {e}")
+
+      # Lock daily capital tier once at market open (09:10 IST)
+      tier_cash = ledger.get_cash_balance()
+      if is_live_mode_authorized() and self.live_gateway:
+        try:
+          margins_for_tier = self.live_gateway.get_margins()
+          if margins_for_tier.available_cash > Decimal("0.00"):
+            tier_cash = margins_for_tier.available_cash
+        except Exception as e:
+          logger.debug("Using ledger cash for capital tier lock (RMS unavailable): %s", e)
+      self.capital_router.evaluate_and_lock(tier_cash, now_utc=ts)
 
       # Execute pending zero-lookahead next-open ETF actions (trailing stop exits / rebalances)
       if self.pending_etf_action:
@@ -858,15 +876,19 @@ class ScheduledDailyRunner:
                 or open_pos.highest_price_since_entry != eval_res.highest_price_since_entry
                 or open_pos.current_stop_price != eval_res.current_stop_price
             ):
+              stop_changed = open_pos.current_stop_price != eval_res.current_stop_price
               open_pos.trailing_activated = eval_res.trailing_activated
               open_pos.highest_price_since_entry = eval_res.highest_price_since_entry
               open_pos.current_stop_price = eval_res.current_stop_price
               db.flush()
+              if stop_changed and is_live_mode_authorized() and self.live_gateway:
+                self._replace_protective_slm(sym, open_pos.quantity, eval_res.current_stop_price, latest_bar.timestamp_utc)
 
             # Execute exit if stop triggered (broker-first in LIVE mode)
             if eval_res.should_exit and eval_res.trigger_price is not None:
               exit_idem_key = f"LIVE_EXIT_{open_pos.position_id}_{latest_bar.timestamp_utc.strftime('%H%M%S')}"
               if is_live_mode_authorized() and self.live_gateway:
+                self._cancel_protective_slm(sym)
                 try:
                   live_exit_req = BrokerOrderRequest(
                       symbol=sym,
@@ -1108,11 +1130,12 @@ class ScheduledDailyRunner:
                         "symbol": sym,
                         "fill_price": str(fill.fill_price),
                     })
-                    if is_live_mode_authorized():
+                    if is_live_mode_authorized() and self.live_gateway:
                       logger.info(
                           f"Internal ledger updated for LIVE position: {sym} "
                           f"qty={fill.quantity} @ {fill.fill_price}"
                       )
+                      self._place_protective_slm(sym, fill.quantity, risk_dec.initial_stop_price, latest_bar.timestamp_utc)
                 else:
                   trade_sig.status = f"REJECTED_{risk_dec.reason_code}"
                 db.commit()
@@ -1298,6 +1321,57 @@ class ScheduledDailyRunner:
           expiry=expiry,
       )
 
+  def _place_protective_slm(self, symbol: str, quantity: int, stop_price: Decimal, ts: datetime) -> None:
+    if not self.live_gateway or quantity <= 0:
+      return
+    try:
+      slm_req = BrokerOrderRequest(
+          symbol=symbol,
+          side="SELL",
+          quantity=quantity,
+          order_type="SL-M",
+          trigger_price=stop_price,
+          product_type="MIS",
+          idempotency_key=f"LIVE_SLM_{symbol}_{ts.strftime('%H%M%S')}",
+      )
+      resp = self.live_gateway.place_order(slm_req)
+      if resp.status in ("ACCEPTED", "FILLED") and resp.broker_order_id:
+        self._protective_slm_orders[symbol] = resp.broker_order_id
+        logger.info("Placed protective SL-M for %s qty=%d trigger=%s id=%s", symbol, quantity, stop_price, resp.broker_order_id)
+    except Exception as exc:
+      logger.warning("Failed to place protective SL-M for %s: %s", symbol, exc)
+
+  def _cancel_protective_slm(self, symbol: str) -> None:
+    slm_id = self._protective_slm_orders.pop(symbol, None)
+    if slm_id and self.live_gateway and hasattr(self.live_gateway, "cancel_order"):
+      try:
+        self.live_gateway.cancel_order(slm_id)
+      except Exception as exc:
+        logger.warning("Failed to cancel protective SL-M %s for %s: %s", slm_id, symbol, exc)
+
+  def _replace_protective_slm(self, symbol: str, quantity: int, stop_price: Decimal, ts: datetime) -> None:
+    self._cancel_protective_slm(symbol)
+    self._place_protective_slm(symbol, quantity, stop_price, ts)
+
+  @staticmethod
+  def _compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float:
+    if len(nifty_bars) < 2:
+      return 1.0
+    prior = nifty_bars[:-1]
+    latest = nifty_bars[-1]
+    vols = [b.volume for b in prior if b.volume > 0]
+    if vols and latest.volume > 0:
+      avg_vol = sum(vols) / len(vols)
+      if avg_vol > 0:
+        return round(latest.volume / avg_vol, 4)
+    ranges = [float(b.high - b.low) for b in prior if b.high > b.low]
+    latest_range = float(latest.high - latest.low)
+    if ranges and latest_range > 0:
+      avg_range = sum(ranges) / len(ranges)
+      if avg_range > 0:
+        return max(1.20, round(latest_range / avg_range, 4))
+    return 1.20
+
   def _job_options_tick_locked(
       self,
       now_utc: datetime | None = None,
@@ -1455,11 +1529,32 @@ class ScheduledDailyRunner:
       return {"status": "ORB_FORMING"}
 
     latest = nifty_bars[-1]
+    nifty_rvol = self._compute_nifty_rvol(nifty_bars)
+    regime_label: str | None = None
+    if len(nifty_bars) >= 20:
+      clf_pre = VolatilityRegimeClassifier(min_bars=20, max_iter=30)
+      clf_pre.fit(
+          closes=[float(b.close) for b in nifty_bars],
+          highs=[float(b.high) for b in nifty_bars],
+          lows=[float(b.low) for b in nifty_bars],
+      )
+      if clf_pre.is_trained:
+        regime_label = clf_pre.predict_current().regime.value
+
+    nearest_exp = expiry or (
+        self.options_resolver.get_nearest_expiry("NIFTY")
+        if hasattr(self.options_resolver, "get_nearest_expiry")
+        else None
+    )
+    is_expiry_day = bool(nearest_exp and nearest_exp.upper() == dt_ist.strftime("%d%b%Y").upper())
+
     order_req = self.options_engine.evaluate_breakout(
         current_spot_price=latest.close,
         current_candle_close=latest.close,
-        current_rvol=1.35,
+        current_rvol=nifty_rvol,
         current_time_utc=ts,
+        regime_label=regime_label,
+        is_expiry_day=is_expiry_day,
     )
     if order_req is None:
       return {
@@ -2079,6 +2174,63 @@ class ScheduledDailyRunner:
 
       elif action_type == "REBALANCE_WEIGHT":
         tgt_weight = to_decimal(self.pending_etf_action["target_weight"])
+        rebal_sym = self.pending_etf_action.get("symbol") or self.etf_strategy.current_symbol
+        if rebal_sym:
+          open_etf = next((p for p in ledger.get_open_positions() if p.symbol == rebal_sym), None)
+          cur_qty = open_etf.quantity if open_etf else 0
+          px = open_prices.get(rebal_sym) if open_prices else None
+          if px is None:
+            px = self.candle_cache.get_latest_price(rebal_sym) or (
+                to_decimal(open_etf.entry_price) if open_etf else Decimal("200.00")
+            )
+          total_eq = ledger.get_cash_balance() + (Decimal(cur_qty) * px)
+          target_qty = int((total_eq * tgt_weight * Decimal("0.99")) // px) if px > Decimal("0") else cur_qty
+          delta_qty = target_qty - cur_qty
+          etf_gw = (
+              self.live_gateway
+              if (is_live_mode_authorized() and self.live_gateway and getattr(self.live_gateway, "connected", False))
+              else self.etf_paper_gateway
+          )
+          if delta_qty > 0:
+            buy_idem = f"ETF_REBAL_BUY_{rebal_sym}_{dt_ist.strftime('%H%M%S')}"
+            gw_resp = etf_gw.place_order(BrokerOrderRequest(
+                symbol=rebal_sym, side="BUY", quantity=delta_qty, price=px,
+                order_type="MARKET", product_type="CNC", idempotency_key=buy_idem,
+            ))
+            if etf_gw is not self.live_gateway or gw_resp.status in ("ACCEPTED", "FILLED"):
+              ord_rec, _ = broker.submit_order(
+                  idempotency_key=buy_idem, symbol=rebal_sym, session_date=s_date,
+                  side="BUY", quantity=delta_qty, reference_price=px, timestamp_utc=ts,
+              )
+              ord_rec.reason = "MONTHLY_REBALANCE_WEIGHT_INCREASE"
+              fill = broker.execute_fill_on_bar(ord_rec, bar_open_price=px, timestamp_utc=ts)
+              if fill:
+                executed_fills.append({
+                    "order_id": ord_rec.order_id, "broker_order_id": gw_resp.broker_order_id,
+                    "symbol": rebal_sym, "side": "BUY", "quantity": delta_qty,
+                    "fill_price": str(fill.fill_price), "reason": ord_rec.reason,
+                })
+          elif delta_qty < 0 and open_etf is not None:
+            sell_qty = min(abs(delta_qty), cur_qty)
+            if sell_qty > 0:
+              sell_idem = f"ETF_REBAL_SELL_{rebal_sym}_{dt_ist.strftime('%H%M%S')}"
+              gw_resp = etf_gw.place_order(BrokerOrderRequest(
+                  symbol=rebal_sym, side="SELL", quantity=sell_qty, price=px,
+                  order_type="MARKET", product_type="CNC", idempotency_key=sell_idem,
+              ))
+              if etf_gw is not self.live_gateway or gw_resp.status in ("ACCEPTED", "FILLED"):
+                ord_rec, _ = broker.submit_order(
+                    idempotency_key=sell_idem, symbol=rebal_sym, session_date=s_date,
+                    side="SELL", quantity=sell_qty, reference_price=px, timestamp_utc=ts,
+                )
+                ord_rec.reason = "MONTHLY_REBALANCE_WEIGHT_DECREASE"
+                fill = broker.execute_fill_on_bar(ord_rec, bar_open_price=px, timestamp_utc=ts)
+                if fill:
+                  executed_fills.append({
+                      "order_id": ord_rec.order_id, "broker_order_id": gw_resp.broker_order_id,
+                      "symbol": rebal_sym, "side": "SELL", "quantity": sell_qty,
+                      "fill_price": str(fill.fill_price), "reason": ord_rec.reason,
+                  })
         self.etf_strategy.current_weight = tgt_weight
         self.etf_strategy.cash_weight = Decimal("1.00") - tgt_weight
 

@@ -142,10 +142,16 @@ def trigger_runner_tick(symbols: str | None = None):
 @router.get("/runner/status", dependencies=[Depends(require_api_key)])
 def get_runner_status():
   has_poller = any(j["id"] == "nse_intraday_tick" for j in _daily_runner.get_jobs_summary())
+  active_tier = (
+      _daily_runner.capital_router.get_active_tier()
+      if hasattr(_daily_runner, "capital_router") and _daily_runner.capital_router is not None
+      else None
+  )
   return {
       "is_running": _daily_runner.is_running,
       "poller_enabled": has_poller,
       "scheduler_timezone": "Asia/Kolkata",
+      "capital_tier": active_tier.to_dict() if active_tier is not None else None,
       "jobs_count": len(_daily_runner.get_jobs_summary()),
       "jobs": _daily_runner.get_jobs_summary(),
       "telemetry": _daily_runner.get_telemetry_summary(),

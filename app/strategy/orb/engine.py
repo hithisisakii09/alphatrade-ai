@@ -35,10 +35,11 @@ class ORBSignalEvaluation:
 class ORBStrategyEngine:
   """Evaluates 5-minute closes against the 15-minute Opening Range and market/eligibility filters."""
 
-  def __init__(self, config: StrategyConfigModel, registry: InstrumentRegistry):
+  def __init__(self, config: StrategyConfigModel, registry: InstrumentRegistry, exclude_midday_chop: bool = False):
     self.config = config
     self.registry = registry
     self.cutoff_time = time.fromisoformat(config.entry_cutoff_ist)
+    self.exclude_midday_chop = exclude_midday_chop
 
   def is_nifty_strongly_bearish(
       self,
@@ -62,6 +63,7 @@ class ORBStrategyEngine:
       prev_day_high: Decimal | None = None,
       vwap_std: Decimal | None = None,
       regime_state: RegimeState | None = None,
+      exclude_midday_chop: bool | None = None,
   ) -> ORBSignalEvaluation:
     dt_ist = to_ist(bar_5m.timestamp_utc)
     session_date = dt_ist.date().isoformat()
@@ -133,6 +135,24 @@ class ORBStrategyEngine:
           rvol=rvol,
           rejection_reason="PAST_ENTRY_CUTOFF_1430",
           explanation=f"Signal time {dt_ist.time()} is at or after 14:30 IST entry cutoff.",
+      )
+
+    # 3b. Optional mid-day chop exclusion (11:30 - 13:30 IST)
+    use_chop_filter = self.exclude_midday_chop if exclude_midday_chop is None else exclude_midday_chop
+    if use_chop_filter and time(11, 30) <= dt_ist.time() < time(13, 30):
+      return ORBSignalEvaluation(
+          symbol=sym,
+          session_date=session_date,
+          timestamp_utc=bar_5m.timestamp_utc,
+          triggered=False,
+          signal_id=None,
+          signal_price=bar_5m.close,
+          orb_high=orb_state.orb_high,
+          orb_low=orb_state.orb_low,
+          vwap=vwap,
+          rvol=rvol,
+          rejection_reason="MIDDAY_CHOP_EXCLUDED",
+          explanation=f"Signal time {dt_ist.time()} is inside 11:30-13:30 IST mid-day chop window.",
       )
 
     # 4. NIFTY 50 strongly bearish market regime filter
