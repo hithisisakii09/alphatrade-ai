@@ -796,7 +796,7 @@
         </div>
         <div style="display:flex; gap:8px; justify-content:space-between; align-items:center;">
           <button onclick="saveBrokerCredentials()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--green); color:#fff; border:none; cursor:pointer; font-weight:600;">Save Encrypted Vault</button>
-          <button onclick="closeAccountModal()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--muted); color:#fff; border:none; cursor:pointer;">Close</button>
+          <button onclick="closeAccountModal()" style="padding:0.55rem 0.95rem; border-radius:6px; background:var(--bg); color:var(--text); border:1px solid var(--border); cursor:pointer;">Close</button>
         </div>
 
         <details id="advanced-auth-details" style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid var(--border);">
@@ -3392,7 +3392,17 @@
       }
     }
 
+    function _requireAuthOrPrompt(event) {
+      if (_hasAuthCredentials()) return true;
+      if (event) {
+        showToast('Sign in required to run this action.', 'warn');
+        openAccountModal('auth');
+      }
+      return false;
+    }
+
     async function refreshVaRData(event) {
+      if (!_requireAuthOrPrompt(event)) return;
       const btn = event ? event.target : null;
       let orig = '';
       if (btn) {
@@ -3460,6 +3470,7 @@
     }
 
     async function refreshImpactData(event) {
+      if (!_requireAuthOrPrompt(event)) return;
       const btn = event ? event.target : null;
       let orig = '';
       if (btn) {
@@ -3817,6 +3828,7 @@
     }
 
     async function triggerBacktestRun(event) {
+      if (!_requireAuthOrPrompt(event)) return;
       const btn = event ? event.target : null;
       let orig = '';
       if (btn) {
@@ -3827,13 +3839,17 @@
       try {
         const res = await postJson('/backtest/run', undefined, 60000);
         if (res.status === 'SUCCESS') {
-          alert(`Simulation Completed Successfully!\nRun ID: ${res.run_id}\nTotal Trades: ${res.total_trades}\nWin Rate: ${Number(res.win_rate_pct).toFixed(1)}%\nProfit Factor: ${res.profit_factor}\nNet Exp: ₹${Number(res.net_expectancy_inr).toFixed(2)} (${res.net_expectancy_r} R)\nClassification: ${res.evidence_classification}`);
+          showToast(`Backtest ${res.run_id}: ${res.total_trades} trades, WR ${Number(res.win_rate_pct).toFixed(1)}%, PF ${res.profit_factor}`, 'ok');
         } else {
-          alert('Backtest completed: ' + JSON.stringify(res));
+          showToast('Backtest completed: ' + (res.status || 'OK'), 'ok');
         }
         await refreshAllData();
       } catch (e) {
-        alert('Backtest error: ' + e.message);
+        const msg = e && e.message ? e.message : 'Backtest failed';
+        showToast('Backtest error: ' + msg, 'error');
+        if (/401|Authentication required/i.test(msg)) {
+          openAccountModal('auth');
+        }
       } finally {
         if (btn) {
           btn.textContent = orig;
@@ -4107,6 +4123,7 @@
     }
 
     async function refreshStreamingData(event) {
+      if (!_requireAuthOrPrompt(event)) return;
       const btn = event ? event.target : null;
       let orig = '';
       if (btn) {
