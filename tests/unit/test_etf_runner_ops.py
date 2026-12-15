@@ -44,7 +44,7 @@ def test_ci_and_docker_compose_configurations():
   assert "jobs" in parsed_ci
   assert "docker" in parsed_ci["jobs"]
   docker_job = parsed_ci["jobs"]["docker"]
-  assert docker_job.get("needs") == ["test", "security"]
+  assert docker_job.get("needs") == ["test", "security", "ui_playwright"]
 
   # Docker compose check
   docker_compose_path = Path("docker-compose.yml")

@@ -23,6 +23,9 @@ dependencies = [
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
+markers = [
+    "ui: Playwright headless Chromium UI smoke tests",
+]
 
 # Enforce syntax and correctness defects without rewriting legacy formatting.
 [tool.ruff]

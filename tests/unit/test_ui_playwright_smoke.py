@@ -31,7 +31,6 @@ def _seed_smoke_db(db_url: str) -> None:
   _, SessionLocal = init_db(db_url)
   now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
   with SessionLocal() as db:
-    # Seed 50 1m candles for RELIANCE so price chart & HMM regime render
     base_px = Decimal("1250.00")
     for i in range(50):
       ts = now - timedelta(minutes=50 - i)
@@ -47,7 +46,6 @@ def _seed_smoke_db(db_url: str) -> None:
               volume=1500 + i * 25,
           )
       )
-    # Seed 3 portfolio snapshots
     for i in range(3):
       db.add(
           PortfolioSnapshotRecord(
@@ -61,7 +59,6 @@ def _seed_smoke_db(db_url: str) -> None:
               net_equity_inr=Decimal("5000.00") + Decimal(str(i * 15)),
           )
       )
-    # Seed 1 closed position for sector PnL chart
     db.add(
         PositionRecord(
             position_id="POS_SMOKE_1",
@@ -84,7 +81,6 @@ def _seed_smoke_db(db_url: str) -> None:
             closed_at_utc=now - timedelta(minutes=10),
         )
     )
-    # Seed 1 backtest run + trade
     db.add(
         BacktestRunRecord(
             run_id="BTR_SMOKE_01",
@@ -121,6 +117,7 @@ def _seed_smoke_db(db_url: str) -> None:
     db.commit()
 
 
+@pytest.mark.ui
 def test_ui_playwright_all_tabs_and_svgs(tmp_path):
   pw = pytest.importorskip("playwright.sync_api")
   db_path = tmp_path / "ui_smoke.db"
@@ -154,7 +151,13 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       pytest.fail("Uvicorn server failed to start for Playwright smoke test")
 
     with pw.sync_playwright() as p:
-      browser = p.chromium.launch(headless=True)
+      try:
+        browser = p.chromium.launch(headless=True)
+      except Exception as exc:
+        if os.getenv("CI") != "true":
+          pytest.skip(f"Playwright Chromium browser binary not installed locally: {exc}")
+        raise
+
       page = browser.new_page(viewport={"width": 1440, "height": 900})
 
       console_errors: list[str] = []
@@ -170,45 +173,59 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       )
 
       page.goto(f"{base_url}/dashboard", wait_until="domcontentloaded", timeout=20000)
-      page.evaluate("() => { openAccountModal('vault'); const d = document.getElementById('advanced-auth-details'); if (d) d.open = true; }")
-      page.fill("#key-input", api_key)
-      page.evaluate("() => saveApiKey()")
-      logged_in = True
-      page.wait_for_timeout(1500)
 
-      # Tab 1: Market Overview + Price Chart + Regime bars
+      # Real UI authentication via Broker Vault modal
+      page.click("#badge-account")
+      page.wait_for_selector("#account-modal", state="visible", timeout=5000)
+      page.click("#advanced-auth-details summary")
+      page.fill("#key-input", api_key)
+      page.click('button[onclick="saveApiKey()"]')
+      logged_in = True
+      page.wait_for_selector("#account-modal", state="hidden", timeout=5000)
+
+      # Tab 1: Market Overview + real refresh click + hover tooltip
       page.click(".tabs .tab-btn:nth-of-type(1)")
-      page.evaluate("async () => { await refreshMarketCandlesChart(null); await refreshRegimeData(null); }")
+      page.click('button[onclick="refreshRegimeData(event)"]')
       page.wait_for_selector("#market-price-svg > *", state="attached", timeout=10000)
       page.wait_for_selector("#regime-bars-svg > *", state="attached", timeout=10000)
+      mkt_box = page.locator("#market-price-svg").bounding_box()
+      assert mkt_box is not None and mkt_box["width"] > 0
+      page.mouse.move(mkt_box["x"] + mkt_box["width"] * 0.5, mkt_box["y"] + mkt_box["height"] * 0.5)
+      page.wait_for_selector("#market-chart-tooltip", state="visible", timeout=5000)
+      assert (page.text_content("#market-chart-tooltip") or "").strip() != ""
 
-      # Tab 2: Portfolio & Ledger
+      # Tab 2: Portfolio & Ledger + hover tooltip
       page.click(".tabs .tab-btn:nth-of-type(2)")
       page.wait_for_selector("#equity-svg > *", state="attached", timeout=10000)
+      eq_box = page.locator("#equity-svg").bounding_box()
+      assert eq_box is not None and eq_box["width"] > 0
+      page.mouse.move(eq_box["x"] + eq_box["width"] * 0.5, eq_box["y"] + eq_box["height"] * 0.5)
+      page.wait_for_selector("#equity-chart-tooltip", state="visible", timeout=5000)
+      assert (page.text_content("#equity-chart-tooltip") or "").strip() != ""
 
       # Tab 3: Orders & Fills
       page.click(".tabs .tab-btn:nth-of-type(3)")
       page.wait_for_selector("#sector-pnl-svg > *", state="attached", timeout=10000)
 
-      # Tab 4: Risk & Kill-Switch + Allocation & Stress
+      # Tab 4: Risk & Kill-Switch + real refresh click
       page.click(".tabs .tab-btn:nth-of-type(4)")
-      page.evaluate("async () => { await refreshAllocationAndStress(null); }")
+      page.click('button[onclick="refreshAllocationAndStress(event)"]')
       page.wait_for_selector("#risk-alloc-svg > *", state="attached", timeout=10000)
       page.wait_for_selector("#margin-stress-gauge-svg > *", state="attached", timeout=10000)
 
-      # Tab 5: Auto Scheduler + Tick Latency Sparkline
+      # Tab 5: Auto Scheduler
       page.click(".tabs .tab-btn:nth-of-type(5)")
-      page.evaluate("() => renderTickLatencySparkline([4.2, 5.1, 3.8])")
       page.wait_for_selector("#tick-latency-svg > *", state="attached", timeout=10000)
 
       # Tab 6: Backtest & Research
       page.click(".tabs .tab-btn:nth-of-type(6)")
-      page.evaluate("() => { const r = document.querySelector('#bt-runs-tbody tr'); if (r) r.click(); }")
+      page.wait_for_selector("#bt-runs-tbody tr", state="attached", timeout=10000)
+      page.click("#bt-runs-tbody tr")
       page.wait_for_selector("#bt-curve-svg > *", state="attached", timeout=10000)
 
       # Tab 7: F&O Options Engine
       page.click(".tabs .tab-btn:nth-of-type(7)")
-      page.wait_for_timeout(400)
+      page.wait_for_timeout(300)
 
       required_svgs = [
           "market-price-svg",
@@ -238,6 +255,15 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
           }""",
           required_svgs,
       )
+
+      # Mobile viewport (375x812) horizontal overflow check on Tabs 1 and 2
+      page.set_viewport_size({"width": 375, "height": 812})
+      for tab_idx in (1, 2):
+        page.click(f".tabs .tab-btn:nth-of-type({tab_idx})")
+        page.wait_for_timeout(300)
+        overflow = page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 2")
+        assert overflow, f"Horizontal overflow detected on mobile viewport (375x812) at Tab {tab_idx}"
+
       browser.close()
 
     assert page_errors == [], f"Page errors: {page_errors}"
