@@ -191,6 +191,7 @@
           const resp = await fetch(apiUrl('/system/execution-mode'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ..._getApiHeaders() },
+            credentials: 'include',
             body: JSON.stringify({ mode: 'PAPER' }),
           });
           if (resp.ok) {
@@ -224,6 +225,7 @@
         const resp = await fetch(apiUrl('/system/execution-mode'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ..._getApiHeaders() },
+          credentials: 'include',
           body: JSON.stringify({ mode: 'LIVE_CASH', confirmation: 'LIVE CASH' }),
         });
 
@@ -401,9 +403,11 @@
     async function syncCurrentUser() {
       const me = await fetchJson('/auth/me');
       if (me && me.email) {
+        window._sessionAuthed = true;
         updateAuthBadge(false);
         applyUserRoleConstraints(me);
       } else if (!getStoredApiKey()) {
+        window._sessionAuthed = false;
         updateAuthBadge(true);
         applyUserRoleConstraints(null);
       }
@@ -418,6 +422,7 @@
         const resp = await fetch(apiUrl(endpoint), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
           body: JSON.stringify({ email, password }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -431,8 +436,10 @@
           if (msgEl) msgEl.textContent = `Registered ${data.email} (${data.role}). Signing in...`;
           return submitAuthForm('login', true);
         }
-        if (data.access_token) {
-          sessionStorage.setItem('ALPHATRADE_JWT', data.access_token);
+        if (data.user) {
+          window._sessionAuthed = true;
+          sessionStorage.removeItem('ALPHATRADE_JWT');
+          localStorage.removeItem('ALPHATRADE_JWT');
           updateAuthBadge(false);
           applyUserRoleConstraints(data.user);
           await syncCurrentUser();
@@ -450,8 +457,13 @@
       }
     }
 
-    function logoutUser() {
+    async function logoutUser() {
+      window._sessionAuthed = false;
       sessionStorage.removeItem('ALPHATRADE_JWT');
+      localStorage.removeItem('ALPHATRADE_JWT');
+      try {
+        await fetch(apiUrl('/auth/logout'), { method: 'POST', credentials: 'include' });
+      } catch (_e) {}
       applyUserRoleConstraints(null);
       updateAuthBadge(!getStoredApiKey());
       const msgEl = document.getElementById('account-status-msg');
@@ -471,6 +483,7 @@
         const resp = await fetch(apiUrl('/auth/broker-credentials'), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json', ..._getApiHeaders() },
+          credentials: 'include',
           body: JSON.stringify(body),
         });
         const res = await resp.json().catch(() => ({}));

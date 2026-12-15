@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_DOWN
 from fastapi import Depends, APIRouter, HTTPException, Query
 
 from app.core.database import MarketCandleRecord
+from app.services.notifications import WebhookNotificationService
 from app.api.deps import (
     _cfg,
     _daily_runner,
@@ -221,4 +222,12 @@ def get_margin_stress_endpoint(
       total_equity_inr=total_eq,
       available_cash_inr=cash_bal,
   )
+  if not report.passed:
+    WebhookNotificationService().send_alert(
+        title="Margin Stress Breach (>85%)",
+        message="Intraday margin stress utilization exceeded 85% safety cap.",
+        severity="CRITICAL",
+        details={"utilization_pct": str(report.composite_utilization_pct)},
+        background=True,
+    )
   return report.to_dict()

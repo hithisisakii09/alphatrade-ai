@@ -144,7 +144,15 @@ class FeedWatchdog:
         if self.notification_service:
           alert_msg = f"🚨 **DEAD-MAN SWITCH TRIPPED**\nMarket tick feed stalled for {elapsed:.1f}s. Halting order entry."
           try:
-            if hasattr(self.notification_service, "send_message_background"):
+            if hasattr(self.notification_service, "send_alert"):
+              self.notification_service.send_alert(
+                  title="Watchdog Feed Stalled",
+                  message=f"Market tick feed stalled for {elapsed:.1f}s during active NSE hours (09:15-15:30 IST).",
+                  severity="CRITICAL",
+                  details={"elapsed_seconds": round(elapsed, 1), "threshold_seconds": self.staleness_threshold_seconds},
+                  background=True,
+              )
+            elif hasattr(self.notification_service, "send_message_background"):
               self.notification_service.send_message_background(alert_msg)
             else:
               self.notification_service.send_message_sync(alert_msg)

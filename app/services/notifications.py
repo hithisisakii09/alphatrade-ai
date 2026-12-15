@@ -37,17 +37,23 @@ class WebhookNotificationService:
       discord_webhook_url: str | None = None,
       telegram_bot_token: str | None = None,
       telegram_chat_id: str | None = None,
+      slack_webhook_url: str | None = None,
+      generic_webhook_url: str | None = None,
   ):
     assert_safe_execution_mode()
     self.discord_webhook_url = discord_webhook_url or os.environ.get("DISCORD_WEBHOOK_URL")
     self.telegram_bot_token = telegram_bot_token or os.environ.get("TELEGRAM_BOT_TOKEN")
     self.telegram_chat_id = telegram_chat_id or os.environ.get("TELEGRAM_CHAT_ID")
+    self.slack_webhook_url = slack_webhook_url or os.environ.get("SLACK_WEBHOOK_URL")
+    self.generic_webhook_url = generic_webhook_url or os.environ.get("ALPHATRADE_ALERT_WEBHOOK_URL")
 
   @property
   def is_configured(self) -> bool:
     has_discord = bool(self.discord_webhook_url and self.discord_webhook_url.startswith("http"))
     has_telegram = bool(self.telegram_bot_token and self.telegram_chat_id)
-    return has_discord or has_telegram
+    has_slack = bool(self.slack_webhook_url and self.slack_webhook_url.startswith("http"))
+    has_generic = bool(self.generic_webhook_url and self.generic_webhook_url.startswith("http"))
+    return has_discord or has_telegram or has_slack or has_generic
 
   def format_order_fill_message(
       self,
@@ -158,6 +164,7 @@ class WebhookNotificationService:
       severity: str = "INFO",
       details: dict[str, Any] | None = None,
       timeout: float = 3.0,
+      background: bool = False,
   ) -> dict[str, bool]:
     """Formats and dispatches structured alerts to configured webhooks."""
     emoji = "ℹ️" if severity == "INFO" else ("⚠️" if severity == "WARNING" else "🚨")
@@ -166,11 +173,14 @@ class WebhookNotificationService:
       details_str = "\n".join(f"• **{k}:** `{v}`" for k, v in details.items() if not isinstance(v, dict))
       if details_str:
         content += f"\n\n**Details:**\n{details_str}"
+    if background:
+      self.send_message_background(content)
+      return {"queued": self.is_configured}
     return self.send_message_sync(content, timeout=timeout)
 
   def send_message_sync(self, content: str, timeout: float = 3.0) -> dict[str, bool]:
     """Synchronously sends message to configured webhooks without raising exceptions."""
-    results = {"discord": False, "telegram": False}
+    results = {"discord": False, "telegram": False, "slack": False, "webhook": False}
     if not self.is_configured:
       return results
 
@@ -197,6 +207,24 @@ class WebhookNotificationService:
           results["telegram"] = (200 <= resp.status_code < 300)
       except Exception as e:
         logger.warning(f"Failed to dispatch Telegram notification: {_redact_secrets(str(e), self.telegram_bot_token)}")
+
+    # 3. Dispatch to Slack
+    if self.slack_webhook_url and self.slack_webhook_url.startswith("http"):
+      try:
+        with httpx.Client(timeout=timeout) as client:
+          resp = client.post(self.slack_webhook_url, json={"text": content})
+          results["slack"] = (200 <= resp.status_code < 300)
+      except Exception as e:
+        logger.warning(f"Failed to dispatch Slack webhook: {_redact_secrets(str(e), self.slack_webhook_url)}")
+
+    # 4. Dispatch to Generic Webhook
+    if self.generic_webhook_url and self.generic_webhook_url.startswith("http"):
+      try:
+        with httpx.Client(timeout=timeout) as client:
+          resp = client.post(self.generic_webhook_url, json={"text": content, "content": content})
+          results["webhook"] = (200 <= resp.status_code < 300)
+      except Exception as e:
+        logger.warning(f"Failed to dispatch generic webhook: {_redact_secrets(str(e), self.generic_webhook_url)}")
 
     return results
 
