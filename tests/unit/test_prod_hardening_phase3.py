@@ -116,3 +116,37 @@ def test_daily_runner_decomposition_line_count_and_delegation(tmp_path):
   opt_res = runner.job_options_tick(now_utc=ts)
   assert opt_res["status"] in ("OPTIONS_NOT_CONFIGURED", "SKIPPED_NON_TRADING_DAY", "NO_NIFTY_DATA")
   assert isinstance(runner.load_etf_daily_closes(up_to_date="2026-12-15"), dict)
+
+
+def test_csrf_header_required_for_cookie_mutations(monkeypatch, tmp_path):
+  reset_auth_rate_limiter()
+  db_url = f"sqlite:///{tmp_path / 'csrf_guard.db'}"
+  _, SessionLocal = init_db(db_url)
+  monkeypatch.setattr("app.api.auth._SessionLocal", SessionLocal)
+  monkeypatch.setattr("app.api.deps._SessionLocal", SessionLocal)
+  monkeypatch.setenv("ALPHATRADE_JWT_SECRET", "phase3-csrf-guard-secret-32-chars-min")
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  monkeypatch.setenv("ALPHATRADE_OWNER_EMAIL", "owner_csrf@example.com")
+  monkeypatch.setenv("ALPHATRADE_API_KEY", "csrf-bootstrap-secret-key-32-chars")
+  app.dependency_overrides.pop(require_api_key, None)
+
+  client = TestClient(app)
+  reg = client.post(
+      "/auth/register",
+      json={"email": "owner_csrf@example.com", "password": "Password123!"},
+      headers={"X-Bootstrap-Secret": "csrf-bootstrap-secret-key-32-chars"},
+  )
+  assert reg.status_code == 201
+  assert reg.json()["role"] == "OWNER"
+
+  login = client.post("/auth/login", json={"email": "owner_csrf@example.com", "password": "Password123!"})
+  assert login.status_code == 200
+
+  # Cookie-authenticated POST without X-Requested-With must fail with 403
+  no_hdr = client.post("/positions/exit-all")
+  assert no_hdr.status_code == 403
+  assert "CSRF header required" in no_hdr.json()["detail"]
+
+  # Cookie-authenticated POST with X-Requested-With: AlphaTrade succeeds
+  with_hdr = client.post("/positions/exit-all", headers={"X-Requested-With": "AlphaTrade"})
+  assert with_hdr.status_code == 200

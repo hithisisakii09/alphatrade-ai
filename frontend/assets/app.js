@@ -462,7 +462,11 @@
       sessionStorage.removeItem('ALPHATRADE_JWT');
       localStorage.removeItem('ALPHATRADE_JWT');
       try {
-        await fetch(apiUrl('/auth/logout'), { method: 'POST', credentials: 'include' });
+        await fetch(apiUrl('/auth/logout'), {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'AlphaTrade' },
+          credentials: 'include',
+        });
       } catch (_e) {}
       applyUserRoleConstraints(null);
       updateAuthBadge(!getStoredApiKey());
