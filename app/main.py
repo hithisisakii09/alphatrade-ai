@@ -2,9 +2,11 @@
 
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import router, startup_lifespan, shutdown_lifespan
 from app.core.execution_guard import assert_safe_execution_mode
@@ -50,6 +52,10 @@ app.add_middleware(
 )
 
 app.include_router(router)
+
+_assets_dir = Path(__file__).resolve().parents[1] / "frontend" / "assets"
+if _assets_dir.is_dir():
+  app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="frontend-assets")
 
 if __name__ == "__main__":
   port = int(os.environ.get("PORT", "8000"))
