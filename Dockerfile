@@ -26,11 +26,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application code, configuration, scripts, and dashboard
+# Copy application code, configuration, scripts, and frontend
 COPY app/ app/
 COPY config/ config/
 COPY frontend/ frontend/
-COPY dashboard/ dashboard/
 COPY scripts/ scripts/
 COPY pyproject.toml .
 

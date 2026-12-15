@@ -52,10 +52,12 @@ def _seed_smoke_db(db_url: str) -> None:
       db.add(
           PortfolioSnapshotRecord(
               timestamp_utc=now - timedelta(minutes=3 - i),
+              starting_capital_inr=Decimal("5000.00"),
               cash_balance_inr=Decimal("5000.00"),
               deployed_exposure_inr=Decimal("0.00"),
+              realized_pnl_inr=Decimal("125.00"),
               unrealized_pnl_inr=Decimal("0.00"),
-              realized_pnl_today_inr=Decimal("125.00"),
+              total_fees_inr=Decimal("5.00"),
               net_equity_inr=Decimal("5000.00") + Decimal(str(i * 15)),
           )
       )
@@ -105,15 +107,14 @@ def _seed_smoke_db(db_url: str) -> None:
             run_id="BTR_SMOKE_01",
             symbol="RELIANCE",
             session_date=now.strftime("%Y-%m-%d"),
-            entry_ts_utc=now - timedelta(minutes=40),
-            exit_ts_utc=now - timedelta(minutes=20),
             quantity=5,
             entry_price=Decimal("1240.00"),
             exit_price=Decimal("1265.00"),
             gross_pnl_inr=Decimal("130.00"),
-            total_costs_inr=Decimal("5.00"),
+            total_fees_inr=Decimal("5.00"),
             net_pnl_inr=Decimal("125.00"),
             r_multiple_net=Decimal("1.25"),
+            holding_minutes=20,
             exit_reason="TAKE_PROFIT",
         )
     )
