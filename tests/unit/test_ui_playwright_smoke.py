@@ -183,8 +183,9 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       logged_in = True
       page.wait_for_selector("#account-modal", state="hidden", timeout=5000)
 
-      # Tab 1: Market Overview + real refresh click + hover tooltip
+      # Tab 1: Market Overview + real refresh clicks + hover tooltip
       page.click(".tabs .tab-btn:nth-of-type(1)")
+      page.click('button[onclick="refreshMarketCandlesChart(event)"]')
       page.click('button[onclick="refreshRegimeData(event)"]')
       page.wait_for_selector("#market-price-svg > *", state="attached", timeout=10000)
       page.wait_for_selector("#regime-bars-svg > *", state="attached", timeout=10000)
