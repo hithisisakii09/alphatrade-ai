@@ -179,14 +179,14 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       page.wait_for_selector("#account-modal", state="visible", timeout=5000)
       page.click("#advanced-auth-details summary")
       page.fill("#key-input", api_key)
-      page.click('button[onclick="saveApiKey()"]')
+      page.click("#btn-save-api-key")
       logged_in = True
       page.wait_for_selector("#account-modal", state="hidden", timeout=5000)
 
       # Tab 1: Market Overview + real refresh clicks + hover tooltip
       page.click(".tabs .tab-btn:nth-of-type(1)")
-      page.click('button[onclick="refreshMarketCandlesChart(event)"]')
-      page.click('button[onclick="refreshRegimeData(event)"]')
+      page.click("#btn-refresh-candles")
+      page.click("#btn-refresh-regime")
       page.wait_for_selector("#market-price-svg > *", state="attached", timeout=10000)
       page.wait_for_selector("#regime-bars-svg > *", state="attached", timeout=10000)
       mkt_svg = page.locator("#market-price-svg")
@@ -215,7 +215,7 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
 
       # Tab 4: Risk & Kill-Switch + real refresh click
       page.click(".tabs .tab-btn:nth-of-type(4)")
-      page.click('button[onclick="refreshAllocationAndStress(event)"]')
+      page.click("#btn-refresh-alloc")
       page.wait_for_selector("#risk-alloc-svg > *", state="attached", timeout=10000)
       page.wait_for_selector("#margin-stress-gauge-svg > *", state="attached", timeout=10000)
 

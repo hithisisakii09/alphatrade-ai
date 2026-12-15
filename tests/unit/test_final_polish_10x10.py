@@ -19,9 +19,11 @@ def test_tab_indicator_uses_gpu_transform_and_html_synced():
   root = pathlib.Path(__file__).resolve().parents[2]
   fe = (root / "frontend" / "index.html").read_bytes()
   assert not (root / "dashboard" / "index.html").exists()
-  text = fe.decode("utf-8")
-  assert "will-change: transform, width;" in text
-  assert "ind.style.transform = `translateX(${target.offsetLeft}px)`;" in text
+  css_text = (root / "frontend" / "assets" / "styles.css").read_text(encoding="utf-8")
+  app_js = (root / "frontend" / "assets" / "app.js").read_text(encoding="utf-8")
+  assert "will-change: transform, width;" in css_text
+  assert "ind.style.transform = `translateX(${target.offsetLeft}px)`;" in app_js
+  assert "onclick=" not in fe.decode("utf-8")
 
 
 def test_options_tick_rejects_spread_too_wide(monkeypatch, tmp_path):
