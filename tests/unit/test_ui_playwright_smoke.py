@@ -225,8 +225,8 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
 
       # Tab 6: Backtest & Research
       page.click(".tabs .tab-btn:nth-of-type(6)")
-      page.wait_for_selector("#bt-runs-tbody tr", state="attached", timeout=10000)
-      page.click("#bt-runs-tbody tr")
+      page.wait_for_selector("#backtests-tbody tr", state="attached", timeout=10000)
+      page.click("#backtests-tbody tr")
       page.wait_for_selector("#bt-curve-svg > *", state="attached", timeout=10000)
 
       # Tab 7: F&O Options Engine
