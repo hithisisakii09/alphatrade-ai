@@ -23,19 +23,27 @@ router = APIRouter(prefix="/auth", tags=["Authentication & Vault"])
 SESSION_COOKIE_NAME = "alphatrade_session"
 
 
-def _set_session_cookie(response: Response, request: Request, token: str) -> None:
-  """Attach signed JWT in an HttpOnly SameSite=Lax cookie."""
+def _cookie_security_attrs(request: Request) -> tuple[bool, str]:
+  """Return (secure, samesite) for local PAPER vs cross-site HTTPS production."""
   host = (request.url.hostname or "").lower()
   is_local_paper = (
       os.environ.get("ALPHATRADE_EXECUTION_MODE", "PAPER").strip().upper() == "PAPER"
       and host in ("localhost", "127.0.0.1", "testserver")
   )
+  if is_local_paper:
+    return False, "lax"
+  return True, "none"
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+  """Attach signed JWT in an HttpOnly cookie (SameSite=Lax locally, SameSite=None; Secure in prod)."""
+  secure, samesite = _cookie_security_attrs(request)
   response.set_cookie(
       key=SESSION_COOKIE_NAME,
       value=token,
       httponly=True,
-      secure=not is_local_paper,
-      samesite="lax",
+      secure=secure,
+      samesite=samesite,
       path="/",
       max_age=86400,
   )
@@ -222,9 +230,10 @@ def login_user(payload: LoginRequest, request: Request, response: Response):
 
 
 @router.post("/logout")
-def logout_session(response: Response):
-  """Clear the HttpOnly session cookie."""
-  response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", samesite="lax")
+def logout_session(response: Response, request: Request):
+  """Clear the HttpOnly session cookie with matching SameSite/Secure attributes."""
+  secure, samesite = _cookie_security_attrs(request)
+  response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", secure=secure, samesite=samesite)
   return {"status": "SIGNED_OUT"}
 
 

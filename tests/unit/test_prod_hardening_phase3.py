@@ -50,9 +50,24 @@ def test_httponly_cookie_auth_and_logout(monkeypatch, tmp_path):
   out = client.post("/auth/logout")
   assert out.status_code == 200
   assert out.json()["status"] == "SIGNED_OUT"
+  assert "samesite=lax" in out.headers.get("set-cookie", "").lower()
   client.cookies.clear()
   me_after = client.get("/auth/me")
   assert me_after.status_code == 401
+
+  # Non-local / cross-site HTTPS production host gets SameSite=none; Secure
+  prod_client = TestClient(app, base_url="https://alphatrade-ai-0zyl.onrender.com")
+  prod_login = prod_client.post("/auth/login", json={"email": "cookie_user@example.com", "password": "Password123!"})
+  assert prod_login.status_code == 200
+  prod_cookie = prod_login.headers.get("set-cookie", "").lower()
+  assert "httponly" in prod_cookie
+  assert "samesite=none" in prod_cookie
+  assert "secure" in prod_cookie
+  prod_out = prod_client.post("/auth/logout")
+  assert prod_out.status_code == 200
+  prod_out_cookie = prod_out.headers.get("set-cookie", "").lower()
+  assert "samesite=none" in prod_out_cookie
+  assert "secure" in prod_out_cookie
 
 
 def test_watchdog_staleness_and_noop_notifications(monkeypatch):
