@@ -47,3 +47,4 @@ Thumbs.db
 # Scratch and intermediate outputs
 scratch/
 /data/
+*_REPORT_*.md

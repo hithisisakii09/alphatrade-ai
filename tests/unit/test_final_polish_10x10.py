@@ -18,8 +18,7 @@ from app.strategy.options_momentum import NiftyOptionsMomentumEngine
 def test_tab_indicator_uses_gpu_transform_and_html_synced():
   root = pathlib.Path(__file__).resolve().parents[2]
   fe = (root / "frontend" / "index.html").read_bytes()
-  db = (root / "dashboard" / "index.html").read_bytes()
-  assert fe == db
+  assert not (root / "dashboard" / "index.html").exists()
   text = fe.decode("utf-8")
   assert "will-change: transform, width;" in text
   assert "ind.style.transform = `translateX(${target.offsetLeft}px)`;" in text

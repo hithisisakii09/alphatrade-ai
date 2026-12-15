@@ -36,6 +36,28 @@ jobs:
       - name: Run Pytest Suite
         run: pytest -v
 
+  ui_playwright:
+    name: Headless Chromium Dashboard SVG Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Dependencies & Playwright Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt playwright
+          playwright install chromium --with-deps
+
+      - name: Run Playwright 7-Tab SVG Smoke Test
+        run: pytest tests/unit/test_ui_playwright_smoke.py -v
+
   security:
     name: Security & Code Quality Gate
     runs-on: ubuntu-latest

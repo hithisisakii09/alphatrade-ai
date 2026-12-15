@@ -126,8 +126,7 @@ def test_frontend_vercel_security_headers_and_table_sync():
   assert "object-src 'none'" in header_map["Content-Security-Policy"]
 
   fe_bytes = (root / "frontend" / "index.html").read_bytes()
-  db_bytes = (root / "dashboard" / "index.html").read_bytes()
-  assert fe_bytes == db_bytes
+  assert not (root / "dashboard" / "index.html").exists()
 
   html_text = fe_bytes.decode("utf-8").split("<script>", 1)[0]
   assert "LIVE REAL MONEY" not in html_text

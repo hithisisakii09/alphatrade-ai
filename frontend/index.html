@@ -2916,7 +2916,7 @@
     // Rebuild display markup using a strict tag/attribute allowlist. API strings
     // never become executable DOM, event handlers, URLs, or arbitrary attributes.
     const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON CODE SVG DEFS LINEARGRADIENT STOP G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
-    const displayAttrs = new Set('id class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox x y x1 y1 x2 y2 cx cy r offset stop-color stop-opacity width height d points fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin text-anchor dominant-baseline font-size opacity'.split(' '));
+    const displayAttrs = new Set('id class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox preserveAspectRatio preserveaspectratio x y x1 y1 x2 y2 cx cy r rx offset stop-color stop-opacity width height d points fill stroke stroke-width stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin text-anchor dominant-baseline font-size opacity'.split(' '));
     Object.defineProperty(Element.prototype, 'safeContent', {
       set(markup) {
         const context = this.tagName.toLowerCase();
@@ -3133,7 +3133,6 @@
     }
 
     function openKeyModal() {
-      openAccountModal();
       openAccountModal('vault');
       const details = document.getElementById('advanced-auth-details');
       if (details) details.open = true;
@@ -3245,11 +3244,11 @@
             if (typeof refreshAllData === 'function') refreshAllData();
           } else {
             const errData = await resp.json().catch(() => ({}));
-            alert(`Failed to switch to PAPER mode (${resp.status}): ${errData.detail || resp.statusText}`);
+            showToast(`Failed to switch to PAPER mode (${resp.status}): ${errData.detail || resp.statusText}`, 'err');
           }
         } catch (err) {
           console.error('Error switching to PAPER mode:', err);
-          alert(`Network error switching to PAPER mode: ${err.message}`);
+          showToast(`Network error switching to PAPER mode: ${err.message}`, 'err');
         }
       }
     }
@@ -4370,9 +4369,9 @@
       }
       try {
         await refreshMonteCarloData();
-        alert('Monte Carlo simulation updated successfully across 1,000 bootstrap iterations.');
+        showToast('Monte Carlo simulation updated across 1,000 bootstrap iterations.', 'ok');
       } catch (e) {
-        alert('Monte Carlo error: ' + e.message);
+        showToast('Monte Carlo error: ' + e.message, 'err');
       } finally {
         if (btn) {
           btn.textContent = orig;
@@ -4566,6 +4565,11 @@
       svg.onmouseleave = () => onHover(null);
     }
 
+    function _setSvgViewBox(svg, w, h) {
+      svg.setAttribute('viewBox', `0 0 ${Math.round(w)} ${Math.round(h)}`);
+      svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    }
+
     async function refreshMarketCandlesChart(event) {
       const btn = event ? event.target : null;
       let orig = '';
@@ -4601,6 +4605,7 @@
 
         const w = svg.clientWidth || 800;
         const h = svg.clientHeight || 180;
+        _setSvgViewBox(svg, w, h);
         const padTop = 14, padBottom = 22, padLeft = 56, padRight = 18;
         const chartW = Math.max(10, w - padLeft - padRight);
         const chartH = Math.max(10, h - padTop - padBottom);
@@ -4688,6 +4693,8 @@
       const svg = document.getElementById('regime-bars-svg');
       if (!svg || !data) return;
       const w = svg.clientWidth || 600;
+      const h = svg.clientHeight || 96;
+      _setSvgViewBox(svg, w, h);
       const items = [
         { label: 'BULL', val: Number(data.bull_prob || 0) * 100, col: '#16a34a' },
         { label: 'NEUTRAL', val: Number(data.neutral_prob || 0) * 100, col: '#64748b' },
@@ -4716,6 +4723,8 @@
         return;
       }
       const w = svg.clientWidth || 700;
+      const h = svg.clientHeight || 120;
+      _setSvgViewBox(svg, w, h);
       const midX = w / 2;
       const halfW = Math.max(40, midX - 75);
       const maxQty = Math.max(
@@ -4759,6 +4768,7 @@
 
       const w = svg.clientWidth || 800;
       const h = svg.clientHeight || 160;
+      _setSvgViewBox(svg, w, h);
       const padTop = 15, padBottom = 25, padLeft = 52, padRight = 20;
       const chartW = Math.max(10, w - padLeft - padRight);
       const chartH = Math.max(10, h - padTop - padBottom);
@@ -4789,7 +4799,6 @@
         <line x1="${padLeft}" y1="${baseY.toFixed(1)}" x2="${padLeft + chartW}" y2="${baseY.toFixed(1)}" stroke="#cbd5e1" stroke-dasharray="4,4" stroke-width="1.2"/>
         <text x="${padLeft + 5}" y="${(baseY - 4).toFixed(1)}" fill="#64748b" font-size="10">₹${baseCap.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Base</text>
         <polygon class="chart-fade-in" points="${areaPts}" fill="url(#eqGrad)" />
-        <polyline class="chart-draw-line" points="${polyStr}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
         <polyline class="chart-draw-line" points="${polylineStr}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
         <circle class="chart-pulse-dot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="4" fill="${strokeColor}" stroke="#fff" stroke-width="2"/>
         <line id="eq-crosshair" x1="0" y1="${padTop}" x2="0" y2="${padTop + chartH}" stroke="#94a3b8" stroke-dasharray="3,3" stroke-width="1" opacity="0"/>
@@ -4836,6 +4845,7 @@
       }
       const w = svg.clientWidth || 720;
       const h = svg.clientHeight || 134;
+      _setSvgViewBox(svg, w, h);
       const topSectors = sectors.slice(0, 8);
       const maxAbs = Math.max(1, ...topSectors.map(s => Math.abs(Number(s.net_pnl_inr || 0))));
       const midY = h / 2;
@@ -4868,6 +4878,8 @@
         return;
       }
       const w = svg.clientWidth || 380;
+      const h = svg.clientHeight || 144;
+      _setSvgViewBox(svg, w, h);
       const items = allocations.slice(0, 5);
       const padLeft = 82, padRight = 52, barW = Math.max(40, w - padLeft - padRight);
       const palette = ['#0d9488', '#2563eb', '#7c3aed', '#d97706', '#059669'];
@@ -4890,6 +4902,8 @@
       if (!svg || !stressRes) return;
       const util = Math.min(100, Math.max(0, Number(stressRes.composite_utilization_pct || 0)));
       const w = svg.clientWidth || 320;
+      const h = svg.clientHeight || 140;
+      _setSvgViewBox(svg, w, h);
       const cx = w / 2, cy = 112, r = 74;
       const circumference = Math.PI * r;
       const offset = circumference * (1 - util / 100);
@@ -4917,6 +4931,7 @@
       const maxVal = Math.max(550, ...vals);
       const w = svg.clientWidth || 720;
       const h = svg.clientHeight || 88;
+      _setSvgViewBox(svg, w, h);
       const padLeft = 42, padRight = 18, padTop = 10, padBottom = 14;
       const chartW = Math.max(10, w - padLeft - padRight);
       const chartH = Math.max(10, h - padTop - padBottom);
@@ -4952,6 +4967,7 @@
       const range = (maxVal - minVal) || 1;
       const w = svg.clientWidth || 720;
       const h = svg.clientHeight || 126;
+      _setSvgViewBox(svg, w, h);
       const padLeft = 52, padRight = 18, padTop = 14, padBottom = 18;
       const chartW = Math.max(10, w - padLeft - padRight);
       const chartH = Math.max(10, h - padTop - padBottom);
@@ -4993,6 +5009,8 @@
       const maxP = Math.max(target, peak);
       const range = (maxP - minP) || 1;
       const w = svg.clientWidth || 720;
+      const h = svg.clientHeight || 84;
+      _setSvgViewBox(svg, w, h);
       const padLeft = 24, padRight = 24, trackW = Math.max(80, w - padLeft - padRight);
       const posX = (val) => padLeft + ((val - minP) / range) * trackW;
       const stopX = posX(stop), entryX = posX(entry), peakX = posX(peak), tgtX = posX(target);
@@ -5521,13 +5539,13 @@
       try {
         const res = await postJson('/runner/tick');
         if (res.status === 'SUCCESS' && res.summary) {
-          alert(`Live Evaluation Tick Finished!\nStatus: ${res.summary.status}\nSymbols Evaluated: ${res.summary.symbols_evaluated}\nSignals Generated: ${res.summary.signals_generated.length}\nOrders Placed: ${res.summary.orders_placed.length}\nPositions Closed: ${res.summary.positions_closed.length}`);
+          showToast(`Tick Finished (${res.summary.status}): ${res.summary.symbols_evaluated} syms, ${res.summary.signals_generated.length} signals, ${res.summary.orders_placed.length} orders`, 'ok');
         } else {
-          alert('Tick completed: ' + JSON.stringify(res));
+          showToast('Tick completed: ' + JSON.stringify(res), 'ok');
         }
         await refreshAllData();
       } catch (e) {
-        alert('Tick error: ' + e.message);
+        showToast('Tick error: ' + e.message, 'err');
       } finally {
         if (btn) {
           btn.textContent = orig;
@@ -5544,7 +5562,7 @@
         await postJson(targetEndpoint);
         await refreshAllData();
       } catch (e) {
-        alert('Failed to toggle auto-poller: ' + e.message);
+        showToast('Failed to toggle auto-poller: ' + e.message, 'err');
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -5590,10 +5608,10 @@
       if (e && e.target) { e.target.textContent = 'Saving...'; e.target.disabled = true; }
       try {
         const d = await postJson('/system/recovery/checkpoint');
-        alert('Snapshot Created!\nID: ' + d.snapshot_id + '\nSHA-256: ' + d.sha256 + '\nPositions: ' + d.positions_captured);
+        showToast(`Snapshot Created: ${d.snapshot_id} (${d.positions_captured} positions)`, 'ok');
         refreshRecoveryStatus(null);
       } catch (err) {
-        alert('Checkpoint failed: ' + (err && err.message ? err.message : err));
+        showToast('Checkpoint failed: ' + (err && err.message ? err.message : err), 'err');
       } finally {
         if (e && e.target) { e.target.textContent = '\u26A1 Trigger Hot Checkpoint'; e.target.disabled = false; }
       }
@@ -5667,15 +5685,11 @@
         const audit = await fetchJson('/compliance/audit-trail?limit=1');
         if (audit && audit.verification) {
           const v = audit.verification;
-          alert('Cryptographic Hash Chain Audit Complete!\n\nStatus: ' + (v.is_valid ? 'VALID (Tamper-Free)' : 'CORRUPTED') +
-            '\nTotal Chained Records: ' + v.total_records +
-            '\nGenesis Hash: ' + v.genesis_hash +
-            '\nTip Hash: ' + v.tip_hash +
-            '\nVerification Latency: ' + v.verification_latency_ms.toFixed(3) + ' ms');
+          showToast(`Hash Chain Audit: ${v.is_valid ? 'VALID (Tamper-Free)' : 'CORRUPTED'} • ${v.total_records} records (${v.verification_latency_ms.toFixed(2)} ms)`, v.is_valid ? 'ok' : 'err');
         }
         await refreshComplianceTelemetry(null);
       } catch (err) {
-        alert('Verification request failed: ' + err);
+        showToast('Verification request failed: ' + err, 'err');
       }
       if (e && e.target) { e.target.textContent = '\u{1F6E1} Verify Hash Chain'; e.target.disabled = false; }
     }
@@ -5753,14 +5767,10 @@
       if (e && e.target) { e.target.textContent = 'Auditing...'; e.target.disabled = true; }
       try {
         const d = await postJson('/system/preflight/run');
-        alert('Pre-Flight Audit Complete!\n\nVerdict: ' + d.overall_decision +
-          '\nPassed: ' + d.passed_count + ' / ' + d.checks.length +
-          '\nWarnings: ' + d.warning_count +
-          '\nFailures: ' + d.failed_count +
-          '\nTotal Latency: ' + d.total_latency_ms.toFixed(2) + ' ms');
+        showToast(`Pre-Flight ${d.overall_decision}: ${d.passed_count}/${d.checks.length} passed (${d.total_latency_ms.toFixed(1)} ms)`, d.overall_decision === 'GO' ? 'ok' : 'err');
         await refreshPreFlightStatus(null);
       } catch (err) {
-        alert('Pre-flight run failed: ' + (err && err.message ? err.message : err));
+        showToast('Pre-flight run failed: ' + (err && err.message ? err.message : err), 'err');
       } finally {
         if (e && e.target) { e.target.textContent = '\u26A1 Run Pre-Flight Audit'; e.target.disabled = false; }
       }
@@ -5771,13 +5781,13 @@
       try {
         const d = await postJson(`/positions/${encodeURIComponent(symbol)}/exit`);
         if (d.status === 'SUCCESS') {
-          alert(`✅ Position for ${symbol} closed autonomously!\nExit Price: ₹${d.exit_price}\nRealized P&L: ₹${d.realized_pnl_inr}\nUpdated Wallet Balance: ₹${d.new_cash_balance_inr}\n\nWallet is now freed for the next trade!`);
+          showToast(`Closed ${symbol} @ ₹${d.exit_price} • P&L: ₹${d.realized_pnl_inr} • Cash: ₹${d.new_cash_balance_inr}`, 'ok');
           await refreshAllData();
         } else {
-          alert(`⚠️ Notice: ${d.message || d.status}`);
+          showToast(`Notice: ${d.message || d.status}`, 'err');
         }
       } catch (err) {
-        alert('Exit failed: ' + (err && err.message ? err.message : err));
+        showToast('Exit failed: ' + (err && err.message ? err.message : err), 'err');
       }
     }
 
@@ -5786,13 +5796,13 @@
       try {
         const d = await postJson('/positions/exit-all');
         if (d.status === 'SUCCESS') {
-          alert(`✅ Closed ${d.total_closed} position(s) autonomously!\nAvailable Wallet Cash: ₹${d.available_cash_inr}\n\nAll funds are freed and ready for the next trade!`);
+          showToast(`Closed ${d.total_closed} position(s) • Cash: ₹${d.available_cash_inr}`, 'ok');
           await refreshAllData();
         } else {
-          alert(`⚠️ Result: ${JSON.stringify(d)}`);
+          showToast(`Result: ${JSON.stringify(d)}`, 'err');
         }
       } catch (err) {
-        alert('Close all failed: ' + (err && err.message ? err.message : err));
+        showToast('Close all failed: ' + (err && err.message ? err.message : err), 'err');
       }
     }
 

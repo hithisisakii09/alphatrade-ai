@@ -151,8 +151,7 @@ def test_preflight_allows_yfinance_in_paper_and_blocks_in_live(monkeypatch, tmp_
 def test_frontend_all_tables_wrapped_and_dashboard_in_sync():
   root = pathlib.Path(__file__).resolve().parents[2]
   fe_bytes = (root / "frontend" / "index.html").read_bytes()
-  db_bytes = (root / "dashboard" / "index.html").read_bytes()
-  assert fe_bytes == db_bytes
+  assert not (root / "dashboard" / "index.html").exists()
 
   html_text = fe_bytes.decode("utf-8").split("<script>", 1)[0]
   table_matches = list(re.finditer(r"<table>", html_text))
