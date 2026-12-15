@@ -189,7 +189,9 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       page.click('button[onclick="refreshRegimeData(event)"]')
       page.wait_for_selector("#market-price-svg > *", state="attached", timeout=10000)
       page.wait_for_selector("#regime-bars-svg > *", state="attached", timeout=10000)
-      mkt_box = page.locator("#market-price-svg").bounding_box()
+      mkt_svg = page.locator("#market-price-svg")
+      mkt_svg.scroll_into_view_if_needed()
+      mkt_box = mkt_svg.bounding_box()
       assert mkt_box is not None and mkt_box["width"] > 0
       page.mouse.move(mkt_box["x"] + mkt_box["width"] * 0.5, mkt_box["y"] + mkt_box["height"] * 0.5)
       page.wait_for_selector("#market-chart-tooltip", state="visible", timeout=5000)
@@ -198,7 +200,10 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       # Tab 2: Portfolio & Ledger + hover tooltip
       page.click(".tabs .tab-btn:nth-of-type(2)")
       page.wait_for_selector("#equity-svg > *", state="attached", timeout=10000)
-      eq_box = page.locator("#equity-svg").bounding_box()
+      eq_svg = page.locator("#equity-svg")
+      eq_svg.scroll_into_view_if_needed()
+      eq_svg.hover()
+      eq_box = eq_svg.bounding_box()
       assert eq_box is not None and eq_box["width"] > 0
       page.mouse.move(eq_box["x"] + eq_box["width"] * 0.5, eq_box["y"] + eq_box["height"] * 0.5)
       page.wait_for_selector("#equity-chart-tooltip", state="visible", timeout=5000)
