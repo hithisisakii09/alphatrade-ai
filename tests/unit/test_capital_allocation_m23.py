@@ -253,3 +253,16 @@ def test_m23_api_endpoints_integration():
   assert "composite_utilization_pct" in data_stress
   assert "scenarios" in data_stress
   assert len(data_stress["scenarios"]) == 5
+
+  # Partial-symbol availability: missing symbols are skipped instead of failing with 503
+  res_partial = client.get("/risk/allocation?symbols=RELIANCE,TCS,MISSING_SYM")
+  assert res_partial.status_code == 200
+  data_partial = res_partial.json()
+  assert len(data_partial["allocations"]) == 2
+
+  # All requested symbols missing: returns structured NO_MARKET_DATA instead of 503
+  res_none = client.get("/risk/allocation?symbols=MISSING_SYM_1,MISSING_SYM_2")
+  assert res_none.status_code == 200
+  data_none = res_none.json()
+  assert data_none["status"] == "NO_MARKET_DATA"
+  assert data_none["allocations"] == []

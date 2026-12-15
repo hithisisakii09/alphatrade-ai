@@ -144,9 +144,19 @@ def get_risk_allocation_endpoint(
           .order_by(MarketCandleRecord.timestamp_utc.desc())
           .first()
       )
-      if latest is None:
-        raise HTTPException(status_code=503, detail=f"Market price unavailable for {s}.")
-      prices[s] = to_decimal(str(latest.close))
+      if latest is not None:
+        prices[s] = to_decimal(str(latest.close))
+
+    active_symbols = [s for s in sym_list if s in prices]
+    if not active_symbols:
+      return {
+          "status": "NO_MARKET_DATA",
+          "method": method,
+          "lookback_bars": lookback_bars,
+          "portfolio_volatility_daily_pct": "0.00",
+          "diversification_ratio": "1.00",
+          "allocations": [],
+      }
 
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
     ledger = PortfolioLedger(session, prof.reference_capital)
@@ -156,7 +166,7 @@ def get_risk_allocation_endpoint(
     total_eq = cash_bal + deployed + unrealized
 
   rep = allocator.allocate(
-      symbols=sym_list,
+      symbols=active_symbols,
       prices=prices,
       total_capital_inr=total_eq,
       deployable_pct=prof.max_capital_deployed_pct,

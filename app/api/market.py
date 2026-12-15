@@ -1,6 +1,7 @@
 """Market domain router: Health, market status, data quality, streaming, depth, and strategy status."""
 
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
+from app.core.clock import to_ist
 import os
 from fastapi import APIRouter, Depends, Query
 from app.market.microstructure import analyze_order_book
@@ -236,3 +237,47 @@ def get_market_candles_summary():
         "symbols_count": len(by_symbol_rows),
         "by_symbol": [{"symbol": r[0], "bars_count": r[1]} for r in by_symbol_rows],
     }
+
+
+@router.get("/market/candles/{symbol}", dependencies=[Depends(require_api_key)])
+def get_market_candles(symbol: str, limit: int = Query(120, ge=10, le=500)):
+  """Returns recent 1-minute OHLCV candles and latest-session ORB levels for charting."""
+  sym = symbol.strip().upper()
+  with _SessionLocal() as db:
+    rows = (
+        db.query(MarketCandleRecord)
+        .filter(MarketCandleRecord.symbol == sym, MarketCandleRecord.interval_minutes == 1)
+        .order_by(MarketCandleRecord.timestamp_utc.desc())
+        .limit(limit)
+        .all()
+    )
+  rows = list(reversed(rows))
+  orb_high = None
+  orb_low = None
+  if rows:
+    latest_date = to_ist(rows[-1].timestamp_utc).date()
+    orb_bars = [
+        r for r in rows
+        if to_ist(r.timestamp_utc).date() == latest_date
+        and time(9, 15) <= to_ist(r.timestamp_utc).time() < time(9, 30)
+    ]
+    if orb_bars:
+      orb_high = str(max(to_decimal(r.high) for r in orb_bars))
+      orb_low = str(min(to_decimal(r.low) for r in orb_bars))
+  return {
+      "symbol": sym,
+      "count": len(rows),
+      "orb_high": orb_high,
+      "orb_low": orb_low,
+      "candles": [
+          {
+              "timestamp_utc": r.timestamp_utc.isoformat() if hasattr(r.timestamp_utc, "isoformat") else str(r.timestamp_utc),
+              "open": float(r.open),
+              "high": float(r.high),
+              "low": float(r.low),
+              "close": float(r.close),
+              "volume": int(r.volume or 0),
+          }
+          for r in rows
+      ],
+  }
