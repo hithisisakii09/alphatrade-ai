@@ -176,33 +176,35 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       logged_in = True
       page.wait_for_timeout(1500)
 
-      # Tab 1: Market Overview + Regime bars
+      # Tab 1: Market Overview + Price Chart + Regime bars
       page.click(".tabs .tab-btn:nth-of-type(1)")
-      page.evaluate("() => refreshRegimeData(null)")
-      page.wait_for_timeout(800)
+      page.evaluate("async () => { await refreshMarketCandlesChart(null); await refreshRegimeData(null); }")
+      page.wait_for_selector("#market-price-svg > *", state="attached", timeout=10000)
+      page.wait_for_selector("#regime-bars-svg > *", state="attached", timeout=10000)
 
       # Tab 2: Portfolio & Ledger
       page.click(".tabs .tab-btn:nth-of-type(2)")
-      page.wait_for_timeout(500)
+      page.wait_for_selector("#equity-svg > *", state="attached", timeout=10000)
 
       # Tab 3: Orders & Fills
       page.click(".tabs .tab-btn:nth-of-type(3)")
-      page.wait_for_timeout(500)
+      page.wait_for_selector("#sector-pnl-svg > *", state="attached", timeout=10000)
 
       # Tab 4: Risk & Kill-Switch + Allocation & Stress
       page.click(".tabs .tab-btn:nth-of-type(4)")
-      page.evaluate("() => refreshAllocationAndStress(null)")
-      page.wait_for_timeout(800)
+      page.evaluate("async () => { await refreshAllocationAndStress(null); }")
+      page.wait_for_selector("#risk-alloc-svg > *", state="attached", timeout=10000)
+      page.wait_for_selector("#margin-stress-gauge-svg > *", state="attached", timeout=10000)
 
       # Tab 5: Auto Scheduler + Tick Latency Sparkline
       page.click(".tabs .tab-btn:nth-of-type(5)")
       page.evaluate("() => renderTickLatencySparkline([4.2, 5.1, 3.8])")
-      page.wait_for_timeout(400)
+      page.wait_for_selector("#tick-latency-svg > *", state="attached", timeout=10000)
 
       # Tab 6: Backtest & Research
       page.click(".tabs .tab-btn:nth-of-type(6)")
       page.evaluate("() => { const r = document.querySelector('#bt-runs-tbody tr'); if (r) r.click(); }")
-      page.wait_for_timeout(600)
+      page.wait_for_selector("#bt-curve-svg > *", state="attached", timeout=10000)
 
       # Tab 7: F&O Options Engine
       page.click(".tabs .tab-btn:nth-of-type(7)")
