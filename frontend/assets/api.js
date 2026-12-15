@@ -143,7 +143,7 @@
 
 
     function _getApiHeaders() {
-      const headers = {};
+      const headers = { 'X-Requested-With': 'AlphaTrade' };
       const key = getStoredApiKey();
       if (key) {
         headers['X-API-Key'] = key;

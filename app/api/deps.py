@@ -118,6 +118,16 @@ def require_api_key(request: Request, api_key: str | None = Security(_api_key_he
       with _SessionLocal() as db:
         user = db.query(UserRecord).filter(UserRecord.id == user_id).first()
         if user is not None and getattr(user, "is_active", True):
+          if (
+              not bearer
+              and cookie_jwt
+              and request.method.upper() in ("POST", "PUT", "PATCH", "DELETE")
+              and request.headers.get("X-Requested-With") != "AlphaTrade"
+          ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="CSRF header required for cookie-authenticated mutations.",
+            )
           request.state.auth_principal = {
               "auth_type": "jwt",
               "user_id": user.id,
