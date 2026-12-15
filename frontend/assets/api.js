@@ -135,19 +135,17 @@
 
 
     function getStoredJwt() {
-      return sessionStorage.getItem('ALPHATRADE_JWT') || '';
+      return '';
     }
 
     window._authFormMode = 'login';
+    window._sessionAuthed = false;
 
 
     function _getApiHeaders() {
       const headers = {};
-      const jwtToken = getStoredJwt();
       const key = getStoredApiKey();
-      if (jwtToken) {
-        headers['Authorization'] = `Bearer ${jwtToken}`;
-      } else if (key) {
+      if (key) {
         headers['X-API-Key'] = key;
       }
       return headers;
@@ -159,9 +157,11 @@
       try {
         const resp = await fetch(apiUrl(endpoint), {
           headers: _getApiHeaders(),
+          credentials: 'include',
           signal: controller.signal,
         });
         if (resp.status === 401) {
+          window._sessionAuthed = false;
           sessionStorage.removeItem('ALPHATRADE_JWT');
           applyUserRoleConstraints(null);
           updateAuthBadge(true);
@@ -170,7 +170,7 @@
           return null;
         }
         if (!resp.ok) return null;
-        if (getStoredApiKey()) updateAuthBadge(false);
+        if (getStoredApiKey() || window._sessionAuthed) updateAuthBadge(false);
         return await resp.json();
       } catch (e) {
         console.warn('Fetch failed for', endpoint, e);
@@ -187,10 +187,12 @@
         const resp = await fetch(apiUrl(endpoint), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ..._getApiHeaders() },
+          credentials: 'include',
           body: body !== undefined ? JSON.stringify(body) : undefined,
           signal: controller.signal,
         });
         if (resp.status === 401) {
+          window._sessionAuthed = false;
           sessionStorage.removeItem('ALPHATRADE_JWT');
           applyUserRoleConstraints(null);
           updateAuthBadge(true);
@@ -198,7 +200,7 @@
           clearSkeletons();
           throw new Error('Authentication required (401)');
         }
-        if (getStoredApiKey()) updateAuthBadge(false);
+        if (getStoredApiKey() || window._sessionAuthed) updateAuthBadge(false);
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           throw new Error(data.detail || data.message || `HTTP ${resp.status}`);
@@ -216,7 +218,7 @@
     }
 
     function _hasAuthCredentials() {
-      return Boolean(getStoredJwt() || getStoredApiKey());
+      return Boolean(window._sessionAuthed || window._currentUser || getStoredApiKey());
     }
 
 

@@ -94,10 +94,11 @@ _api_key_header_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 def require_api_key(request: Request, api_key: str | None = Security(_api_key_header_scheme)) -> None:
-  """Authenticate via legacy X-API-Key / operator Bearer token or per-user JWT."""
+  """Authenticate via legacy X-API-Key / operator Bearer token or per-user JWT (Bearer or HttpOnly cookie)."""
   expected = os.environ.get("ALPHATRADE_API_KEY", "").strip()
   authorization = request.headers.get("Authorization", "")
   bearer = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+  cookie_jwt = (request.cookies.get("alphatrade_session") or "").strip()
   supplied = api_key or bearer
 
   if expected and supplied and secrets.compare_digest(supplied.encode(), expected.encode()):
@@ -109,9 +110,10 @@ def require_api_key(request: Request, api_key: str | None = Security(_api_key_he
     }
     return
 
-  if bearer:
+  jwt_token = bearer or cookie_jwt
+  if jwt_token:
     try:
-      claims = decode_access_token(bearer)
+      claims = decode_access_token(jwt_token)
       user_id = int(claims["sub"])
       with _SessionLocal() as db:
         user = db.query(UserRecord).filter(UserRecord.id == user_id).first()

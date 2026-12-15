@@ -6,7 +6,7 @@ import os
 import secrets
 import threading
 import time
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
 from app.api.deps import _SessionLocal, require_api_key
@@ -20,6 +20,25 @@ from app.core.security import (
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication & Vault"])
+SESSION_COOKIE_NAME = "alphatrade_session"
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+  """Attach signed JWT in an HttpOnly SameSite=Lax cookie."""
+  host = (request.url.hostname or "").lower()
+  is_local_paper = (
+      os.environ.get("ALPHATRADE_EXECUTION_MODE", "PAPER").strip().upper() == "PAPER"
+      and host in ("localhost", "127.0.0.1", "testserver")
+  )
+  response.set_cookie(
+      key=SESSION_COOKIE_NAME,
+      value=token,
+      httponly=True,
+      secure=not is_local_paper,
+      samesite="lax",
+      path="/",
+      max_age=86400,
+  )
 
 
 class RegisterRequest(BaseModel):
@@ -110,7 +129,7 @@ def _enforce_auth_rate_limit(request: Request, action: str, env_var: str, defaul
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-def register_user(payload: RegisterRequest, request: Request):
+def register_user(payload: RegisterRequest, request: Request, response: Response):
   """Register a new user in PAPER mode; OWNER role requires ALPHATRADE_OWNER_EMAIL + bootstrap secret."""
   _enforce_auth_rate_limit(request, "register", "ALPHATRADE_AUTH_RATE_LIMIT_REGISTER", 5)
   email_norm = (payload.email or "").strip().lower()
@@ -155,6 +174,11 @@ def register_user(payload: RegisterRequest, request: Request):
     )
     db.add(user)
     db.commit()
+    try:
+      token = create_access_token(user_id=int(user.id), email=user.email, role=user.role)
+      _set_session_cookie(response, request, token)
+    except SecurityConfigError:
+      pass
     return {
         "id": user.id,
         "email": user.email,
@@ -164,7 +188,7 @@ def register_user(payload: RegisterRequest, request: Request):
 
 
 @router.post("/login")
-def login_user(payload: LoginRequest, request: Request):
+def login_user(payload: LoginRequest, request: Request, response: Response):
   """Authenticate user credentials and issue a signed HS256 JWT."""
   _enforce_auth_rate_limit(request, "login", "ALPHATRADE_AUTH_RATE_LIMIT_LOGIN", 10)
   email_norm = (payload.email or "").strip().lower()
@@ -184,6 +208,7 @@ def login_user(payload: LoginRequest, request: Request):
     except SecurityConfigError as exc:
       raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    _set_session_cookie(response, request, token)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -194,6 +219,13 @@ def login_user(payload: LoginRequest, request: Request):
             "execution_mode": user.execution_mode,
         },
     }
+
+
+@router.post("/logout")
+def logout_session(response: Response):
+  """Clear the HttpOnly session cookie."""
+  response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", samesite="lax")
+  return {"status": "SIGNED_OUT"}
 
 
 @router.get("/me", dependencies=[Depends(require_api_key)])

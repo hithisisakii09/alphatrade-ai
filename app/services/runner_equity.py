@@ -1,0 +1,879 @@
+"""Intraday equity tick orchestration, protective SL-M management, and meta-ensemble evaluation."""
+
+from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
+import inspect
+import logging
+import os
+import time as timemod
+from typing import Any
+
+from app.backtest.engine import EventDrivenBacktester
+from app.core.clock import IST, NSECalendar, ist_datetime, to_ist
+from app.core.config import load_app_config
+from app.core.database import (
+    MarketCandleRecord,
+    OrderRecord,
+    PositionRecord,
+    RiskDecisionRecord,
+    TradeSignalRecord,
+    init_db,
+)
+from app.reporting.reports import generate_daily_report
+from app.core.execution_guard import is_live_mode_authorized
+from app.core.money import round_paise, to_decimal
+from app.data.models import CandleBar
+from app.data.providers import ProviderAuthenticationError
+from app.data.validator import aggregate_1m_to_nm
+from app.execution.gateway import BrokerOrderRequest
+from app.execution.paper_broker import PaperBroker
+from app.market.indicators import (
+    compute_atr_series,
+    compute_higher_timeframe_ema,
+    compute_opening_range,
+    compute_session_vwap,
+    compute_session_vwap_std,
+    compute_time_of_day_rvol,
+)
+from app.market.regime import VolatilityRegimeClassifier
+from app.portfolio.ledger import PortfolioLedger
+from app.strategy.etf_dual_momentum import ETFS
+
+logger = logging.getLogger(__name__)
+
+
+def has_provider_credentials(runner) -> bool:
+  """Return True if the active broker data provider has credentials (or doesn't need any)."""
+  pname = str(getattr(runner.provider, "provider_name", "")).upper()
+  if pname == "ANGEL_SMARTAPI":
+    return bool(
+        getattr(runner.provider, "jwt_token", None)
+        or (
+            getattr(runner.provider, "api_key", None)
+            and getattr(runner.provider, "client_code", None)
+            and getattr(runner.provider, "password", None)
+            and getattr(runner.provider, "totp_secret", None)
+        )
+    )
+  if pname == "FYERS_V3":
+    return bool(
+        getattr(runner.provider, "app_id", None)
+        and getattr(runner.provider, "access_token", None)
+    )
+  if pname == "UPSTOX_V3":
+    return bool(getattr(runner.provider, "access_token", None))
+  return True
+
+
+def skip_no_credentials(runner, session_date: str, dt_ist: datetime) -> dict[str, Any]:
+  pname = getattr(runner.provider, "provider_name", "UNKNOWN")
+  if runner._no_creds_logged_date != session_date:
+    logger.info(
+        "Intraday tick skipped for %s: no %s credentials configured in PAPER mode "
+        "(set ALPHATRADE_DATA_PROVIDER=YFINANCE for free cloud candles).",
+        session_date,
+        pname,
+    )
+    runner._no_creds_logged_date = session_date
+  return {
+      "status": "SKIPPED_NO_CREDENTIALS",
+      "provider": pname,
+      "session_date": session_date,
+      "timestamp_ist": dt_ist.isoformat(),
+  }
+
+
+def run_intraday_equity_tick(
+    runner,
+    now_utc: datetime | None = None,
+    custom_bars_by_symbol: dict[str, list[CandleBar]] | None = None,
+    symbols: list[str] | None = None,
+) -> dict[str, Any]:
+  start_perf = timemod.perf_counter()
+  ts = now_utc or datetime.now(timezone.utc)
+  dt_ist = to_ist(ts)
+  session_date = dt_ist.strftime("%Y-%m-%d")
+
+  # Calendar check (skip if holiday unless custom bars provided for testing)
+  if custom_bars_by_symbol is None and not runner.calendar.is_trading_day(ts):
+    return {
+        "status": "SKIPPED_NON_TRADING_DAY",
+        "session_date": session_date,
+        "timestamp_ist": dt_ist.isoformat(),
+    }
+
+  # Market hours check (09:15 - 15:30 IST)
+  ist_time = dt_ist.time()
+  if custom_bars_by_symbol is None and (ist_time < time(9, 15) or ist_time >= time(15, 30)):
+    return {
+        "status": "MARKET_CLOSED",
+        "session_date": session_date,
+        "timestamp_ist": dt_ist.isoformat(),
+    }
+
+  # 15:00 IST Forced EOD Liquidation Check
+  eod_time = datetime.strptime(runner.config.strategy.liquidation_start_ist, "%H:%M").time()
+  if ist_time >= eod_time:
+    liq_res = runner.job_eod_liquidation(ts)
+    return {
+        "status": "EOD_LIQUIDATION_WINDOW",
+        "session_date": session_date,
+        "timestamp_ist": dt_ist.isoformat(),
+        "liquidation_result": liq_res,
+    }
+
+  if custom_bars_by_symbol is None and not is_live_mode_authorized() and not has_provider_credentials(runner):
+    return skip_no_credentials(runner, session_date, dt_ist)
+
+  summary: dict[str, Any] = {
+      "status": "SUCCESS",
+      "session_date": session_date,
+      "timestamp_ist": dt_ist.isoformat(),
+      "symbols_evaluated": 0,
+      "signals_generated": [],
+      "orders_placed": [],
+      "orders_filled": [],
+      "positions_closed": [],
+      "open_positions_count": 0,
+      "errors": [],
+  }
+
+  entry_cutoff = datetime.strptime(runner.config.strategy.entry_cutoff_ist, "%H:%M").time()
+  target_symbols = symbols or (list(custom_bars_by_symbol.keys()) if custom_bars_by_symbol else runner.symbols_universe)
+  if runner.enable_options_runner and runner.config.active_risk_profile == "NANO_5K" and custom_bars_by_symbol is None and symbols is None:
+    # Focus 100% of micro-capital margin on NIFTY F&O; only monitor any already-open equity positions.
+    with runner.SessionLocal() as db:
+      open_eq = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+      target_symbols = [p.symbol for p in open_eq if not (len(p.symbol) > 3 and p.symbol[-2:] in ("CE", "PE") and p.symbol[-3].isdigit())]
+
+  # Check session rollover for live candle cache
+  runner.candle_cache.check_session_rollover(session_date)
+
+  with runner.SessionLocal() as db:
+    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital)
+    broker = PaperBroker(
+        db, ledger, runner.cost_engine, runner.risk_engine, notification_service=runner.notification_service
+    )
+    broker.recover_state_after_restart()
+
+    active_tier = runner.capital_router.get_active_tier(session_date)
+    if active_tier is None:
+      tier_cash = ledger.get_cash_balance()
+      if is_live_mode_authorized() and runner.live_gateway is not None:
+        try:
+          rms_cash = runner.live_gateway.get_margins().available_cash
+          if rms_cash > Decimal("0"):
+            tier_cash = rms_cash
+        except Exception:
+          pass
+      active_tier = runner.capital_router.evaluate_and_lock(tier_cash, now_utc=ts)
+
+    nifty_strongly_bearish = is_nifty_bearish_for_tick(runner, custom_bars_by_symbol)
+
+    for sym in target_symbols:
+      try:
+        # 1. Ingest 1m candles with Live Incremental Caching
+        if custom_bars_by_symbol and sym in custom_bars_by_symbol:
+          bars = custom_bars_by_symbol[sym]
+          valid_bars = [b for b in bars if runner.validator.validate_bar(b)[0]]
+          runner.candle_cache.update_bars(sym, valid_bars)
+        else:
+          cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
+          if cached_last_ts is not None:
+            fetch_start_utc = cached_last_ts + timedelta(minutes=1)
+            if fetch_start_utc <= ts:
+              new_raw = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
+              new_valid = [
+                  b
+                  for b in new_raw
+                  if runner.validator.validate_bar(b)[0]
+                  and sym not in runner.validator.quarantined_symbols
+              ]
+              runner.candle_cache.update_bars(sym, new_valid)
+          else:
+            start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+            raw_bars = runner.provider.fetch_1m_candles(sym, start_utc, ts)
+            valid_bars = [
+                b
+                for b in raw_bars
+                if runner.validator.validate_bar(b)[0]
+                and sym not in runner.validator.quarantined_symbols
+            ]
+            runner.candle_cache.update_bars(sym, valid_bars)
+
+        valid_bars = runner.candle_cache.get_bars(sym)
+        if not valid_bars:
+          continue
+
+        summary["symbols_evaluated"] += 1
+        latest_bar = valid_bars[-1]
+        prev_close = runner.prev_daily_closes.get(sym, valid_bars[0].open)
+        lower_circuit, upper_circuit = runner.registry.compute_price_bands(sym, prev_close)
+
+        # 3. Position Management on Latest 1m Bar (trailing stops / stop-loss)
+        open_pos = ledger.get_open_position_by_symbol(sym)
+        if open_pos is not None:
+          eval_res = runner.risk_engine.evaluate_position_bar_1m(
+              bar_open=latest_bar.open,
+              bar_high=latest_bar.high,
+              bar_low=latest_bar.low,
+              bar_close=latest_bar.close,
+              bar_timestamp_utc=latest_bar.timestamp_utc,
+              initial_stop_price=to_decimal(open_pos.initial_stop_price),
+              trailing_activation_price=to_decimal(open_pos.trailing_activation_price),
+              trailing_drop_pct=to_decimal(open_pos.trailing_drop_pct),
+              trailing_activated=bool(open_pos.trailing_activated),
+              highest_price_since_entry=to_decimal(open_pos.highest_price_since_entry),
+          )
+          # Update trailing stop state
+          if (
+              open_pos.trailing_activated != eval_res.trailing_activated
+              or open_pos.highest_price_since_entry != eval_res.highest_price_since_entry
+              or open_pos.current_stop_price != eval_res.current_stop_price
+          ):
+            stop_changed = open_pos.current_stop_price != eval_res.current_stop_price
+            open_pos.trailing_activated = eval_res.trailing_activated
+            open_pos.highest_price_since_entry = eval_res.highest_price_since_entry
+            open_pos.current_stop_price = eval_res.current_stop_price
+            db.flush()
+            if stop_changed and is_live_mode_authorized() and runner.live_gateway:
+              replace_protective_slm(runner, sym, open_pos.quantity, eval_res.current_stop_price, latest_bar.timestamp_utc)
+
+          # Execute exit if stop triggered (broker-first in LIVE mode)
+          if eval_res.should_exit and eval_res.trigger_price is not None:
+            exit_idem_key = f"LIVE_EXIT_{open_pos.position_id}_{latest_bar.timestamp_utc.strftime('%H%M%S')}"
+            exit_exec_price = eval_res.trigger_price
+            if is_live_mode_authorized() and runner.live_gateway:
+              slm_filled_resp = cancel_protective_slm(runner, sym)
+              if slm_filled_resp is not None and getattr(slm_filled_resp, "status", None) == "FILLED":
+                avg_p = getattr(slm_filled_resp, "average_price", None)
+                if avg_p is not None and avg_p > Decimal("0"):
+                  exit_exec_price = avg_p
+                logger.info(
+                    f"Protective SL-M already FILLED for {sym}: broker_order_id={slm_filled_resp.broker_order_id} "
+                    f"price={exit_exec_price} — skipping duplicate MARKET SELL."
+                )
+              else:
+                try:
+                  live_exit_req = BrokerOrderRequest(
+                      symbol=sym,
+                      side="SELL",
+                      quantity=open_pos.quantity,
+                      price=eval_res.trigger_price,
+                      order_type="MARKET",
+                      product_type="MIS",
+                      idempotency_key=exit_idem_key,
+                  )
+                  live_resp = runner.live_gateway.place_order(live_exit_req)
+                  if live_resp.status not in ("ACCEPTED", "FILLED"):
+                    logger.error(
+                        f"Angel One EXIT REJECTED for {sym}: {live_resp.rejection_reason} "
+                        f"— keeping local position OPEN to retry on next tick."
+                    )
+                    continue
+                  logger.info(
+                      f"Angel One EXIT confirmed for {sym}: broker_order_id={live_resp.broker_order_id} "
+                      f"reason={eval_res.exit_reason} price={eval_res.trigger_price}"
+                  )
+                except Exception as e:
+                  logger.error(
+                      f"Angel One EXIT exception for {sym}: {e} "
+                      f"— keeping local position OPEN to retry on next tick."
+                  )
+                  continue
+
+            exit_order, _ = broker.submit_order(
+                idempotency_key=exit_idem_key,
+                symbol=sym,
+                session_date=session_date,
+                side="SELL",
+                quantity=open_pos.quantity,
+                reference_price=exit_exec_price,
+                timestamp_utc=latest_bar.timestamp_utc,
+            )
+            exit_order.reason = eval_res.exit_reason
+            sell_fill = broker.execute_fill_on_bar(
+                exit_order,
+                bar_open_price=exit_exec_price,
+                timestamp_utc=latest_bar.timestamp_utc,
+                upper_circuit=upper_circuit,
+                lower_circuit=lower_circuit,
+            )
+            if sell_fill:
+              summary["positions_closed"].append({
+                  "symbol": sym,
+                  "reason": eval_res.exit_reason,
+                  "exit_price": str(sell_fill.fill_price),
+              })
+            continue
+
+        # 4. Opening Range Formation (09:15 - 09:30 IST)
+        orb_state = compute_opening_range(valid_bars, runner.config.strategy.opening_range_minutes)
+        if not orb_state.is_complete:
+          continue
+
+        # 5. Breakout Signal & Entry Evaluation (09:30 to 14:30 IST)
+        if ist_time < entry_cutoff and open_pos is None:
+          bars_5m = aggregate_1m_to_nm(valid_bars, 5)
+          if not bars_5m:
+            continue
+          latest_5m = bars_5m[-1]
+          vwap = compute_session_vwap(valid_bars)
+          vwap_std = (
+              compute_session_vwap_std(valid_bars, vwap)
+              if runner.config.strategy.require_vwap_volatility_cap
+              else None
+          )
+          cum_vol = sum(b.volume for b in valid_bars)
+          rvol_baselines = runner._get_historical_rvol_baselines(db, sym, session_date, ist_time, cum_vol)
+          rvol = compute_time_of_day_rvol(cum_vol, rvol_baselines)
+
+          htf_ema = (
+              compute_higher_timeframe_ema(
+                  valid_bars,
+                  htf_minutes=runner.config.strategy.macro_timeframe_minutes,
+                  period=runner.config.strategy.macro_ema_period,
+              )
+              if runner.config.strategy.require_macro_trend_alignment
+              else None
+          )
+
+          regime_state = None
+          if (
+              getattr(runner.config.strategy, "require_regime_filter", False)
+              and len(valid_bars) >= getattr(runner.config.strategy, "regime_min_bars", 20)
+          ):
+            clf = VolatilityRegimeClassifier(
+                min_bars=getattr(runner.config.strategy, "regime_min_bars", 20),
+                max_iter=30,
+            )
+            clf.fit(
+                closes=[float(b.close) for b in valid_bars],
+                highs=[float(b.high) for b in valid_bars],
+                lows=[float(b.low) for b in valid_bars],
+            )
+            regime_state = clf.predict_current()
+
+          sig_eval = runner.strategy_engine.evaluate_5m_bar(
+              bar_5m=latest_5m,
+              orb_state=orb_state,
+              vwap=vwap,
+              rvol=rvol,
+              estimated_spread_pct=Decimal("0.0005"),
+              prev_daily_close=prev_close,
+              nifty_strongly_bearish=nifty_strongly_bearish,
+              htf_ema=htf_ema,
+              vwap_std=vwap_std,
+              regime_state=regime_state,
+              exclude_midday_chop=active_tier.exclude_midday_chop if active_tier is not None else None,
+          )
+
+          if sig_eval.triggered and sig_eval.signal_id:
+            # Check idempotency in DB
+            existing_sig = db.query(TradeSignalRecord).filter_by(signal_id=sig_eval.signal_id).first()
+            if existing_sig is None:
+              trade_sig = TradeSignalRecord(
+                  signal_id=sig_eval.signal_id,
+                  symbol=sym,
+                  session_date=session_date,
+                  timestamp_utc=latest_bar.timestamp_utc,
+                  direction="LONG",
+                  signal_price=sig_eval.signal_price,
+                  orb_high=sig_eval.orb_high,
+                  orb_low=sig_eval.orb_low,
+                  vwap=sig_eval.vwap,
+                  rvol=sig_eval.rvol,
+                  status="PROPOSED",
+                  explanation=sig_eval.explanation,
+              )
+              db.add(trade_sig)
+              db.flush()
+
+              summary["signals_generated"].append({
+                  "signal_id": sig_eval.signal_id,
+                  "symbol": sym,
+                  "price": str(sig_eval.signal_price),
+                  "orb_high": str(sig_eval.orb_high),
+              })
+
+              # Risk Engine Evaluation
+              atr_series = compute_atr_series(valid_bars, 14)
+              latest_atr = atr_series[-1] if atr_series and atr_series[-1] is not None else None
+              open_syms = {p.symbol for p in ledger.get_open_positions()}
+              risk_dec = runner.risk_engine.evaluate_entry_signal(
+                  symbol=sym,
+                  session_date=session_date,
+                  signal_timestamp_utc=latest_bar.timestamp_utc,
+                  candidate_entry_price=sig_eval.signal_price,
+                  orb_low=orb_state.orb_low,
+                  current_capital_inr=runner.risk_profile.reference_capital,
+                  available_cash_inr=ledger.get_cash_balance(),
+                  deployed_exposure_inr=ledger.get_deployed_exposure(),
+                  open_positions_Symbols=open_syms,
+                  daily_realized_pnl_inr=ledger.get_daily_realized_pnl(session_date),
+                  daily_unrealized_pnl_inr=ledger.get_daily_unrealized_pnl(),
+                  atr_value=latest_atr,
+                  bar_volume=latest_bar.volume,
+                  max_fee_to_notional_pct=active_tier.max_fee_to_notional_pct if active_tier is not None else None,
+              )
+
+              risk_rec = RiskDecisionRecord(
+                  signal_id=sig_eval.signal_id,
+                  symbol=sym,
+                  timestamp_utc=latest_bar.timestamp_utc,
+                  approved=risk_dec.approved,
+                  reason_code=risk_dec.reason_code,
+                  approved_quantity=risk_dec.approved_quantity,
+                  risk_budget_inr=risk_dec.risk_budget_inr,
+                  cost_to_risk_ratio=risk_dec.cost_to_risk_ratio,
+                  explanation=risk_dec.explanation,
+              )
+              db.add(risk_rec)
+              db.flush()
+
+              if risk_dec.approved and risk_dec.approved_quantity >= 1:
+                trade_sig.status = "APPROVED"
+                order, _ = broker.submit_order(
+                    idempotency_key=f"LIVE_ENTRY_{sig_eval.signal_id}",
+                    symbol=sym,
+                    session_date=session_date,
+                    side="BUY",
+                    quantity=risk_dec.approved_quantity,
+                    reference_price=latest_bar.close,
+                    timestamp_utc=latest_bar.timestamp_utc,
+                    signal_id=sig_eval.signal_id,
+                )
+                summary["orders_placed"].append({
+                    "order_id": order.order_id,
+                    "symbol": sym,
+                    "qty": order.requested_qty,
+                })
+
+                # FIX: Gate the internal fill on Angel One ACCEPTANCE first (LIVE mode).
+                # Only record the internal position if the real broker confirms the order.
+                if is_live_mode_authorized() and runner.live_gateway:
+                  live_req = BrokerOrderRequest(
+                      symbol=sym,
+                      side="BUY",
+                      quantity=risk_dec.approved_quantity,
+                      price=latest_bar.close,
+                      order_type="MARKET",
+                      product_type="MIS",
+                      idempotency_key=f"LIVE_ENTRY_{sig_eval.signal_id}",
+                  )
+                  try:
+                    live_resp = runner.live_gateway.place_order(live_req)
+                  except Exception as e:
+                    logger.error(f"Live entry order exception for {sym}: {e} — skipping internal fill to avoid phantom position")
+                    trade_sig.status = "LIVE_GATEWAY_ERROR"
+                    db.commit()
+                    continue
+                  if live_resp.status not in ("ACCEPTED", "FILLED"):
+                    logger.error(
+                        f"Angel One REJECTED entry for {sym}: {live_resp.rejection_reason} "
+                        f"— skipping internal fill to avoid phantom position"
+                    )
+                    trade_sig.status = f"ANGEL_REJECTED_{live_resp.rejection_reason}"
+                    db.commit()
+                    continue
+                  logger.info(
+                      f"Angel One entry CONFIRMED for {sym}: broker_order_id={live_resp.broker_order_id} "
+                      f"qty={risk_dec.approved_quantity} price={latest_bar.close}"
+                  )
+
+                # Angel One confirmed (or paper mode) — now record internal fill
+                fill = broker.execute_fill_on_bar(
+                    order,
+                    bar_open_price=latest_bar.close,
+                    timestamp_utc=latest_bar.timestamp_utc,
+                    orb_low=orb_state.orb_low,
+                    upper_circuit=upper_circuit,
+                    lower_circuit=lower_circuit,
+                )
+                if fill:
+                  trade_sig.status = "EXECUTED"
+                  summary["orders_filled"].append({
+                      "order_id": order.order_id,
+                      "fill_id": fill.fill_id,
+                      "symbol": sym,
+                      "fill_price": str(fill.fill_price),
+                  })
+                  if is_live_mode_authorized() and runner.live_gateway:
+                    logger.info(
+                        f"Internal ledger updated for LIVE position: {sym} "
+                        f"qty={fill.quantity} @ {fill.fill_price}"
+                    )
+                    place_protective_slm(runner, sym, fill.quantity, risk_dec.initial_stop_price, latest_bar.timestamp_utc)
+              else:
+                trade_sig.status = f"REJECTED_{risk_dec.reason_code}"
+              db.commit()
+
+          elif (
+              runner.meta_ensemble is not None
+              and active_tier is not None
+              and ist_time < entry_cutoff
+              and (
+                  "VWAP_REVERSION" in active_tier.enabled_strategies
+                  or "STAT_ARB" in active_tier.enabled_strategies
+              )
+          ):
+            evaluate_meta_ensemble_for_symbol(runner, 
+                db=db,
+                ledger=ledger,
+                broker=broker,
+                sym=sym,
+                session_date=session_date,
+                valid_bars=valid_bars,
+                latest_bar=latest_bar,
+                orb_state=orb_state,
+                regime_state=regime_state,
+                active_tier=active_tier,
+                latest_atr=None,
+                upper_circuit=upper_circuit,
+                lower_circuit=lower_circuit,
+                summary=summary,
+            )
+
+      except ProviderAuthenticationError:
+        if summary["symbols_evaluated"] == 0 and not is_live_mode_authorized():
+          return skip_no_credentials(runner, session_date, dt_ist)
+        logger.warning(f"Auth error evaluating live tick for {sym}")
+        summary["errors"].append({"symbol": sym, "error": "ProviderAuthenticationError"})
+      except Exception as sym_err:
+        logger.warning(f"Error evaluating live tick for {sym}: {sym_err}")
+        summary["errors"].append({"symbol": sym, "error": str(sym_err)})
+
+    summary["open_positions_count"] = len(ledger.get_open_positions())
+
+    # Live Mark-to-Market valuation, cash balance & equity snapshot
+    mark_prices = {
+        sym: runner.candle_cache.get_latest_price(sym)
+        for sym in target_symbols
+        if runner.candle_cache.get_latest_price(sym) is not None
+    }
+    snap = ledger.take_snapshot(ts, mark_prices=mark_prices)
+    summary["live_cash_inr"] = str(snap.cash_balance_inr)
+    summary["deployed_exposure_inr"] = str(snap.deployed_exposure_inr)
+    summary["unrealized_pnl_inr"] = str(snap.unrealized_pnl_inr)
+    summary["net_equity_inr"] = str(snap.net_equity_inr)
+    summary["candle_cache_stats"] = runner.candle_cache.get_cache_stats()
+
+    # Latency Telemetry Tracking
+    elapsed_ms = (timemod.perf_counter() - start_perf) * 1000.0
+    summary["latency_ms"] = round(elapsed_ms, 2)
+    summary["latency_budget_exceeded"] = elapsed_ms > 500.0
+
+    runner.total_ticks_executed += 1
+    runner.recent_tick_latencies.append({
+        "timestamp_ist": dt_ist.isoformat(),
+        "latency_ms": round(elapsed_ms, 2),
+        "symbols_evaluated": summary["symbols_evaluated"],
+        "signals": len(summary["signals_generated"]),
+        "orders": len(summary["orders_placed"]),
+    })
+    if len(runner.recent_tick_latencies) > 100:
+      runner.recent_tick_latencies.pop(0)
+
+    if elapsed_ms > 500.0:
+      logger.warning(
+          "Intraday tick evaluation exceeded 500ms budget: %.2f ms (symbols: %d)",
+          elapsed_ms,
+          summary["symbols_evaluated"],
+      )
+
+    if runner.enable_options_runner and custom_bars_by_symbol is None:
+      try:
+        summary["options_tick"] = runner.job_options_tick(now_utc=ts)
+      except Exception as opt_err:
+        logger.warning("Options runner tick failed: %s", opt_err)
+        summary["options_tick"] = {"status": "ERROR", "error": str(opt_err)}
+
+    if summary["symbols_evaluated"] > 0 or (
+        isinstance(summary.get("options_tick"), dict)
+        and summary["options_tick"].get("status") not in (None, "NO_NIFTY_DATA", "ERROR")
+    ):
+      runner.watchdog.record_tick(ts)
+
+    return summary
+
+
+def evaluate_meta_ensemble_for_symbol(
+    runner,
+    db: Any,
+    ledger: PortfolioLedger,
+    broker: PaperBroker,
+    sym: str,
+    session_date: str,
+    valid_bars: list[CandleBar],
+    latest_bar: CandleBar,
+    orb_state: Any,
+    regime_state: Any,
+    active_tier: Any,
+    latest_atr: Decimal | None,
+    upper_circuit: Decimal | None,
+    lower_circuit: Decimal | None,
+    summary: dict[str, Any],
+) -> None:
+  try:
+    ens_orders = runner.meta_ensemble.evaluate_ensemble(sym, valid_bars, regime_state=regime_state)
+  except Exception as exc:
+    logger.warning("MetaStrategyEnsemble evaluation failed for %s: %s", sym, exc)
+    return
+
+  if latest_atr is None and len(valid_bars) >= 15:
+    atr_series = compute_atr_series(valid_bars, 14)
+    latest_atr = atr_series[-1] if atr_series else None
+
+  allow_vwap = "VWAP_REVERSION" in active_tier.enabled_strategies
+  allow_statarb = "STAT_ARB" in active_tier.enabled_strategies
+  for ens_ord in ens_orders or []:
+    if getattr(ens_ord, "side", "").upper() != "BUY":
+      continue
+    parts = [str(s).upper() for s in (getattr(ens_ord, "participating_strategies", None) or [])]
+    if parts:
+      is_allowed = any(
+          (allow_vwap and "VWAP" in p) or (allow_statarb and "STAT" in p)
+          for p in parts
+      )
+      if not is_allowed:
+        continue
+    open_syms = {p.symbol for p in ledger.get_open_positions()}
+    ref_price = to_decimal(ens_ord.reference_price)
+    stop_anchor = to_decimal(ens_ord.stop_loss_price) if getattr(ens_ord, "stop_loss_price", None) else orb_state.orb_low
+    risk_dec = runner.risk_engine.evaluate_entry_signal(
+        symbol=sym,
+        session_date=session_date,
+        signal_timestamp_utc=latest_bar.timestamp_utc,
+        candidate_entry_price=ref_price,
+        orb_low=stop_anchor,
+        current_capital_inr=runner.risk_profile.reference_capital,
+        available_cash_inr=ledger.get_cash_balance(),
+        deployed_exposure_inr=ledger.get_deployed_exposure(),
+        open_positions_Symbols=open_syms,
+        daily_realized_pnl_inr=ledger.get_daily_realized_pnl(session_date),
+        daily_unrealized_pnl_inr=ledger.get_daily_unrealized_pnl(),
+        atr_value=latest_atr,
+        bar_volume=latest_bar.volume,
+        max_fee_to_notional_pct=active_tier.max_fee_to_notional_pct,
+    )
+    if not risk_dec.approved or risk_dec.approved_quantity <= 0:
+      continue
+
+    idem_key = f"ENSEMBLE_{ens_ord.ensemble_order_id}"
+    order, _ = broker.submit_order(
+        idempotency_key=idem_key,
+        symbol=sym,
+        session_date=session_date,
+        side="BUY",
+        quantity=risk_dec.approved_quantity,
+        reference_price=ref_price,
+        timestamp_utc=latest_bar.timestamp_utc,
+        signal_id=ens_ord.ensemble_order_id,
+    )
+    summary["orders_placed"].append({"order_id": order.order_id, "symbol": sym, "qty": order.requested_qty})
+    if is_live_mode_authorized() and runner.live_gateway:
+      try:
+        live_resp = runner.live_gateway.place_order(BrokerOrderRequest(
+            symbol=sym,
+            side="BUY",
+            quantity=risk_dec.approved_quantity,
+            price=ref_price,
+            order_type="MARKET",
+            product_type="MIS",
+            idempotency_key=idem_key,
+        ))
+        if live_resp.status not in ("ACCEPTED", "FILLED"):
+          continue
+      except Exception as exc:
+        logger.warning("Live MetaEnsemble order failed for %s: %s", sym, exc)
+        continue
+    fill = broker.execute_fill_on_bar(
+        order,
+        bar_open_price=ref_price,
+        timestamp_utc=latest_bar.timestamp_utc,
+        orb_low=stop_anchor,
+        upper_circuit=upper_circuit,
+        lower_circuit=lower_circuit,
+    )
+    if fill:
+      summary["orders_filled"].append({
+          "order_id": order.order_id,
+          "fill_id": fill.fill_id,
+          "symbol": sym,
+          "fill_price": str(fill.fill_price),
+      })
+      if is_live_mode_authorized() and runner.live_gateway:
+        place_protective_slm(runner, sym, fill.quantity, risk_dec.initial_stop_price, latest_bar.timestamp_utc)
+    db.commit()
+    break
+
+
+def place_protective_slm(runner, symbol: str, quantity: int, stop_price: Decimal, ts: datetime) -> None:
+  if not runner.live_gateway or quantity <= 0:
+    return
+  try:
+    slm_req = BrokerOrderRequest(
+        symbol=symbol,
+        side="SELL",
+        quantity=quantity,
+        order_type="SL-M",
+        trigger_price=stop_price,
+        product_type="MIS",
+        idempotency_key=f"LIVE_SLM_{symbol}_{ts.strftime('%H%M%S')}",
+    )
+    resp = runner.live_gateway.place_order(slm_req)
+    if resp.status in ("ACCEPTED", "FILLED") and resp.broker_order_id:
+      runner._protective_slm_orders[symbol] = resp.broker_order_id
+      logger.info("Placed protective SL-M for %s qty=%d trigger=%s id=%s", symbol, quantity, stop_price, resp.broker_order_id)
+  except Exception as exc:
+    logger.warning("Failed to place protective SL-M for %s: %s", symbol, exc)
+
+
+def cancel_protective_slm(runner, symbol: str) -> Any | None:
+  slm_id = runner._protective_slm_orders.pop(symbol, None)
+  if not slm_id or not runner.live_gateway:
+    return None
+  if hasattr(runner.live_gateway, "get_order_status"):
+    try:
+      status_resp = runner.live_gateway.get_order_status(slm_id)
+      if status_resp is not None and getattr(status_resp, "status", None) == "FILLED":
+        logger.info(
+            "Protective SL-M %s for %s is already FILLED at avg=%s",
+            slm_id,
+            symbol,
+            getattr(status_resp, "average_price", None),
+        )
+        return status_resp
+    except Exception as exc:
+      logger.warning("Failed to check status of protective SL-M %s for %s: %s", slm_id, symbol, exc)
+  if hasattr(runner.live_gateway, "cancel_order"):
+    try:
+      runner.live_gateway.cancel_order(slm_id)
+    except Exception as exc:
+      logger.warning("Failed to cancel protective SL-M %s for %s: %s", slm_id, symbol, exc)
+  return None
+
+
+def replace_protective_slm(runner, symbol: str, quantity: int, stop_price: Decimal, ts: datetime) -> None:
+  cancel_protective_slm(runner, symbol)
+  place_protective_slm(runner, symbol, quantity, stop_price, ts)
+
+
+def is_live_gateway_connected(runner) -> bool:
+  if not runner.live_gateway:
+    return False
+  if hasattr(runner.live_gateway, "is_connected"):
+    return bool(runner.live_gateway.is_connected())
+  return bool(getattr(runner.live_gateway, "connected", False))
+
+
+def is_nifty_bearish_for_tick(
+    runner,
+    custom_bars_by_symbol: dict[str, list[CandleBar]] | None,
+) -> bool:
+  nifty_bars: list[CandleBar] = []
+  if custom_bars_by_symbol and "NIFTY" in custom_bars_by_symbol:
+    nifty_bars = custom_bars_by_symbol["NIFTY"]
+  else:
+    nifty_bars = runner.candle_cache.get_bars("NIFTY")
+  if len(nifty_bars) < 15:
+    return False
+  nifty_orb = compute_opening_range(nifty_bars, runner.config.strategy.opening_range_minutes)
+  if not nifty_orb.is_complete or nifty_orb.orb_low is None:
+    return False
+  nifty_vwap = compute_session_vwap(nifty_bars)
+  return runner.strategy_engine.is_nifty_strongly_bearish(
+      nifty_close=nifty_bars[-1].close,
+      nifty_vwap=nifty_vwap,
+      nifty_orb_low=nifty_orb.orb_low,
+  )
+
+
+def generate_realistic_session_bars(
+    symbol: str,
+    year: int,
+    month: int,
+    day: int,
+    open_price: Decimal,
+    breakout_multiplier: Decimal = Decimal("1.008"),
+    peak_multiplier: Decimal = Decimal("1.036"),
+    pullback_multiplier: Decimal = Decimal("1.022"),
+) -> list[CandleBar]:
+  """Generates a realistic 60-minute sequence of 1m NSE candles (09:15 to 10:14 IST) plus 15:00 IST bar."""
+  bars: list[CandleBar] = []
+  base = open_price
+  for m in range(60):
+    ts = ist_datetime(year, month, day, 9 + (15 + m) // 60, (15 + m) % 60)
+    if m < 15:
+      o = (base * Decimal("0.999")).quantize(Decimal("0.05"))
+      h = (base * Decimal("1.004")).quantize(Decimal("0.05"))
+      l = (base * Decimal("0.996")).quantize(Decimal("0.05"))
+      c = (base * Decimal("1.001")).quantize(Decimal("0.05"))
+      vol = 25000
+    elif 15 <= m < 20:
+      o = (base * Decimal("1.002")).quantize(Decimal("0.05"))
+      c = (base * breakout_multiplier).quantize(Decimal("0.05"))
+      h = max(o, c) + Decimal("0.50")
+      l = min(o, c) - Decimal("0.25")
+      vol = 85000
+    elif 20 <= m < 35:
+      prev_mult = breakout_multiplier + (peak_multiplier - breakout_multiplier) * Decimal(m - 20) / Decimal(15)
+      curr_mult = breakout_multiplier + (peak_multiplier - breakout_multiplier) * Decimal(m - 19) / Decimal(15)
+      o = (base * prev_mult).quantize(Decimal("0.05"))
+      c = (base * curr_mult).quantize(Decimal("0.05"))
+      h = c
+      l = o
+      vol = 45000
+    else:
+      o = (base * peak_multiplier).quantize(Decimal("0.05"))
+      c = (base * pullback_multiplier).quantize(Decimal("0.05"))
+      h = o
+      l = c
+      vol = 30000
+
+    bars.append(
+        CandleBar(
+            symbol=symbol,
+            interval_minutes=1,
+            timestamp_utc=ts,
+            open=o,
+            high=h,
+            low=l,
+            close=c,
+            volume=vol,
+            source="SIMULATED_BENCHMARK",
+        )
+    )
+
+  last_c = bars[-1].close
+  bars.append(
+      CandleBar(
+          symbol=symbol,
+          interval_minutes=1,
+          timestamp_utc=ist_datetime(year, month, day, 15, 15),
+          open=last_c,
+          high=last_c,
+          low=last_c,
+          close=last_c,
+          volume=5000,
+          source="SIMULATED_BENCHMARK",
+      )
+  )
+  return bars
+
+
+def run_benchmark_simulation(db_url: str = "sqlite:///./alphatrade_v2.db") -> dict:
+  cfg = load_app_config(database_url=db_url, risk_profile_name="STANDARD_RESEARCH_100K")
+  _, SessionLocal = init_db(db_url)
+  with SessionLocal() as db:
+    bt = EventDrivenBacktester(db, cfg)
+    bars_reliance = generate_realistic_session_bars("RELIANCE", 2026, 11, 10, Decimal("1250.00"))
+    bars_tcs = generate_realistic_session_bars("TCS", 2026, 11, 10, Decimal("4100.00"))
+    summary = bt.run_backtest(
+        bars_1m_by_symbol={"RELIANCE": bars_reliance, "TCS": bars_tcs},
+        prev_closes_by_symbol={"RELIANCE": Decimal("1245.00"), "TCS": Decimal("4080.00")},
+        historical_minute_volumes={"RELIANCE": [50000], "TCS": [50000]},
+        dataset_id="NSE_BENCHMARK_2026_11_10",
+    )
+    daily_rep = generate_daily_report(db, bt.ledger, "2026-11-10")
+    return {"summary": summary, "daily_report": daily_rep}
