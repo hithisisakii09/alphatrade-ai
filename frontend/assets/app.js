@@ -35,45 +35,6 @@ function updateTabIndicator(btn) {
 
 
 function switchView(name, btn) {
-  document.querySelectorAll('.view-panel').forEach(p => {
-    p.classList.remove('active');
-    p.setAttribute('aria-hidden', 'true');
-  });
-  document.querySelectorAll('.tab-btn').forEach(b => {
-    b.classList.remove('active');
-    b.setAttribute('aria-selected', 'false');
-  });
-  const targetPanel = document.getElementById('view-' + name);
-  if (targetPanel) {
-    targetPanel.classList.add('active');
-    targetPanel.setAttribute('aria-hidden', 'false');
-  }
-  if (btn) {
-    btn.classList.add('active');
-    btn.setAttribute('aria-selected', 'true');
-  }
-  updateTabIndicator(btn);
-  if (typeof _hasAuthCredentials === 'function' && _hasAuthCredentials()) {
-    if (name === 'market') {
-      if (typeof refreshMarketCandlesChart === 'function') refreshMarketCandlesChart();
-      if (typeof refreshRegimeData === 'function') refreshRegimeData();
-      if (typeof refreshStreamingData === 'function') refreshStreamingData();
-    } else if (name === 'risk') {
-      if (typeof refreshVaRData === 'function') refreshVaRData();
-      if (typeof refreshAllocationAndStress === 'function') refreshAllocationAndStress();
-      if (typeof refreshDriftData === 'function') refreshDriftData();
-    } else if (name === 'execution') {
-      if (typeof refreshImpactData === 'function') refreshImpactData();
-      if (typeof refreshGatewayAndReconciler === 'function') refreshGatewayAndReconciler();
-      if (typeof refreshAlgoAndTCA === 'function') refreshAlgoAndTCA();
-    } else if (name === 'ensemble') {
-      if (typeof refreshEnsembleTelemetry === 'function') refreshEnsembleTelemetry();
-    } else if (name === 'fno') {
-      if (typeof refreshOptionsEngineData === 'function') refreshOptionsEngineData();
-    }
-
-
-    function switchView(name, btn) {
       document.querySelectorAll('.view-panel').forEach(p => {
         p.classList.remove('active');
         p.setAttribute('aria-hidden', 'true');
@@ -133,27 +94,6 @@ function switchView(name, btn) {
       document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
       sessionStorage.setItem('ALPHATRADE_THEME', isDark ? 'dark' : 'light');
     }
-    localStorage.setItem('ALPHATRADE_API_BASE_URL', baseVal);
-  } else {
-    localStorage.removeItem('ALPHATRADE_API_BASE_URL');
-  }
-
-  const inp = document.getElementById('key-input');
-  const val = inp ? inp.value.trim() : '';
-  if (val) {
-    sessionStorage.setItem('ALPHATRADE_API_KEY', val);
-    updateAuthBadge(false);
-    closeAccountModal();
-    showToast('Operator settings saved.', 'ok');
-    if (typeof refreshAllData === 'function') refreshAllData();
-  } else {
-    sessionStorage.removeItem('ALPHATRADE_API_KEY');
-    updateAuthBadge(!getStoredJwt());
-    showToast('Backend API URL updated.', 'ok');
-    closeAccountModal();
-    if (typeof refreshAllData === 'function') refreshAllData();
-  }
-}
 
 // Live Cash 2FA Modal & Mode Switcher
 function openModeModal() {
@@ -470,7 +410,6 @@ async function submitAuthForm(mode, autoFromRegister = false) {
       if (msgEl) msgEl.textContent = okMsg;
       showToast(okMsg, 'ok');
       closeAccountModal();
-      if (typeof refreshAllData === 'function') refreshAllData();
       if (typeof refreshAllData === 'function') refreshAllData(true);
     }
   } catch (err) {
@@ -532,6 +471,36 @@ async function saveBrokerCredentials() {
   } catch (err) {
     if (msgEl) msgEl.textContent = `Network error: ${err.message}`;
     showToast(`Network error: ${err.message}`, 'error');
+  }
+}
+
+function saveApiKey() {
+  const baseInp = document.getElementById('api-base-input');
+  const baseVal = baseInp ? baseInp.value.trim().replace(/\/+$/, '') : '';
+  if (baseVal) {
+    if (!/^https?:\/\//i.test(baseVal)) {
+      showToast('Custom Backend URL must start with http:// or https://', 'err');
+      return;
+    }
+    localStorage.setItem('ALPHATRADE_API_BASE_URL', baseVal);
+  } else {
+    localStorage.removeItem('ALPHATRADE_API_BASE_URL');
+  }
+
+  const inp = document.getElementById('key-input');
+  const val = inp ? inp.value.trim() : '';
+  if (val) {
+    sessionStorage.setItem('ALPHATRADE_API_KEY', val);
+    updateAuthBadge(false);
+    closeAccountModal();
+    showToast('Operator settings saved.', 'ok');
+    if (typeof refreshAllData === 'function') refreshAllData(true);
+  } else {
+    sessionStorage.removeItem('ALPHATRADE_API_KEY');
+    updateAuthBadge(!getStoredJwt());
+    showToast('Backend API URL updated.', 'ok');
+    closeAccountModal();
+    if (typeof refreshAllData === 'function') refreshAllData(true);
   }
 }
 
@@ -608,46 +577,10 @@ async function refreshAllData(force = false) {
       setElText('sync-status', 'Waking cloud server...');
       return;
     }
-
-    async function submitAuthForm(mode, autoFromRegister = false) {
-      const email = (document.getElementById('auth-email-input')?.value || '').trim();
-      const password = document.getElementById('auth-password-input')?.value || '';
-      const msgEl = document.getElementById('account-status-msg');
-      const endpoint = mode === 'register' ? '/auth/register' : '/auth/login';
-      try {
-        const resp = await fetch(apiUrl(endpoint), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ email, password }),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          const errMsg = `Auth failed (${resp.status}): ${data.detail || resp.statusText}`;
-          if (msgEl) msgEl.textContent = errMsg;
-          showToast(errMsg, 'error');
-          return;
-        }
-        if (mode === 'register') {
-          if (msgEl) msgEl.textContent = `Registered ${data.email} (${data.role}). Signing in...`;
-          return submitAuthForm('login', true);
-        }
-        if (data.user) {
-          window._sessionAuthed = true;
-          sessionStorage.removeItem('ALPHATRADE_JWT');
-          localStorage.removeItem('ALPHATRADE_JWT');
-          updateAuthBadge(false);
-          applyUserRoleConstraints(data.user);
-          await syncCurrentUser();
-          const okMsg = autoFromRegister
-            ? `Account created & signed in as ${data.user.email} (${data.user.role}).`
-            : `Signed in as ${data.user.email} (${data.user.role}).`;
-          if (msgEl) msgEl.textContent = okMsg;
-          showToast(okMsg, 'ok');
-          closeAccountModal();
-          if (typeof refreshAllData === 'function') refreshAllData(true);
-        }
-      }
+    setServerWakingState(false);
+    if (health) {
+      const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
+      if (typeof updateModeSwitchUI === 'function') updateModeSwitchUI(isLive);
       const guardEl = document.getElementById('preflight-kpi-guard');
       const guardSub = document.getElementById('preflight-kpi-guard-sub');
       if (guardEl) {
@@ -2236,6 +2169,23 @@ async function refreshPreFlightStatus(e) {
       listCont.textContent = '';
       listCont.appendChild(table);
     }
+  } catch (err) {
+    console.error('Preflight status error:', err);
+  }
+  if (e && e.target) e.target.textContent = '\u{1F504} Refresh Readiness Status';
+}
+
+async function triggerPreFlightAudit(e) {
+  if (e && e.target) { e.target.textContent = 'Auditing...'; e.target.disabled = true; }
+  try {
+    const d = await postJson('/system/preflight/run');
+    showToast(`Pre-Flight ${d.overall_decision}: ${d.passed_count}/${d.checks.length} passed (${d.total_latency_ms.toFixed(1)} ms)`, d.overall_decision === 'GO' ? 'ok' : 'err');
+    await refreshPreFlightStatus(null);
+  } catch (err) {
+    showToast('Pre-flight run failed: ' + (err && err.message ? err.message : err), 'err');
+  }
+  if (e && e.target) { e.target.textContent = '\u26A1 Re-Run Pre-Flight Audit'; e.target.disabled = false; }
+}
     updateTabIndicator();
     refreshAllData(true);
     if (_hasAuthCredentials()) {
