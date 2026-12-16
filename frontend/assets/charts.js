@@ -209,9 +209,13 @@
       const svg = document.getElementById('equity-svg');
       const tip = document.getElementById('equity-chart-tooltip');
       if (!svg) return;
-      if (!snapshots || snapshots.length < 2) {
+      if (!snapshots || snapshots.length === 0) {
+        _setSvgViewBox(svg, 800, 160);
         svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Collecting intraday MTM equity snapshots...</text>';
         return;
+      }
+      if (snapshots.length === 1) {
+        snapshots = [snapshots[0], snapshots[0]];
       }
       const baseCap = Number(startingCapital || window._startingCapitalInr || 100000);
       const vals = snapshots.map(s => Number(s.net_equity_inr));

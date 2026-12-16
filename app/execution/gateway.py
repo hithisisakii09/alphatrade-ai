@@ -1131,6 +1131,10 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
       return resp
     else:
       reason = data.get("message") if data else "BROKER_REJECTED"
+      if reason and "is not a registered ip" in str(reason).lower():
+        pub_ip = os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "current outbound IP")
+        reason = f"IP_NOT_WHITELISTED: {reason} (register {pub_ip} in Angel One SmartAPI portal)"
+        self._ip_rejected_reason = reason
       resp = BrokerOrderResponse(
           broker_order_id="",
           client_order_id=request.idempotency_key,
@@ -1229,11 +1233,35 @@ class LiveAngelSmartAPIGateway(BrokerGateway):
     try:
       resp = self._read_get(self.POSITIONS_URL)
       resp.raise_for_status()
-      if not resp.text.strip():
+      raw_text = resp.text or ""
+      if not raw_text.strip():
+        logger.warning("Angel One getPositions returned empty response body (HTTP %s).", resp.status_code)
         return []
-      data = resp.json()
+      try:
+        data = resp.json()
+      except ValueError as json_err:
+        logger.warning(
+            "Angel One getPositions returned non-JSON response (HTTP %s): %s",
+            resp.status_code,
+            raw_text[:200],
+        )
+        raise RuntimeError(f"Angel One getPositions returned non-JSON response (HTTP {resp.status_code})") from json_err
+    except RuntimeError:
+      raise
     except Exception as exc:
+      logger.warning("Angel One getPositions query failed: %s", exc)
       raise RuntimeError(f"Angel One getPositions query failed: {exc}") from exc
+
+    if not isinstance(data, dict):
+      raise RuntimeError(f"Angel One getPositions returned unexpected payload type: {type(data).__name__}")
+    if data.get("status") is False:
+      err_msg = str(data.get("message") or data.get("errorcode") or "Unknown broker error")
+      if "is not a registered ip" in err_msg.lower():
+        pub_ip = os.environ.get("ANGEL_CLIENT_PUBLIC_IP", "current outbound IP")
+        raise RuntimeError(
+            f"Angel One IP whitelist rejection: {err_msg} (register {pub_ip} in SmartAPI portal)"
+        )
+      raise RuntimeError(f"Angel One getPositions rejected: {err_msg}")
 
     pos_list = data.get("data") or []
     if not isinstance(pos_list, list):

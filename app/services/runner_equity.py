@@ -17,6 +17,7 @@ from app.core.database import (
     PositionRecord,
     RiskDecisionRecord,
     TradeSignalRecord,
+    UserRecord,
     init_db,
 )
 from app.reporting.reports import generate_daily_report
@@ -111,14 +112,27 @@ def run_intraday_equity_tick(
         "timestamp_ist": dt_ist.isoformat(),
     }
 
-  # 15:00 IST Forced EOD Liquidation Check
+  # 15:00 IST Forced EOD Liquidation Check (keep tick telemetry & watchdog alive through 15:30 IST)
   eod_time = datetime.strptime(runner.config.strategy.liquidation_start_ist, "%H:%M").time()
   if ist_time >= eod_time:
     liq_res = runner.job_eod_liquidation(ts)
+    elapsed_ms = round((timemod.perf_counter() - start_perf) * 1000.0, 2)
+    runner.total_ticks_executed += 1
+    runner.recent_tick_latencies.append({
+        "timestamp_ist": dt_ist.isoformat(),
+        "latency_ms": elapsed_ms,
+        "symbols_evaluated": 0,
+        "signals": 0,
+        "orders": len(liq_res.get("positions_closed", [])) if isinstance(liq_res, dict) else 0,
+    })
+    if len(runner.recent_tick_latencies) > 100:
+      runner.recent_tick_latencies.pop(0)
+    runner.watchdog.record_tick(ts)
     return {
         "status": "EOD_LIQUIDATION_WINDOW",
         "session_date": session_date,
         "timestamp_ist": dt_ist.isoformat(),
+        "latency_ms": elapsed_ms,
         "liquidation_result": liq_res,
     }
 
@@ -159,7 +173,9 @@ def run_intraday_equity_tick(
   runner.candle_cache.check_session_rollover(session_date)
 
   with runner.SessionLocal() as db:
-    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital)
+    owner_rec = db.query(UserRecord).filter(UserRecord.role == "OWNER").first()
+    owner_uid = int(owner_rec.id) if owner_rec is not None else None
+    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital, user_id=owner_uid)
     broker = PaperBroker(
         db, ledger, runner.cost_engine, runner.risk_engine, notification_service=runner.notification_service
     )

@@ -157,11 +157,23 @@ class PreFlightReadinessEngine:
         return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.PASSED, (time.time() - t0) * 1000, f"Paper mode active with credential-free {provider} data provider", False)
 
       has_key = bool(os.environ.get("ANGEL_API_KEY"))
-      has_client = bool(os.environ.get("ANGEL_CLIENT_ID"))
-      has_pin = bool(os.environ.get("ANGEL_PIN"))
+      has_client = bool(os.environ.get("ANGEL_CLIENT_CODE") or os.environ.get("ANGEL_CLIENT_ID"))
+      has_pin = bool(os.environ.get("ANGEL_PASSWORD") or os.environ.get("ANGEL_PIN"))
       has_totp = bool(os.environ.get("ANGEL_TOTP_SECRET"))
 
+      jwt_secret = os.environ.get("ALPHATRADE_JWT_SECRET", "")
+      cred_key = os.environ.get("ALPHATRADE_CREDENTIAL_KEY", "")
+      auth_env_ok = len(jwt_secret) >= 32 and bool(cred_key)
+
       if has_key and has_client and has_pin and has_totp:
+        if not auth_env_ok:
+          return PreFlightCheckItem(
+              "3. Broker Gateway Auth & TOTP",
+              GateStatus.WARNING,
+              (time.time() - t0) * 1000,
+              "Angel One credentials configured, but ALPHATRADE_JWT_SECRET (>=32 chars) or ALPHATRADE_CREDENTIAL_KEY missing for /auth/login",
+              False,
+          )
         return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.PASSED, (time.time() - t0) * 1000, "Angel One SmartAPI credentials and TOTP secret configured", True)
       elif is_live_mode_authorized():
         return PreFlightCheckItem("3. Broker Gateway Auth & TOTP", GateStatus.FAILED, (time.time() - t0) * 1000, "LIVE mode authorized but Angel One credentials/TOTP secret missing", True)

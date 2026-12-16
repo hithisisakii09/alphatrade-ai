@@ -172,7 +172,7 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
           lambda r: post_login_failures.append((r.status, r.url)) if logged_in and r.status >= 400 else None,
       )
 
-      page.goto(f"{base_url}/dashboard", wait_until="domcontentloaded", timeout=20000)
+      page.goto(f"{base_url}/dashboard", wait_until="load", timeout=20000)
 
       # Real UI authentication via Broker Vault modal
       page.click("#badge-account")
