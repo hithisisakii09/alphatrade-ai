@@ -10,6 +10,7 @@ from decimal import Decimal
 import json
 import logging
 import os
+import threading
 import httpx
 from typing import Any
 
@@ -46,11 +47,28 @@ class AngelOptionChainResolver:
     self.cache_file = os.path.join(self.cache_dir, "angel_nfo_options.json")
     self._contracts: list[dict] = []
     self._loaded: bool = False
+    self._load_lock = threading.Lock()
+    self._warming: bool = False
 
   def _ensure_loaded(self) -> None:
-    if not self._loaded and not self._contracts:
-      self._load_or_fetch()
-      self._loaded = True
+    with self._load_lock:
+      if not self._loaded and not self._contracts:
+        self._load_or_fetch()
+        self._loaded = True
+
+  def warm_cache_async(self) -> None:
+    """Pre-warms the NFO Scrip Master cache in a background daemon thread without blocking."""
+    if self._loaded or self._warming:
+      return
+    self._warming = True
+
+    def _bg() -> None:
+      try:
+        self._ensure_loaded()
+      finally:
+        self._warming = False
+
+    threading.Thread(target=_bg, daemon=True, name="nfo_scrip_master_warm").start()
 
   def _is_cache_valid(self) -> bool:
     if not os.path.exists(self.cache_file):
@@ -112,8 +130,11 @@ class AngelOptionChainResolver:
         with open(self.cache_file, "r", encoding="utf-8") as f:
           self._contracts = json.load(f)
 
-  def get_nearest_expiry(self, underlying: str = "NIFTY") -> str | None:
+  def get_nearest_expiry(self, underlying: str = "NIFTY", non_blocking: bool = False) -> str | None:
     """Finds the nearest active weekly expiry string (e.g. '23NOV2026')."""
+    if non_blocking and not self._loaded and not self._is_cache_valid():
+      self.warm_cache_async()
+      return None
     self._ensure_loaded()
     expiries = set(
         c["expiry"] for c in self._contracts if c["name"] == underlying and c["expiry"]

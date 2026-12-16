@@ -12,6 +12,7 @@ from app.api.deps import (
     require_api_key,
     _calendar,
     _cfg,
+    _daily_runner,
     _meta_ensemble,
     _runtime,
     _SessionLocal,
@@ -43,12 +44,21 @@ def get_health():
       if cfg is not None
       else os.environ.get("ALPHATRADE_CAPITAL_PROFILE", "STANDARD_RESEARCH_100K")
   )
+  db_url = os.environ.get(
+      "ALPHATRADE_DATABASE_URL",
+      cfg.database_url if cfg is not None else "sqlite:///./alphatrade_v2.db",
+  )
+  db_dialect = "postgresql" if "postgres" in db_url.lower() else "sqlite"
+  from app.services.notifications import WebhookNotificationService
+  alerts_configured = WebhookNotificationService().is_configured
   return {
       "status": "OK" if watchdog_health.get("is_healthy", True) else "DEGRADED",
       "version": "2.0.0",
       "execution_mode": mode,
       "fno_paper_only": fno_paper_only,
       "active_risk_profile": profile,
+      "db_dialect": db_dialect,
+      "alerts_configured": alerts_configured,
       "watchdog": watchdog_health,
   }
 
@@ -220,23 +230,34 @@ def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = Query(defau
 
 @router.get("/market/candles-summary", dependencies=[Depends(require_api_key)])
 def get_market_candles_summary():
+  counts_by_sym: dict[str, int] = {}
   with _SessionLocal() as db:
     if getattr(db, "dialect", None) == "postgresql":
       db._ensure_conn()
     cur = db.conn.cursor()
     try:
-      total_candles = cur.execute("SELECT count(*) FROM market_candles").fetchone()[0]
       by_symbol_rows = cur.execute(
           "SELECT symbol, count(*) FROM market_candles GROUP BY symbol ORDER BY count(*) DESC"
       ).fetchall()
     finally:
       if hasattr(cur, "close"):
         cur.close()
-    return {
-        "total_candles": total_candles,
-        "symbols_count": len(by_symbol_rows),
-        "by_symbol": [{"symbol": r[0], "bars_count": r[1]} for r in by_symbol_rows],
-    }
+    for sym_name, cnt in by_symbol_rows:
+      counts_by_sym[str(sym_name)] = int(cnt)
+
+  cache = getattr(_daily_runner, "candle_cache", None)
+  if cache is not None and hasattr(cache, "get_bars"):
+    for sym_name in list(getattr(cache, "_bars_by_symbol", {}).keys()):
+      cached_cnt = len(cache.get_bars(sym_name))
+      if cached_cnt > counts_by_sym.get(sym_name, 0):
+        counts_by_sym[sym_name] = cached_cnt
+
+  sorted_items = sorted(counts_by_sym.items(), key=lambda x: x[1], reverse=True)
+  return {
+      "total_candles": sum(counts_by_sym.values()),
+      "symbols_count": len(sorted_items),
+      "by_symbol": [{"symbol": k, "bars_count": v} for k, v in sorted_items],
+  }
 
 
 @router.get("/market/candles/{symbol}", dependencies=[Depends(require_api_key)])
@@ -244,14 +265,26 @@ def get_market_candles(symbol: str, limit: int = Query(120, ge=10, le=500)):
   """Returns recent 1-minute OHLCV candles and latest-session ORB levels for charting."""
   sym = symbol.strip().upper()
   with _SessionLocal() as db:
-    rows = (
+    db_rows = (
         db.query(MarketCandleRecord)
         .filter(MarketCandleRecord.symbol == sym, MarketCandleRecord.interval_minutes == 1)
         .order_by(MarketCandleRecord.timestamp_utc.desc())
         .limit(limit)
         .all()
     )
-  rows = list(reversed(rows))
+  merged: dict[str, object] = {}
+  for r in db_rows:
+    ts_key = r.timestamp_utc.isoformat() if hasattr(r.timestamp_utc, "isoformat") else str(r.timestamp_utc)
+    merged[ts_key] = r
+  cache = getattr(_daily_runner, "candle_cache", None)
+  if cache is not None and hasattr(cache, "get_bars"):
+    for b in cache.get_bars(sym):
+      ts_key = b.timestamp_utc.isoformat() if hasattr(b.timestamp_utc, "isoformat") else str(b.timestamp_utc)
+      merged[ts_key] = b
+  rows = sorted(
+      merged.values(),
+      key=lambda r: r.timestamp_utc.isoformat() if hasattr(r.timestamp_utc, "isoformat") else str(r.timestamp_utc),
+  )[-limit:]
   orb_high = None
   orb_low = None
   if rows:

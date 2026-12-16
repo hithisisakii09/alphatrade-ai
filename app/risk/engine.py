@@ -66,12 +66,14 @@ class RiskEngine:
       registry: Any = None,
       var_engine: Any = None,
       margin_stress_engine: Any = None,
+      notification_service: Any = None,
   ):
     self.profile = profile
     self.cost_engine = cost_engine
     self.registry = registry
     self.var_engine = var_engine
     self.margin_stress_engine = margin_stress_engine
+    self.notification_service = notification_service
     self.entry_cutoff = time.fromisoformat(entry_cutoff_ist)
     self.liquidation_start = time.fromisoformat(liquidation_start_ist)
     self.liquidation_deadline = time.fromisoformat(liquidation_deadline_ist)
@@ -82,6 +84,21 @@ class RiskEngine:
   def trigger_kill_switch(self, reason: str) -> None:
     self.kill_switch_active = True
     self.kill_switch_reason = reason
+    svc = self.notification_service
+    if svc is None:
+      from app.services.notifications import WebhookNotificationService
+      svc = WebhookNotificationService()
+    if getattr(svc, "is_configured", False) and hasattr(svc, "send_alert"):
+      try:
+        svc.send_alert(
+            title="Emergency Kill-Switch Activated",
+            message=f"Trading pipeline halted: {reason}",
+            severity="CRITICAL",
+            details={"reason": reason},
+            background=True,
+        )
+      except Exception:
+        pass
 
   def reset_kill_switch(self) -> None:
     self.kill_switch_active = False

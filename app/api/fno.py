@@ -36,7 +36,7 @@ def _is_option_symbol(symbol: str) -> bool:
 @router.get("/options/status", dependencies=[Depends(require_api_key)])
 def get_options_engine_status():
   """Returns the live status of the NIFTY weekly index options momentum engine."""
-  nearest_exp = _options_resolver.get_nearest_expiry("NIFTY")
+  nearest_exp = _options_resolver.get_nearest_expiry("NIFTY", non_blocking=True)
   active_pos = _options_engine.active_position
   pos_data = None
   if active_pos:

@@ -53,6 +53,25 @@
         btn.setAttribute('aria-selected', 'true');
       }
       updateTabIndicator(btn);
+      if (typeof _hasAuthCredentials === 'function' && _hasAuthCredentials()) {
+        if (name === 'market') {
+          if (typeof refreshMarketCandlesChart === 'function') refreshMarketCandlesChart();
+          if (typeof refreshRegimeData === 'function') refreshRegimeData();
+          if (typeof refreshStreamingData === 'function') refreshStreamingData();
+        } else if (name === 'risk') {
+          if (typeof refreshVaRData === 'function') refreshVaRData();
+          if (typeof refreshAllocationAndStress === 'function') refreshAllocationAndStress();
+          if (typeof refreshDriftData === 'function') refreshDriftData();
+        } else if (name === 'execution') {
+          if (typeof refreshImpactData === 'function') refreshImpactData();
+          if (typeof refreshGatewayAndReconciler === 'function') refreshGatewayAndReconciler();
+          if (typeof refreshAlgoAndTCA === 'function') refreshAlgoAndTCA();
+        } else if (name === 'ensemble') {
+          if (typeof refreshEnsembleTelemetry === 'function') refreshEnsembleTelemetry();
+        } else if (name === 'fno') {
+          if (typeof refreshOptionsEngineData === 'function') refreshOptionsEngineData();
+        }
+      }
     }
 
     window.addEventListener('resize', () => updateTabIndicator());
@@ -449,7 +468,7 @@
           if (msgEl) msgEl.textContent = okMsg;
           showToast(okMsg, 'ok');
           closeAccountModal();
-          if (typeof refreshAllData === 'function') refreshAllData();
+          if (typeof refreshAllData === 'function') refreshAllData(true);
         }
       } catch (err) {
         if (msgEl) msgEl.textContent = `Network error: ${err.message}`;
@@ -2261,7 +2280,7 @@
       _bindClick('#mode-toggle-switch', (e) => handleModeSwitchClick(e));
       _bindClick('#btn-run-tick-header', (e) => triggerLiveTick(e));
       _bindClick('#badge-auth', () => openAccountModal('auth'));
-      _bindClick('#badge-account', () => openAccountModal('vault'));
+      _bindClick('#badge-account', () => openAccountModal(_hasAuthCredentials() ? 'vault' : 'auth'));
       _bindClick('#theme-toggle', () => toggleTheme());
       _bindClick('#btn-header-signout', () => logoutUser());
       _bindClick('#btn-onboard-signin', () => openAccountModal('auth'));
