@@ -206,6 +206,8 @@ class ScheduledDailyRunner:
         on_recovery_callback=_on_feed_recovered,
         calendar=self.calendar,
     )
+    if getattr(self.risk_engine, "notification_service", None) is None:
+      self.risk_engine.notification_service = self.notification_service
 
     # Phase 4.1/4.2 ETF Dual Momentum Strategy Runner Hook (Strictly PAPER Mode)
     self.etf_strategy = ETFDualMomentumStrategy(

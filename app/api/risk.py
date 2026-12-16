@@ -2,7 +2,7 @@ from app.api.deps import require_api_key
 """Risk domain router: Risk status, VaR, ERC capital allocation, and intraday margin stress."""
 
 from decimal import Decimal, ROUND_DOWN
-from fastapi import Depends, APIRouter, HTTPException, Query
+from fastapi import Depends, APIRouter, HTTPException, Query, Request
 
 from app.core.database import MarketCandleRecord
 from app.services.notifications import WebhookNotificationService
@@ -10,6 +10,7 @@ from app.api.deps import (
     _cfg,
     _daily_runner,
     _SessionLocal,
+    get_tenant_user_id,
     to_decimal,
     IntradayMarginStressEngine,
     PortfolioLedger,
@@ -22,10 +23,11 @@ router = APIRouter(tags=["Risk"])
 
 
 @router.get("/risk/status", dependencies=[Depends(require_api_key)])
-def get_risk_status():
+def get_risk_status(request: Request):
+  tenant_uid = get_tenant_user_id(request)
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
     reconciled, msg = ledger.reconcile()
     active_tier = (
         _daily_runner.capital_router.get_active_tier()
@@ -45,7 +47,7 @@ def get_risk_status():
         "deployed_exposure_inr": str(ledger.get_deployed_exposure()),
         "ledger_reconciled": reconciled,
         "reconciliation_status": msg,
-        "kill_switch_active": bool(not reconciled or _daily_runner.risk_engine.kill_switch_active),
+        "kill_switch_active": bool(_daily_runner.risk_engine.kill_switch_active),
     }
 
 

@@ -154,8 +154,17 @@ def run_intraday_equity_tick(
 
   entry_cutoff = datetime.strptime(runner.config.strategy.entry_cutoff_ist, "%H:%M").time()
   target_symbols = symbols or (list(custom_bars_by_symbol.keys()) if custom_bars_by_symbol else runner.symbols_universe)
-  if runner.enable_options_runner and runner.config.active_risk_profile == "NANO_5K" and custom_bars_by_symbol is None and symbols is None:
-    # Focus 100% of micro-capital margin on NIFTY F&O; only monitor any already-open equity positions.
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").strip().lower() in ("true", "1", "yes")
+  if (
+      is_live_mode_authorized()
+      and runner.live_gateway is not None
+      and not fno_paper_only
+      and runner.enable_options_runner
+      and runner.config.active_risk_profile == "NANO_5K"
+      and custom_bars_by_symbol is None
+      and symbols is None
+  ):
+    # Focus 100% of live micro-capital margin on NIFTY F&O; only monitor any already-open equity positions.
     with runner.SessionLocal() as db:
       open_eq = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
       target_symbols = [p.symbol for p in open_eq if not (len(p.symbol) > 3 and p.symbol[-2:] in ("CE", "PE") and p.symbol[-3].isdigit())]
@@ -359,7 +368,7 @@ def run_intraday_equity_tick(
           continue
 
         # 5. Breakout Signal & Entry Evaluation (09:30 to 14:30 IST)
-        if ist_time < entry_cutoff and open_pos is None:
+        if ist_time < entry_cutoff and open_pos is None and not runner.risk_engine.kill_switch_active:
           bars_5m = aggregate_1m_to_nm(valid_bars, 5)
           if not bars_5m:
             continue

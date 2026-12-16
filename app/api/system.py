@@ -92,7 +92,7 @@ def reset_kill_switch():
       side="RESET",
       quantity=0,
       price="0.00",
-      reason="OPERATIONAL_RESET",
+      broker_order_id="OPERATIONAL_RESET",
   )
   return {
       "status": "RESET",

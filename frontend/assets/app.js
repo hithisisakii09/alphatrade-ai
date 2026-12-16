@@ -71,65 +71,67 @@ function switchView(name, btn) {
     } else if (name === 'fno') {
       if (typeof refreshOptionsEngineData === 'function') refreshOptionsEngineData();
     }
-  }
-}
 
-window.addEventListener('resize', () => updateTabIndicator());
-window.addEventListener('DOMContentLoaded', () => updateTabIndicator());
 
-// Keyboard tab navigation (1 - 7)
-window.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-  const num = parseInt(e.key, 10);
-  if (num >= 1 && num <= 7) {
-    const tabBtns = document.querySelectorAll('.tabs button.tab-btn');
-    if (tabBtns[num - 1]) tabBtns[num - 1].click();
-  }
-});
+    function switchView(name, btn) {
+      document.querySelectorAll('.view-panel').forEach(p => {
+        p.classList.remove('active');
+        p.setAttribute('aria-hidden', 'true');
+      });
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      const targetPanel = document.getElementById('view-' + name);
+      if (targetPanel) {
+        targetPanel.classList.add('active');
+        targetPanel.setAttribute('aria-hidden', 'false');
+      }
+      if (btn) {
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+      }
+      updateTabIndicator(btn);
+      if (typeof _hasAuthCredentials === 'function' && _hasAuthCredentials()) {
+        if (name === 'market') {
+          if (typeof refreshMarketCandlesChart === 'function') refreshMarketCandlesChart();
+          if (typeof refreshRegimeData === 'function') refreshRegimeData();
+          if (typeof refreshStreamingData === 'function') refreshStreamingData();
+        } else if (name === 'risk') {
+          if (typeof refreshVaRData === 'function') refreshVaRData();
+          if (typeof refreshAllocationAndStress === 'function') refreshAllocationAndStress();
+          if (typeof refreshDriftData === 'function') refreshDriftData();
+        } else if (name === 'execution') {
+          if (typeof refreshImpactData === 'function') refreshImpactData();
+          if (typeof refreshGatewayAndReconciler === 'function') refreshGatewayAndReconciler();
+          if (typeof refreshAlgoAndTCA === 'function') refreshAlgoAndTCA();
+        } else if (name === 'ensemble') {
+          if (typeof refreshEnsembleTelemetry === 'function') refreshEnsembleTelemetry();
+        } else if (name === 'fno') {
+          if (typeof refreshOptionsEngineData === 'function') refreshOptionsEngineData();
+        }
+      }
+    }
 
-// Theme toggle
-function toggleTheme() {
-  document.body.classList.toggle('dark-high-contrast');
-  const isDark = document.body.classList.contains('dark-high-contrast');
-  document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
-  sessionStorage.setItem('ALPHATRADE_THEME', isDark ? 'dark' : 'light');
-}
+    window.addEventListener('resize', () => updateTabIndicator());
+    window.addEventListener('DOMContentLoaded', () => updateTabIndicator());
 
-// Restore theme on load
-if (sessionStorage.getItem('ALPHATRADE_THEME') === 'dark') {
-  document.body.classList.add('dark-high-contrast');
-  document.documentElement.setAttribute('data-theme', 'dark');
-} else {
-  document.documentElement.setAttribute('data-theme', 'light');
-}
+    // Keyboard tab navigation (1 - 7)
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      const num = parseInt(e.key, 10);
+      if (num >= 1 && num <= 7) {
+        const tabBtns = document.querySelectorAll('.tabs button.tab-btn');
+        if (tabBtns[num - 1]) tabBtns[num - 1].click();
+      }
+    });
 
-// Configurable Backend API Base URL (window.__ALPHATRADE_API_BASE__ -> valid localStorage -> same-origin on localhost or Render default)
-
-function openKeyModal() {
-  openAccountModal('vault');
-  const details = document.getElementById('advanced-auth-details');
-  if (details) details.open = true;
-  const baseInp = document.getElementById('api-base-input');
-  if (baseInp) {
-    baseInp.value = localStorage.getItem('ALPHATRADE_API_BASE_URL')
-      || (typeof window.__ALPHATRADE_API_BASE__ === 'string' ? window.__ALPHATRADE_API_BASE__ : '')
-      || '';
-  }
-  const inp = document.getElementById('key-input');
-  if (inp) inp.value = getStoredApiKey();
-}
-
-function closeKeyModal() {
-  closeAccountModal();
-}
-
-function saveApiKey() {
-  const baseInp = document.getElementById('api-base-input');
-  const baseVal = baseInp ? baseInp.value.trim().replace(/\/+$/, '') : '';
-  if (baseVal) {
-    if (!/^https?:\/\//i.test(baseVal)) {
-      showToast('Custom Backend URL must start with http:// or https://', 'err');
-      return;
+    // Theme toggle
+    function toggleTheme() {
+      document.body.classList.toggle('dark-high-contrast');
+      const isDark = document.body.classList.contains('dark-high-contrast');
+      document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+      sessionStorage.setItem('ALPHATRADE_THEME', isDark ? 'dark' : 'light');
     }
     localStorage.setItem('ALPHATRADE_API_BASE_URL', baseVal);
   } else {
@@ -606,21 +608,44 @@ async function refreshAllData(force = false) {
       setElText('sync-status', 'Waking cloud server...');
       return;
     }
-    setServerWakingState(false);
-    if (health) {
-      const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
-      updateModeSwitchUI(isLive);
-      const feedText = health.data_provider || (isLive ? 'ANGEL_SMARTAPI' : 'PAPER MODE');
-      setElText('badge-feed', feedText);
-      setElText('kpi-provider-name', feedText);
-      const subtitle = document.getElementById('dashboard-subtitle');
-      if (subtitle) {
-        if (isLive) {
-          subtitle.textContent = 'LIVE Autonomous Trading Engine • Angel One SmartAPI • Real Capital Deployment';
-          subtitle.style.color = '#FCA5A5';
-        } else {
-          subtitle.textContent = 'Deterministic Quantitative Research & Paper-Trading Dashboard • Read-Only Console';
-          subtitle.style.color = '';
+
+    async function submitAuthForm(mode, autoFromRegister = false) {
+      const email = (document.getElementById('auth-email-input')?.value || '').trim();
+      const password = document.getElementById('auth-password-input')?.value || '';
+      const msgEl = document.getElementById('account-status-msg');
+      const endpoint = mode === 'register' ? '/auth/register' : '/auth/login';
+      try {
+        const resp = await fetch(apiUrl(endpoint), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ email, password }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const errMsg = `Auth failed (${resp.status}): ${data.detail || resp.statusText}`;
+          if (msgEl) msgEl.textContent = errMsg;
+          showToast(errMsg, 'error');
+          return;
+        }
+        if (mode === 'register') {
+          if (msgEl) msgEl.textContent = `Registered ${data.email} (${data.role}). Signing in...`;
+          return submitAuthForm('login', true);
+        }
+        if (data.user) {
+          window._sessionAuthed = true;
+          sessionStorage.removeItem('ALPHATRADE_JWT');
+          localStorage.removeItem('ALPHATRADE_JWT');
+          updateAuthBadge(false);
+          applyUserRoleConstraints(data.user);
+          await syncCurrentUser();
+          const okMsg = autoFromRegister
+            ? `Account created & signed in as ${data.user.email} (${data.user.role}).`
+            : `Signed in as ${data.user.email} (${data.user.role}).`;
+          if (msgEl) msgEl.textContent = okMsg;
+          showToast(okMsg, 'ok');
+          closeAccountModal();
+          if (typeof refreshAllData === 'function') refreshAllData(true);
         }
       }
       const guardEl = document.getElementById('preflight-kpi-guard');
@@ -2211,157 +2236,99 @@ async function refreshPreFlightStatus(e) {
       listCont.textContent = '';
       listCont.appendChild(table);
     }
-  } catch (err) {
-    console.error('Preflight status error:', err);
-  }
-  if (e && e.target) e.target.textContent = '\u{1F504} Refresh Readiness Status';
-}
-
-async function triggerPreFlightAudit(e) {
-  if (e && e.target) { e.target.textContent = 'Auditing...'; e.target.disabled = true; }
-  try {
-    const d = await postJson('/system/preflight/run');
-    showToast(`Pre-Flight ${d.overall_decision}: ${d.passed_count}/${d.checks.length} passed (${d.total_latency_ms.toFixed(1)} ms)`, d.overall_decision === 'GO' ? 'ok' : 'err');
-    await refreshPreFlightStatus(null);
-  } catch (err) {
-    showToast('Pre-flight run failed: ' + (err && err.message ? err.message : err), 'err');
-  } finally {
-    if (e && e.target) { e.target.textContent = '\u26A1 Run Pre-Flight Audit'; e.target.disabled = false; }
-  }
-}
-
-async function exitPositionAsap(symbol) {
-  if (!confirm(`Are you sure you want to sell ${symbol} autonomously ASAP to free wallet capital for the next trade?`)) return;
-  try {
-    const d = await postJson(`/positions/${encodeURIComponent(symbol)}/exit`);
-    if (d.status === 'SUCCESS') {
-      showToast(`Closed ${symbol} @ ₹${d.exit_price} • P&L: ₹${d.realized_pnl_inr} • Cash: ₹${d.new_cash_balance_inr}`, 'ok');
-      await refreshAllData();
-    } else {
-      showToast(`Notice: ${d.message || d.status}`, 'err');
+    updateTabIndicator();
+    refreshAllData(true);
+    if (_hasAuthCredentials()) {
+      // M28: Initial recovery status load
+      refreshRecoveryStatus(null);
+      // M29: Initial compliance status load
+      refreshComplianceTelemetry(null);
+      // M30: Initial preflight readiness load
+      refreshPreFlightStatus(null);
     }
-  } catch (err) {
-    showToast('Exit failed: ' + (err && err.message ? err.message : err), 'err');
-  }
-}
 
-async function exitAllPositionsAsap() {
-  if (!confirm('Are you sure you want to autonomously close ALL open positions right now and free all margin?')) return;
-  try {
-    const d = await postJson('/positions/exit-all');
-    if (d.status === 'SUCCESS') {
-      showToast(`Closed ${d.total_closed} position(s) • Cash: ₹${d.available_cash_inr}`, 'ok');
-      await refreshAllData();
-    } else {
-      showToast(`Result: ${JSON.stringify(d)}`, 'err');
+    // Strict-CSP Event Bindings (zero inline on* handlers)
+    function _bindClick(sel, fn) {
+      const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
+      if (el) el.addEventListener('click', fn);
     }
-  } catch (err) {
-    showToast('Close all failed: ' + (err && err.message ? err.message : err), 'err');
-  }
-}
+    function _bindChange(sel, fn) {
+      const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
+      if (el) el.addEventListener('change', fn);
+    }
 
-// Auto-refresh every 5 seconds (paused while auth modal is open)
-setInterval(() => refreshAllData(false), 5000);
-// Initial fetch on load (apply subtle shimmer until first response)
-if (_hasAuthCredentials()) {
-  document.querySelectorAll('.kpi-grid .card .val').forEach(el => {
-    if (el.textContent.trim() === '—' || el.textContent.trim() === '--') el.classList.add('skeleton');
-  });
-}
-updateTabIndicator();
-refreshAllData(true);
-if (_hasAuthCredentials()) {
-  // M28: Initial recovery status load
-  refreshRecoveryStatus(null);
-  // M29: Initial compliance status load
-  refreshComplianceTelemetry(null);
-  // M30: Initial preflight readiness load
-  refreshPreFlightStatus(null);
-}
+    document.addEventListener('DOMContentLoaded', () => {
+      // Account & Broker Vault modal
+      _bindClick('#btn-close-account-modal', () => closeAccountModal());
+      _bindClick('#modal-nav-auth', () => switchModalTab('auth'));
+      _bindClick('#modal-nav-vault', () => switchModalTab('vault'));
+      _bindClick('#auth-mode-login-btn', () => setAuthFormMode('login'));
+      _bindClick('#auth-mode-register-btn', () => setAuthFormMode('register'));
+      _bindClick('#btn-toggle-pw', () => togglePasswordVisibility());
+      _bindClick('#btn-auth-submit', () => submitAuthForm(window._authFormMode || 'login'));
+      _bindClick('#btn-modal-signout', () => logoutUser());
+      _bindClick('#btn-save-broker-creds', () => saveBrokerCredentials());
+      _bindClick('#btn-cancel-vault-modal', () => closeAccountModal());
+      _bindClick('#btn-save-api-key', () => saveApiKey());
+      const authPwInp = document.getElementById('auth-password-input');
+      if (authPwInp) authPwInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuthForm(window._authFormMode || 'login'); });
 
-// Strict-CSP Event Bindings (zero inline on* handlers)
-function _bindClick(sel, fn) {
-  const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
-  if (el) el.addEventListener('click', fn);
-}
-function _bindChange(sel, fn) {
-  const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
-  if (el) el.addEventListener('change', fn);
-}
+      // Live Cash confirmation modal
+      const modeInp = document.getElementById('mode-confirm-input');
+      if (modeInp) modeInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmSwitchToLiveCash(); });
+      _bindClick('#btn-confirm-live-cash', () => confirmSwitchToLiveCash());
+      _bindClick('#btn-cancel-mode-modal', () => closeModeModal());
 
-document.addEventListener('DOMContentLoaded', () => {
-  // Account & Broker Vault modal
-  _bindClick('#btn-close-account-modal', () => closeAccountModal());
-  _bindClick('#modal-nav-auth', () => switchModalTab('auth'));
-  _bindClick('#modal-nav-vault', () => switchModalTab('vault'));
-  _bindClick('#auth-mode-login-btn', () => setAuthFormMode('login'));
-  _bindClick('#auth-mode-register-btn', () => setAuthFormMode('register'));
-  _bindClick('#btn-toggle-pw', () => togglePasswordVisibility());
-  _bindClick('#btn-auth-submit', () => submitAuthForm(window._authFormMode || 'login'));
-  _bindClick('#btn-modal-signout', () => logoutUser());
-  _bindClick('#btn-save-broker-creds', () => saveBrokerCredentials());
-  _bindClick('#btn-cancel-vault-modal', () => closeAccountModal());
-  _bindClick('#btn-save-api-key', () => saveApiKey());
-  const authPwInp = document.getElementById('auth-password-input');
-  if (authPwInp) authPwInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuthForm(window._authFormMode || 'login'); });
+      // Header controls & onboarding
+      _bindClick('#mode-toggle-switch', (e) => handleModeSwitchClick(e));
+      _bindClick('#btn-run-tick-header', (e) => triggerLiveTick(e));
+      _bindClick('#badge-auth', () => openAccountModal('auth'));
+      _bindClick('#badge-account', () => openAccountModal(_hasAuthCredentials() ? 'vault' : 'auth'));
+      _bindClick('#theme-toggle', () => toggleTheme());
+      _bindClick('#btn-header-signout', () => logoutUser());
+      _bindClick('#btn-onboard-signin', () => openAccountModal('auth'));
+      _bindClick('#btn-onboard-vault', () => openAccountModal('vault'));
 
-  // Live Cash confirmation modal
-  const modeInp = document.getElementById('mode-confirm-input');
-  if (modeInp) modeInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmSwitchToLiveCash(); });
-  _bindClick('#btn-confirm-live-cash', () => confirmSwitchToLiveCash());
-  _bindClick('#btn-cancel-mode-modal', () => closeModeModal());
+      // Navigation tabs
+      document.querySelectorAll('.tabs .tab-btn[data-view]').forEach((btn) => {
+        btn.addEventListener('click', () => switchView(btn.dataset.view, btn));
+      });
 
-  // Header controls & onboarding
-  _bindClick('#mode-toggle-switch', (e) => handleModeSwitchClick(e));
-  _bindClick('#btn-run-tick-header', (e) => triggerLiveTick(e));
-  _bindClick('#badge-auth', () => openAccountModal('auth'));
-  _bindClick('#badge-account', () => openAccountModal('vault'));
-  _bindClick('#badge-account', () => openAccountModal(_hasAuthCredentials() ? 'vault' : 'auth'));
-  _bindClick('#theme-toggle', () => toggleTheme());
-  _bindClick('#btn-header-signout', () => logoutUser());
-  _bindClick('#btn-onboard-signin', () => openAccountModal('auth'));
-  _bindClick('#btn-onboard-vault', () => openAccountModal('vault'));
+      // Global action bar
+      _bindClick('#btn-refresh-all', () => refreshAllData());
+      _bindClick('#btn-poller-toggle', (e) => toggleAutoPoller(e));
+      _bindClick('#btn-run-tick-bar', (e) => triggerLiveTick(e));
 
-  // Navigation tabs
-  document.querySelectorAll('.tabs .tab-btn[data-view]').forEach((btn) => {
-    btn.addEventListener('click', () => switchView(btn.dataset.view, btn));
-  });
+      // Tab 1: Market Overview
+      _bindChange('#market-chart-symbol', () => refreshMarketCandlesChart());
+      _bindClick('#btn-refresh-candles', (e) => refreshMarketCandlesChart(e));
+      _bindChange('#regime-symbol-select', () => refreshRegimeData());
+      _bindClick('#btn-refresh-regime', (e) => refreshRegimeData(e));
+      _bindChange('#streaming-symbol-select', () => refreshStreamingDepthData());
+      _bindClick('#btn-refresh-streaming', (e) => refreshStreamingData(e));
+      _bindChange('#ensemble-symbol-select', () => refreshEnsembleTelemetry());
+      _bindClick('#btn-refresh-ensemble', (e) => refreshEnsembleTelemetry(e));
+      _bindClick('#btn-trigger-recovery', (e) => triggerRecoveryCheckpoint(e));
+      _bindClick('#btn-refresh-recovery', (e) => refreshRecoveryStatus(e));
+      _bindClick('#btn-verify-audit', (e) => verifyAuditChain(e));
+      _bindClick('#btn-refresh-compliance', (e) => refreshComplianceTelemetry(e));
+      _bindClick('#btn-trigger-preflight', (e) => triggerPreFlightAudit(e));
+      _bindClick('#btn-refresh-preflight', (e) => refreshPreFlightStatus(e));
 
-  // Global action bar
-  _bindClick('#btn-refresh-all', () => refreshAllData());
-  _bindClick('#btn-poller-toggle', (e) => toggleAutoPoller(e));
-  _bindClick('#btn-run-tick-bar', (e) => triggerLiveTick(e));
+      // Tab 2 & 3: Portfolio & Execution
+      _bindClick('#btn-exit-all-positions', () => exitAllPositionsAsap());
+      _bindClick('#btn-refresh-impact', (e) => refreshImpactData(e));
+      _bindClick('#btn-refresh-gateway', (e) => refreshGatewayAndReconciler(e));
+      _bindClick('#btn-refresh-algo', (e) => refreshAlgoAndTCA(e));
 
-  // Tab 1: Market Overview
-  _bindChange('#market-chart-symbol', () => refreshMarketCandlesChart());
-  _bindClick('#btn-refresh-candles', (e) => refreshMarketCandlesChart(e));
-  _bindChange('#regime-symbol-select', () => refreshRegimeData());
-  _bindClick('#btn-refresh-regime', (e) => refreshRegimeData(e));
-  _bindChange('#streaming-symbol-select', () => refreshStreamingDepthData());
-  _bindClick('#btn-refresh-streaming', (e) => refreshStreamingData(e));
-  _bindChange('#ensemble-symbol-select', () => refreshEnsembleTelemetry());
-  _bindClick('#btn-refresh-ensemble', (e) => refreshEnsembleTelemetry(e));
-  _bindClick('#btn-trigger-recovery', (e) => triggerRecoveryCheckpoint(e));
-  _bindClick('#btn-refresh-recovery', (e) => refreshRecoveryStatus(e));
-  _bindClick('#btn-verify-audit', (e) => verifyAuditChain(e));
-  _bindClick('#btn-refresh-compliance', (e) => refreshComplianceTelemetry(e));
-  _bindClick('#btn-trigger-preflight', (e) => triggerPreFlightAudit(e));
-  _bindClick('#btn-refresh-preflight', (e) => refreshPreFlightStatus(e));
+      // Tab 4: Risk
+      _bindClick('#btn-refresh-var', (e) => refreshVaRData(e));
+      _bindClick('#btn-refresh-alloc', (e) => refreshAllocationAndStress(e));
 
-  // Tab 2 & 3: Portfolio & Execution
-  _bindClick('#btn-exit-all-positions', () => exitAllPositionsAsap());
-  _bindClick('#btn-refresh-impact', (e) => refreshImpactData(e));
-  _bindClick('#btn-refresh-gateway', (e) => refreshGatewayAndReconciler(e));
-  _bindClick('#btn-refresh-algo', (e) => refreshAlgoAndTCA(e));
-
-  // Tab 4: Risk
-  _bindClick('#btn-refresh-var', (e) => refreshVaRData(e));
-  _bindClick('#btn-refresh-alloc', (e) => refreshAllocationAndStress(e));
-
-  // Tab 6: Backtest & Research
-  _bindClick('#btn-trigger-backtest', (e) => triggerBacktestRun(e));
-  _bindClick('#btn-run-monte-carlo', (e) => runMonteCarloInBrowser(e));
-  _bindClick('#btn-run-ablation', (e) => refreshAblationData(e));
-  _bindClick('#btn-run-hp-opt', (e) => refreshHyperparamData(e));
-  _bindClick('#btn-refresh-drift', (e) => refreshDriftData(e));
-});
+      // Tab 6: Backtest & Research
+      _bindClick('#btn-trigger-backtest', (e) => triggerBacktestRun(e));
+      _bindClick('#btn-run-monte-carlo', (e) => runMonteCarloInBrowser(e));
+      _bindClick('#btn-run-ablation', (e) => refreshAblationData(e));
+      _bindClick('#btn-run-hp-opt', (e) => refreshHyperparamData(e));
+      _bindClick('#btn-refresh-drift', (e) => refreshDriftData(e));
+    });

@@ -44,12 +44,21 @@ def get_health():
       if cfg is not None
       else os.environ.get("ALPHATRADE_CAPITAL_PROFILE", "STANDARD_RESEARCH_100K")
   )
+  db_url = os.environ.get(
+      "ALPHATRADE_DATABASE_URL",
+      cfg.database_url if cfg is not None else "sqlite:///./alphatrade_v2.db",
+  )
+  db_dialect = "postgresql" if "postgres" in db_url.lower() else "sqlite"
+  from app.services.notifications import WebhookNotificationService
+  alerts_configured = WebhookNotificationService().is_configured
   return {
       "status": "OK" if watchdog_health.get("is_healthy", True) else "DEGRADED",
       "version": "2.0.0",
       "execution_mode": mode,
       "fno_paper_only": fno_paper_only,
       "active_risk_profile": profile,
+      "db_dialect": db_dialect,
+      "alerts_configured": alerts_configured,
       "watchdog": watchdog_health,
   }
 
