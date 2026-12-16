@@ -343,6 +343,8 @@ def initialize_runtime() -> None:
     )
 
     _options_resolver = AngelOptionChainResolver()
+    if os.environ.get("ALPHATRADE_TESTING") != "1" and hasattr(_options_resolver, "warm_cache_async"):
+      _options_resolver.warm_cache_async()
     _options_engine = NiftyOptionsMomentumEngine()
     _daily_runner.options_resolver = _options_resolver
     _daily_runner.options_engine = _options_engine

@@ -140,8 +140,17 @@ def run_intraday_equity_tick(
 
   entry_cutoff = datetime.strptime(runner.config.strategy.entry_cutoff_ist, "%H:%M").time()
   target_symbols = symbols or (list(custom_bars_by_symbol.keys()) if custom_bars_by_symbol else runner.symbols_universe)
-  if runner.enable_options_runner and runner.config.active_risk_profile == "NANO_5K" and custom_bars_by_symbol is None and symbols is None:
-    # Focus 100% of micro-capital margin on NIFTY F&O; only monitor any already-open equity positions.
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").strip().lower() in ("true", "1", "yes")
+  if (
+      is_live_mode_authorized()
+      and runner.live_gateway is not None
+      and not fno_paper_only
+      and runner.enable_options_runner
+      and runner.config.active_risk_profile == "NANO_5K"
+      and custom_bars_by_symbol is None
+      and symbols is None
+  ):
+    # Focus 100% of live micro-capital margin on NIFTY F&O; only monitor any already-open equity positions.
     with runner.SessionLocal() as db:
       open_eq = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
       target_symbols = [p.symbol for p in open_eq if not (len(p.symbol) > 3 and p.symbol[-2:] in ("CE", "PE") and p.symbol[-3].isdigit())]
@@ -178,28 +187,58 @@ def run_intraday_equity_tick(
           valid_bars = [b for b in bars if runner.validator.validate_bar(b)[0]]
           runner.candle_cache.update_bars(sym, valid_bars)
         else:
+          cooldowns = getattr(runner, "_symbol_fetch_cooldown_until", None)
+          if cooldowns is None:
+            cooldowns = {}
+            runner._symbol_fetch_cooldown_until = cooldowns
           cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
-          if cached_last_ts is not None:
-            fetch_start_utc = cached_last_ts + timedelta(minutes=1)
+          in_cooldown = sym in cooldowns and ts < cooldowns[sym]
+          fresh_enough = cached_last_ts is not None and (ts - cached_last_ts) < timedelta(seconds=55)
+          if not in_cooldown and not fresh_enough:
+            fetch_start_utc = (
+                cached_last_ts + timedelta(minutes=1)
+                if cached_last_ts is not None
+                else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+            )
             if fetch_start_utc <= ts:
-              new_raw = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
-              new_valid = [
-                  b
-                  for b in new_raw
-                  if runner.validator.validate_bar(b)[0]
-                  and sym not in runner.validator.quarantined_symbols
-              ]
-              runner.candle_cache.update_bars(sym, new_valid)
-          else:
-            start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
-            raw_bars = runner.provider.fetch_1m_candles(sym, start_utc, ts)
-            valid_bars = [
-                b
-                for b in raw_bars
-                if runner.validator.validate_bar(b)[0]
-                and sym not in runner.validator.quarantined_symbols
-            ]
-            runner.candle_cache.update_bars(sym, valid_bars)
+              try:
+                raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
+                fetched_valid = [
+                    b
+                    for b in raw_bars
+                    if runner.validator.validate_bar(b)[0]
+                    and sym not in runner.validator.quarantined_symbols
+                ]
+                runner.candle_cache.update_bars(sym, fetched_valid)
+                if fetched_valid:
+                  existing_ts = {
+                      r.timestamp_utc
+                      for r in db.query(MarketCandleRecord)
+                      .filter(
+                          MarketCandleRecord.symbol == sym,
+                          MarketCandleRecord.interval_minutes == 1,
+                      )
+                      .all()
+                  }
+                  for b in fetched_valid:
+                    if b.timestamp_utc not in existing_ts:
+                      db.add(
+                          MarketCandleRecord(
+                              symbol=sym,
+                              interval_minutes=1,
+                              timestamp_utc=b.timestamp_utc,
+                              open=b.open,
+                              high=b.high,
+                              low=b.low,
+                              close=b.close,
+                              volume=b.volume,
+                              source="BROKER_API",
+                          )
+                      )
+                      existing_ts.add(b.timestamp_utc)
+              except Exception as fetch_exc:
+                cooldowns[sym] = ts + timedelta(seconds=90)
+                logger.warning("Candle fetch backed off for %s (using cache): %s", sym, fetch_exc)
 
         valid_bars = runner.candle_cache.get_bars(sym)
         if not valid_bars:
@@ -313,7 +352,7 @@ def run_intraday_equity_tick(
           continue
 
         # 5. Breakout Signal & Entry Evaluation (09:30 to 14:30 IST)
-        if ist_time < entry_cutoff and open_pos is None:
+        if ist_time < entry_cutoff and open_pos is None and not runner.risk_engine.kill_switch_active:
           bars_5m = aggregate_1m_to_nm(valid_bars, 5)
           if not bars_5m:
             continue

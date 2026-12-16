@@ -169,15 +169,15 @@
     function renderStreamingDepthBars(book) {
       const svg = document.getElementById('streaming-depth-svg');
       if (!svg || !book) return;
+      const w = svg.clientWidth || 700;
+      const h = svg.clientHeight || 120;
+      _setSvgViewBox(svg, w, h);
       const bids = Array.isArray(book.bids) ? book.bids.slice(0, 5) : [];
       const asks = Array.isArray(book.asks) ? book.asks.slice(0, 5) : [];
       if (bids.length === 0 && asks.length === 0) {
         svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Awaiting Level-2 depth levels...</text>';
         return;
       }
-      const w = svg.clientWidth || 700;
-      const h = svg.clientHeight || 120;
-      _setSvgViewBox(svg, w, h);
       const midX = w / 2;
       const halfW = Math.max(40, midX - 75);
       const maxQty = Math.max(
@@ -376,15 +376,15 @@
     function renderTickLatencySparkline(latencies) {
       const svg = document.getElementById('tick-latency-svg');
       if (!svg) return;
+      const w = svg.clientWidth || 720;
+      const h = svg.clientHeight || 88;
+      _setSvgViewBox(svg, w, h);
       if (!latencies || latencies.length === 0) {
         svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Collecting intraday tick latency samples...</text>';
         return;
       }
       const vals = latencies.map(v => Number(v));
       const maxVal = Math.max(550, ...vals);
-      const w = svg.clientWidth || 720;
-      const h = svg.clientHeight || 88;
-      _setSvgViewBox(svg, w, h);
       const padLeft = 42, padRight = 18, padTop = 10, padBottom = 14;
       const chartW = Math.max(10, w - padLeft - padRight);
       const chartH = Math.max(10, h - padTop - padBottom);
@@ -409,6 +409,9 @@
     function renderBacktestCurve(trades, runId) {
       const svg = document.getElementById('bt-curve-svg');
       if (!svg) return;
+      const w = svg.clientWidth || 720;
+      const h = svg.clientHeight || 126;
+      _setSvgViewBox(svg, w, h);
       if (!trades || trades.length === 0) {
         svg.safeContent = `<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">No trades in run ${escapeHtml(runId || '')} to plot.</text>`;
         return;
@@ -418,9 +421,6 @@
       const minVal = Math.min(...ptsVal, 0);
       const maxVal = Math.max(...ptsVal, 0);
       const range = (maxVal - minVal) || 1;
-      const w = svg.clientWidth || 720;
-      const h = svg.clientHeight || 126;
-      _setSvgViewBox(svg, w, h);
       const padLeft = 52, padRight = 18, padTop = 14, padBottom = 18;
       const chartW = Math.max(10, w - padLeft - padRight);
       const chartH = Math.max(10, h - padTop - padBottom);

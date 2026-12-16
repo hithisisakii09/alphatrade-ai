@@ -199,7 +199,19 @@ def run_options_tick(
   dt_ist = to_ist(ts)
   session_date = dt_ist.strftime("%Y-%m-%d")
 
-  if runner.options_engine is None or runner.options_resolver is None or runner.live_gateway is None:
+  if runner.options_engine is None or runner.options_resolver is None:
+    return {"status": "OPTIONS_NOT_CONFIGURED"}
+  if runner.live_gateway is None:
+    # Decouple live NIFTY candle ingestion from live-order gateway in PAPER mode
+    if not is_live_mode_authorized() and custom_nifty_bars is None and runner.provider is not None:
+      try:
+        start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+        raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
+        valid_nifty = [b for b in raw_nifty if runner.validator.validate_bar(b)[0]]
+        if valid_nifty:
+          runner.candle_cache.update_bars("NIFTY", valid_nifty)
+      except Exception as exc:
+        logger.debug("Paper NIFTY candle fetch skipped: %s", exc)
     return {"status": "OPTIONS_NOT_CONFIGURED"}
   if runner.risk_engine.kill_switch_active:
     return {"status": "KILL_SWITCH_ACTIVE", "reason": runner.risk_engine.kill_switch_reason}

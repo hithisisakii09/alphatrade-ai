@@ -68,11 +68,13 @@ def compute_position_mae_mfe(pos: PositionRecord, db: Session | None = None) -> 
   }
 
 
-def compute_trade_analytics(db: Session, session_date: str | None = None) -> dict:
+def compute_trade_analytics(db: Session, session_date: str | None = None, user_id: int | None = None) -> dict:
   """Computes comprehensive trade performance analytics, MAE/MFE statistics, and sector breakdown."""
   query = db.query(PositionRecord)
   if session_date:
     query = query.filter(PositionRecord.session_date == session_date)
+  if user_id is not None:
+    query = query.filter(PositionRecord.user_id == user_id)
   positions = query.order_by(PositionRecord.id.asc()).all()
 
   registry = InstrumentRegistry()

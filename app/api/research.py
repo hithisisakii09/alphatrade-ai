@@ -52,15 +52,17 @@ def get_signals():
 
 
 @router.get("/reports/analytics", dependencies=[Depends(require_api_key)])
-def get_trade_analytics_endpoint(session_date: str | None = None):
+def get_trade_analytics_endpoint(request: Request, session_date: str | None = None):
+  tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
-    return compute_trade_analytics(db, session_date=session_date)
+    return compute_trade_analytics(db, session_date=session_date, user_id=tenant_uid)
 
 
 @router.get("/reports/journal", dependencies=[Depends(require_api_key)])
-def get_trade_journal_endpoint(session_date: str | None = None):
+def get_trade_journal_endpoint(request: Request, session_date: str | None = None):
+  tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
-    analytics = compute_trade_analytics(db, session_date=session_date)
+    analytics = compute_trade_analytics(db, session_date=session_date, user_id=tenant_uid)
     return {
         "summary": {
             "total_trades": analytics["total_trades"],
