@@ -53,6 +53,25 @@
         btn.setAttribute('aria-selected', 'true');
       }
       updateTabIndicator(btn);
+      if (typeof _hasAuthCredentials === 'function' && _hasAuthCredentials()) {
+        if (name === 'market') {
+          if (typeof refreshMarketCandlesChart === 'function') refreshMarketCandlesChart();
+          if (typeof refreshRegimeData === 'function') refreshRegimeData();
+          if (typeof refreshStreamingData === 'function') refreshStreamingData();
+        } else if (name === 'risk') {
+          if (typeof refreshVaRData === 'function') refreshVaRData();
+          if (typeof refreshAllocationAndStress === 'function') refreshAllocationAndStress();
+          if (typeof refreshDriftData === 'function') refreshDriftData();
+        } else if (name === 'execution') {
+          if (typeof refreshImpactData === 'function') refreshImpactData();
+          if (typeof refreshGatewayAndReconciler === 'function') refreshGatewayAndReconciler();
+          if (typeof refreshAlgoAndTCA === 'function') refreshAlgoAndTCA();
+        } else if (name === 'ensemble') {
+          if (typeof refreshEnsembleTelemetry === 'function') refreshEnsembleTelemetry();
+        } else if (name === 'fno') {
+          if (typeof refreshOptionsEngineData === 'function') refreshOptionsEngineData();
+        }
+      }
     }
 
     window.addEventListener('resize', () => updateTabIndicator());
@@ -449,7 +468,7 @@
           if (msgEl) msgEl.textContent = okMsg;
           showToast(okMsg, 'ok');
           closeAccountModal();
-          if (typeof refreshAllData === 'function') refreshAllData();
+          if (typeof refreshAllData === 'function') refreshAllData(true);
         }
       } catch (err) {
         if (msgEl) msgEl.textContent = `Network error: ${err.message}`;
@@ -661,6 +680,7 @@
             setElText('kpi-cache-stats', `${portfolio.candle_cache.hit_rate_pct}% Hit Rate`);
             setElText('sub-cache-bars', `${portfolio.candle_cache.total_bars_cached} bars cached (${portfolio.candle_cache.symbols_cached} symbols)`);
           }
+          setElText('sub-profile-label', 'Active Capital Profile');
           const recPill = portfolio.reconciled
             ? '<span class="pill ok">RECONCILED_OK</span>'
             : '<span class="pill danger">MISMATCH</span>';
@@ -751,22 +771,32 @@
         const btTradesTbody = document.getElementById('bt-trades-tbody');
         if (btTbody) {
           if (btData && btData.backtest_runs && btData.backtest_runs.length > 0) {
-            btTbody.safeContent = btData.backtest_runs.map((r, i) => `
+            btTbody.safeContent = btData.backtest_runs.map((r, i) => {
+              const wr = Number.isFinite(Number(r.win_rate_pct)) ? `${Number(r.win_rate_pct).toFixed(1)}%` : '0.0%';
+              const pf = Number.isFinite(Number(r.profit_factor)) ? Number(r.profit_factor).toFixed(2) : '0.00';
+              const expInr = Number.isFinite(Number(r.net_expectancy_inr)) ? Number(r.net_expectancy_inr) : 0;
+              const expR = (Number(r.total_trades) === 0 || !Number.isFinite(Number(r.net_expectancy_r)))
+                ? '0.00 R'
+                : `${Number(r.net_expectancy_r) >= 0 ? '+' : ''}${Number(r.net_expectancy_r).toFixed(2)} R`;
+              const dd = Number.isFinite(Number(r.max_drawdown_pct)) ? `${Number(r.max_drawdown_pct).toFixed(2)}%` : '0.00%';
+              const c2r = Number.isFinite(Number(r.avg_cost_to_risk_pct)) ? `${Number(r.avg_cost_to_risk_pct).toFixed(1)}%` : '0.0%';
+              return `
             <tr style="cursor:pointer;" data-run-id="${i}">
               <td><code>${escapeHtml(r.run_id)}</code></td>
               <td style="font-size:0.8rem;">${escapeHtml(r.dataset_id)}</td>
               <td><strong>${escapeHtml(r.total_trades)}</strong></td>
-              <td>${Number(r.win_rate_pct).toFixed(1)}%</td>
-              <td>${Number(r.profit_factor).toFixed(2)}</td>
-              <td style="color:${Number(r.net_expectancy_inr) >= 0 ? 'var(--green)' : 'var(--red)'}; font-weight:600;">
-                ${Number(r.net_expectancy_inr) >= 0 ? '+' : ''}₹${Number(r.net_expectancy_inr).toFixed(2)}
+              <td>${wr}</td>
+              <td>${pf}</td>
+              <td style="color:${expInr >= 0 ? 'var(--green)' : 'var(--red)'}; font-weight:600;">
+                ${expInr >= 0 ? '+' : ''}₹${expInr.toFixed(2)}
               </td>
-              <td>${Number(r.net_expectancy_r) >= 0 ? '+' : ''}${Number(r.net_expectancy_r).toFixed(2)} R</td>
-              <td>${Number(r.max_drawdown_pct).toFixed(2)}%</td>
-              <td>${Number(r.avg_cost_to_risk_pct).toFixed(1)}%</td>
+              <td>${expR}</td>
+              <td>${dd}</td>
+              <td>${c2r}</td>
               <td><span class="pill ${r.evidence_classification === 'POSITIVE_EVIDENCE' ? 'ok' : 'warn'}">${escapeHtml(r.evidence_classification)}</span></td>
             </tr>
-          `).join('');
+          `;
+            }).join('');
 
             window._btRuns = btData.backtest_runs;
             if (btTradesTbody && window._btRuns[0] && window._btRuns[0].trades) {
@@ -780,6 +810,22 @@
         const cData = await fetchJson('/market/candles-summary');
         if (cData) {
           setElText('kpi-total-candles', Number(cData.total_candles).toLocaleString());
+          const sel = document.getElementById('market-chart-symbol');
+          if (sel && Array.isArray(cData.by_symbol)) {
+            const prevVal = sel.value;
+            const activeSyms = cData.by_symbol.map(s => String(s.symbol).toUpperCase());
+            const mergedSyms = Array.from(new Set([...activeSyms, 'RELIANCE', 'TCS', 'INFY', 'NIFTY']));
+            const sig = mergedSyms.join(',');
+            if (sel.dataset.symSig !== sig) {
+              sel.dataset.symSig = sig;
+              sel.safeContent = mergedSyms.map(sym => `<option value="${escapeHtml(sym)}">${escapeHtml(sym)}</option>`).join('');
+              if (mergedSyms.includes(prevVal)) {
+                sel.value = prevVal;
+              } else if (activeSyms.length > 0) {
+                sel.value = activeSyms[0];
+              }
+            }
+          }
           const cTbody = document.getElementById('candles-tbody');
           if (cTbody && cData.by_symbol) {
             cTbody.safeContent = cData.by_symbol.map(s => `
@@ -862,7 +908,7 @@
               ? 'Budget: &le; 500 ms (<span style="color:var(--green)">COMPLIANT</span>)'
               : 'Budget: &le; 500 ms (<span style="color:var(--red)">EXCEEDED</span>)';
             setElHtml('sub-runner-latency-budget', budgetPill);
-            renderTickLatencySparkline(telem.recent_tick_latencies || []);
+            renderTickLatencySparkline(telem.recent_latencies || telem.recent_tick_latencies || []);
           }
 
           const runnerJobsTbody = document.getElementById('runner-jobs-tbody');
@@ -2261,7 +2307,7 @@
       _bindClick('#mode-toggle-switch', (e) => handleModeSwitchClick(e));
       _bindClick('#btn-run-tick-header', (e) => triggerLiveTick(e));
       _bindClick('#badge-auth', () => openAccountModal('auth'));
-      _bindClick('#badge-account', () => openAccountModal('vault'));
+      _bindClick('#badge-account', () => openAccountModal(_hasAuthCredentials() ? 'vault' : 'auth'));
       _bindClick('#theme-toggle', () => toggleTheme());
       _bindClick('#btn-header-signout', () => logoutUser());
       _bindClick('#btn-onboard-signin', () => openAccountModal('auth'));

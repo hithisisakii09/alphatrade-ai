@@ -392,11 +392,21 @@ def get_execution_reconciliation_status_endpoint():
       if is_live_mode_authorized() and _daily_runner.live_gateway
       else _paper_gw
   )
-  report = _shadow_reconciler.reconcile(
-      explicit_internal_positions=internal_pos_map,
-      explicit_internal_margin=internal_margin,
-  )
-  return report.to_dict()
+  try:
+    report = _shadow_reconciler.reconcile(
+        explicit_internal_positions=internal_pos_map,
+        explicit_internal_margin=internal_margin,
+    )
+    return report.to_dict()
+  except Exception as exc:
+    return {
+        "status": "BROKER_UNAVAILABLE",
+        "is_reconciled": False,
+        "error": str(exc),
+        "discrepancies": [],
+        "internal_positions_count": len(internal_pos_map),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @router.get("/execution/algo/status", dependencies=[Depends(require_api_key)])

@@ -17,6 +17,7 @@ from app.core.database import (
     PositionRecord,
     RiskDecisionRecord,
     TradeSignalRecord,
+    UserRecord,
     init_db,
 )
 from app.reporting.reports import generate_daily_report
@@ -111,14 +112,27 @@ def run_intraday_equity_tick(
         "timestamp_ist": dt_ist.isoformat(),
     }
 
-  # 15:00 IST Forced EOD Liquidation Check
+  # 15:00 IST Forced EOD Liquidation Check (keep tick telemetry & watchdog alive through 15:30 IST)
   eod_time = datetime.strptime(runner.config.strategy.liquidation_start_ist, "%H:%M").time()
   if ist_time >= eod_time:
     liq_res = runner.job_eod_liquidation(ts)
+    elapsed_ms = round((timemod.perf_counter() - start_perf) * 1000.0, 2)
+    runner.total_ticks_executed += 1
+    runner.recent_tick_latencies.append({
+        "timestamp_ist": dt_ist.isoformat(),
+        "latency_ms": elapsed_ms,
+        "symbols_evaluated": 0,
+        "signals": 0,
+        "orders": len(liq_res.get("positions_closed", [])) if isinstance(liq_res, dict) else 0,
+    })
+    if len(runner.recent_tick_latencies) > 100:
+      runner.recent_tick_latencies.pop(0)
+    runner.watchdog.record_tick(ts)
     return {
         "status": "EOD_LIQUIDATION_WINDOW",
         "session_date": session_date,
         "timestamp_ist": dt_ist.isoformat(),
+        "latency_ms": elapsed_ms,
         "liquidation_result": liq_res,
     }
 
@@ -150,7 +164,9 @@ def run_intraday_equity_tick(
   runner.candle_cache.check_session_rollover(session_date)
 
   with runner.SessionLocal() as db:
-    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital)
+    owner_rec = db.query(UserRecord).filter(UserRecord.role == "OWNER").first()
+    owner_uid = int(owner_rec.id) if owner_rec is not None else None
+    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital, user_id=owner_uid)
     broker = PaperBroker(
         db, ledger, runner.cost_engine, runner.risk_engine, notification_service=runner.notification_service
     )
@@ -178,28 +194,58 @@ def run_intraday_equity_tick(
           valid_bars = [b for b in bars if runner.validator.validate_bar(b)[0]]
           runner.candle_cache.update_bars(sym, valid_bars)
         else:
+          cooldowns = getattr(runner, "_symbol_fetch_cooldown_until", None)
+          if cooldowns is None:
+            cooldowns = {}
+            runner._symbol_fetch_cooldown_until = cooldowns
           cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
-          if cached_last_ts is not None:
-            fetch_start_utc = cached_last_ts + timedelta(minutes=1)
+          in_cooldown = sym in cooldowns and ts < cooldowns[sym]
+          fresh_enough = cached_last_ts is not None and (ts - cached_last_ts) < timedelta(seconds=55)
+          if not in_cooldown and not fresh_enough:
+            fetch_start_utc = (
+                cached_last_ts + timedelta(minutes=1)
+                if cached_last_ts is not None
+                else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+            )
             if fetch_start_utc <= ts:
-              new_raw = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
-              new_valid = [
-                  b
-                  for b in new_raw
-                  if runner.validator.validate_bar(b)[0]
-                  and sym not in runner.validator.quarantined_symbols
-              ]
-              runner.candle_cache.update_bars(sym, new_valid)
-          else:
-            start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
-            raw_bars = runner.provider.fetch_1m_candles(sym, start_utc, ts)
-            valid_bars = [
-                b
-                for b in raw_bars
-                if runner.validator.validate_bar(b)[0]
-                and sym not in runner.validator.quarantined_symbols
-            ]
-            runner.candle_cache.update_bars(sym, valid_bars)
+              try:
+                raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
+                fetched_valid = [
+                    b
+                    for b in raw_bars
+                    if runner.validator.validate_bar(b)[0]
+                    and sym not in runner.validator.quarantined_symbols
+                ]
+                runner.candle_cache.update_bars(sym, fetched_valid)
+                if fetched_valid:
+                  existing_ts = {
+                      r.timestamp_utc
+                      for r in db.query(MarketCandleRecord)
+                      .filter(
+                          MarketCandleRecord.symbol == sym,
+                          MarketCandleRecord.interval_minutes == 1,
+                      )
+                      .all()
+                  }
+                  for b in fetched_valid:
+                    if b.timestamp_utc not in existing_ts:
+                      db.add(
+                          MarketCandleRecord(
+                              symbol=sym,
+                              interval_minutes=1,
+                              timestamp_utc=b.timestamp_utc,
+                              open=b.open,
+                              high=b.high,
+                              low=b.low,
+                              close=b.close,
+                              volume=b.volume,
+                              source="BROKER_API",
+                          )
+                      )
+                      existing_ts.add(b.timestamp_utc)
+              except Exception as fetch_exc:
+                cooldowns[sym] = ts + timedelta(seconds=90)
+                logger.warning("Candle fetch backed off for %s (using cache): %s", sym, fetch_exc)
 
         valid_bars = runner.candle_cache.get_bars(sym)
         if not valid_bars:

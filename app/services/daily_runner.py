@@ -536,6 +536,8 @@ class ScheduledDailyRunner:
         ref_price = to_decimal(latest_market_price or pos.current_stop_price or pos.entry_price)
         idem_key = f"EOD_LIQ_{pos.position_id}_{dt_ist.strftime('%H%M%S')}"
         if is_live_mode_authorized() and self.live_gateway:
+          if getattr(self, "_eod_ip_rejected_date", None) == session_date:
+            continue
           try:
             live_liq_req = BrokerOrderRequest(
                 symbol=pos.symbol,
@@ -548,10 +550,18 @@ class ScheduledDailyRunner:
             )
             live_resp = self.live_gateway.place_order(live_liq_req)
             if live_resp.status not in ("ACCEPTED", "FILLED"):
-              logger.error(
-                  f"Angel One EOD liquidation REJECTED for {pos.symbol}: {live_resp.rejection_reason} "
-                  f"— leaving local position OPEN to retry on next tick."
-              )
+              rej = str(live_resp.rejection_reason or "")
+              if "ip_not_whitelisted" in rej.lower() or "is not a registered ip" in rej.lower():
+                self._eod_ip_rejected_date = session_date
+                logger.error(
+                    "Angel One EOD liquidation halted for %s (%s): %s — register outbound IP in SmartAPI portal.",
+                    pos.symbol, session_date, rej,
+                )
+              else:
+                logger.error(
+                    f"Angel One EOD liquidation REJECTED for {pos.symbol}: {rej} "
+                    f"— leaving local position OPEN to retry on next tick."
+                )
               continue
             logger.info(
                 f"Angel One EOD liquidation CONFIRMED for {pos.symbol}: "

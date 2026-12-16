@@ -177,6 +177,7 @@ def test_ui_playwright_all_tabs_and_svgs(tmp_path):
       # Real UI authentication via Broker Vault modal
       page.click("#badge-account")
       page.wait_for_selector("#account-modal", state="visible", timeout=5000)
+      page.click("#modal-nav-vault")
       page.click("#advanced-auth-details summary")
       page.fill("#key-input", api_key)
       page.click("#btn-save-api-key")
