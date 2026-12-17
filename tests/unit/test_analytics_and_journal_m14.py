@@ -9,7 +9,14 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import router
 from app.core.clock import ist_datetime
-from app.core.database import PositionRecord, MarketCandleRecord, PortfolioSnapshotRecord, init_db
+from app.core.database import (
+    FillRecord,
+    MarketCandleRecord,
+    OrderRecord,
+    PositionRecord,
+    PortfolioSnapshotRecord,
+    init_db,
+)
 from app.reporting.analytics import (
     compute_position_mae_mfe,
     compute_trade_analytics,
@@ -166,6 +173,15 @@ def test_compute_trade_analytics_aggregation():
   assert "BANKING" in sectors
   assert sectors["ENERGY"]["net_pnl_inr"] == "220.00"
   assert sectors["IT"]["net_pnl_inr"] == "-340.00"
+  win = next(trade for trade in res["trades"] if trade["position_id"] == "POS_TEST_WIN")
+  assert win["entry_time_utc"] == "2026-11-12T04:30:00+00:00"
+  assert win["entry_time_ist"] == "2026-11-12 10:00:00 IST"
+  assert win["exit_time_utc"] == "2026-11-12T05:00:00+00:00"
+  assert win["exit_time_ist"] == "2026-11-12 10:30:00 IST"
+  open_trade = next(trade for trade in res["trades"] if trade["position_id"] == "POS_TEST_OPEN")
+  assert open_trade["entry_time_ist"] == "2026-11-12 10:10:00 IST"
+  assert open_trade["exit_time_utc"] is None
+  assert open_trade["exit_time_ist"] == "—"
 
 
 def test_generate_trade_journal_csv():
@@ -235,4 +251,70 @@ def test_m14_api_routes_integration(monkeypatch=None):
   finally:
     if monkeypatch is None:
       setattr(orders, "_SessionLocal", orig_session)
+
+
+def test_orders_and_positions_api_expose_utc_and_ist_timestamps(monkeypatch):
+  from fastapi import FastAPI
+  from app.api import orders as orders_api
+  from app.api.deps import require_api_key
+
+  db = _setup_test_db()
+  submitted_at = ist_datetime(2026, 11, 12, 10, 0)
+  filled_at = ist_datetime(2026, 11, 12, 10, 1)
+  db.add(
+      OrderRecord(
+          order_id="ORD_TIMESTAMP_TEST",
+          idempotency_key="IDEM_TIMESTAMP_TEST",
+          symbol="RELIANCE",
+          session_date="2026-11-12",
+          side="BUY",
+          order_type="MARKET_NEXT_BAR",
+          requested_qty=2,
+          filled_qty=2,
+          reference_price=Decimal("1000.00"),
+          status="FILLED",
+          reason=None,
+          created_at_utc=submitted_at,
+          updated_at_utc=filled_at,
+      )
+  )
+  db.add(
+      FillRecord(
+          fill_id="FIL_TIMESTAMP_TEST",
+          order_id="ORD_TIMESTAMP_TEST",
+          symbol="RELIANCE",
+          side="BUY",
+          quantity=2,
+          raw_bar_price=Decimal("1000.00"),
+          fill_price=Decimal("1000.50"),
+          spread_cost_inr=Decimal("1.00"),
+          slippage_cost_inr=Decimal("0.00"),
+          brokerage_inr=Decimal("0.00"),
+          statutory_taxes_inr=Decimal("0.00"),
+          total_fees_inr=Decimal("1.00"),
+          timestamp_utc=filled_at,
+      )
+  )
+  db.commit()
+
+  monkeypatch.setattr(orders_api, "_SessionLocal", lambda: db)
+  test_app = FastAPI()
+  test_app.dependency_overrides[require_api_key] = lambda: None
+  test_app.include_router(orders_api.router)
+  client = TestClient(test_app)
+
+  order = client.get("/orders").json()["orders"][0]
+  assert order["created_at_utc"] == "2026-11-12T04:30:00+00:00"
+  assert order["created_at_ist"] == "2026-11-12 10:00:00 IST"
+  assert order["filled_at_utc"] == "2026-11-12T04:31:00+00:00"
+  assert order["filled_at_ist"] == "2026-11-12 10:01:00 IST"
+
+  positions = client.get("/positions").json()["positions"]
+  closed = next(position for position in positions if position["position_id"] == "POS_TEST_WIN")
+  opened = next(position for position in positions if position["position_id"] == "POS_TEST_OPEN")
+  assert closed["opened_at_ist"] == "2026-11-12 10:00:00 IST"
+  assert closed["closed_at_ist"] == "2026-11-12 10:30:00 IST"
+  assert opened["opened_at_utc"] == "2026-11-12T04:40:00+00:00"
+  assert opened["closed_at_utc"] is None
+  assert opened["closed_at_ist"] == "—"
 

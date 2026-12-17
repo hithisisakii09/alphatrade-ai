@@ -970,6 +970,8 @@
               <tr>
                 <th>Symbol</th>
                 <th>Status</th>
+                <th>Opened (IST)</th>
+                <th>Closed (IST)</th>
                 <th>Qty</th>
                 <th>Entry Price</th>
                 <th>Exit Price</th>
@@ -984,7 +986,7 @@
             </thead>
             <tbody id="positions-tbody">
               <tr>
-                <td colspan="12" style="text-align:center; color:var(--muted);">Sign in to view live data.</td>
+                <td colspan="14" style="text-align:center; color:var(--muted);">Sign in to view live data.</td>
               </tr>
             </tbody>
           </table>
@@ -1234,6 +1236,8 @@
                 <th>Side</th>
                 <th>Req Qty</th>
                 <th>Filled Qty</th>
+                <th>Submitted (IST)</th>
+                <th>Last Fill (IST)</th>
                 <th>Reference Price</th>
                 <th>Status</th>
                 <th>Reason</th>
@@ -1241,7 +1245,7 @@
             </thead>
             <tbody id="orders-tbody">
               <tr>
-                <td colspan="9" style="text-align:center; color:var(--muted);">Sign in to view live data.</td>
+                <td colspan="11" style="text-align:center; color:var(--muted);">Sign in to view live data.</td>
               </tr>
             </tbody>
           </table>
@@ -1548,7 +1552,7 @@
         </div>
         <div id="ablation-summary-banner"
           style="background:var(--bg); padding:0.6rem 1rem; border-radius:4px; font-size:0.85rem; color:var(--text); margin-bottom:0.75rem; border-left:4px solid var(--teal);">
-          Click 'Run Factor Ablation' to evaluate all 5 models across authentic historical sessions...
+          No study run yet. Authentic historical candles are required; test and synthetic data are excluded.
         </div>
         <div class="table-container">
           <table>
@@ -1569,8 +1573,7 @@
             </thead>
             <tbody id="ablation-tbody">
               <tr>
-                <td colspan="11" style="text-align:center; color:var(--muted);">Click 'Run Factor Ablation' to evaluate
-                  all 5 models...</td>
+                <td colspan="11" style="text-align:center; color:var(--muted);">No study results yet.</td>
               </tr>
             </tbody>
           </table>
@@ -1744,10 +1747,10 @@
     <section id="view-options" class="view-panel">
       <div class="kpi-grid">
         <div class="card">
-          <h3>F&amp;O STRATEGY <span id="opt-mode-badge" class="pill ok"
-              style="font-size:0.65rem; padding:0.15rem 0.4rem;">PAPER SANDBOX</span></h3>
+          <h3>F&amp;O STRATEGY <span id="opt-mode-badge" class="pill warn"
+              style="font-size:0.65rem; padding:0.15rem 0.4rem;">F&amp;O MODE UNKNOWN</span></h3>
           <div id="opt-strategy-name" class="val" style="font-size:1.1rem; color:var(--text);">NIFTY ORB MOMENTUM</div>
-          <div id="opt-mode-sub" class="sub">Paper F&amp;O Simulation • Zero Real Capital at Risk</div>
+          <div id="opt-mode-sub" class="sub">Loading authoritative F&amp;O execution mode.</div>
         </div>
         <div class="card">
           <h3>ACTIVE WEEKLY EXPIRY</h3>
@@ -1756,7 +1759,7 @@
         </div>
         <div class="card">
           <h3>ORB BOUNDARIES</h3>
-          <div id="opt-orb-range" class="val" style="font-size:1.1rem;">Waiting 09:30 IST</div>
+          <div id="opt-orb-range" class="val" style="font-size:1.1rem;">Awaiting current-session NIFTY data</div>
           <div id="opt-orb-sub" class="sub">15m high/low formation</div>
         </div>
         <div class="card">
@@ -1770,7 +1773,7 @@
         <h2>Live NIFTY Option Position &amp; Trailing Profit Ratchet</h2>
         <div id="opt-position-container">
           <div style="padding:1.5rem; text-align:center; color:var(--muted); font-size:0.95rem;">
-            No active option position. Scanner actively monitoring NIFTY index spot breakout.
+            Awaiting live options status.
           </div>
         </div>
       </div>

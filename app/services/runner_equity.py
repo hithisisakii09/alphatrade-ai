@@ -380,8 +380,8 @@ def run_intraday_equity_tick(
               else None
           )
           cum_vol = sum(b.volume for b in valid_bars)
-          rvol_baselines = runner._get_historical_rvol_baselines(db, sym, session_date, ist_time, cum_vol)
-          rvol = compute_time_of_day_rvol(cum_vol, rvol_baselines)
+          rvol_baselines = runner._get_historical_rvol_baselines(db, sym, session_date, ist_time)
+          rvol = compute_time_of_day_rvol(cum_vol, rvol_baselines) if rvol_baselines else None
 
           htf_ema = (
               compute_higher_timeframe_ema(
@@ -409,21 +409,23 @@ def run_intraday_equity_tick(
             )
             regime_state = clf.predict_current()
 
-          sig_eval = runner.strategy_engine.evaluate_5m_bar(
-              bar_5m=latest_5m,
-              orb_state=orb_state,
-              vwap=vwap,
-              rvol=rvol,
-              estimated_spread_pct=Decimal("0.0005"),
-              prev_daily_close=prev_close,
-              nifty_strongly_bearish=nifty_strongly_bearish,
-              htf_ema=htf_ema,
-              vwap_std=vwap_std,
-              regime_state=regime_state,
-              exclude_midday_chop=active_tier.exclude_midday_chop if active_tier is not None else None,
-          )
+          sig_eval = None
+          if rvol is not None:
+            sig_eval = runner.strategy_engine.evaluate_5m_bar(
+                bar_5m=latest_5m,
+                orb_state=orb_state,
+                vwap=vwap,
+                rvol=rvol,
+                estimated_spread_pct=Decimal("0.0005"),
+                prev_daily_close=prev_close,
+                nifty_strongly_bearish=nifty_strongly_bearish,
+                htf_ema=htf_ema,
+                vwap_std=vwap_std,
+                regime_state=regime_state,
+                exclude_midday_chop=active_tier.exclude_midday_chop if active_tier is not None else None,
+            )
 
-          if sig_eval.triggered and sig_eval.signal_id:
+          if sig_eval is not None and sig_eval.triggered and sig_eval.signal_id:
             # Check idempotency in DB
             existing_sig = db.query(TradeSignalRecord).filter_by(signal_id=sig_eval.signal_id).first()
             if existing_sig is None:
@@ -917,7 +919,7 @@ def generate_realistic_session_bars(
   return bars
 
 
-def run_benchmark_simulation(db_url: str = "sqlite:///./alphatrade_v2.db") -> dict:
+def run_benchmark_simulation(db_url: str = "sqlite:///:memory:") -> dict:
   cfg = load_app_config(database_url=db_url, risk_profile_name="STANDARD_RESEARCH_100K")
   _, SessionLocal = init_db(db_url)
   with SessionLocal() as db:

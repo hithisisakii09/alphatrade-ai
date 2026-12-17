@@ -364,10 +364,10 @@ class ScheduledDailyRunner:
   def get_telemetry_summary(self) -> dict[str, Any]:
     """Returns rolling latency distribution and execution telemetry."""
     latencies = [x["latency_ms"] for x in self.recent_tick_latencies]
-    avg_lat = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
-    max_lat = max(latencies) if latencies else 0.0
+    avg_lat = round(sum(latencies) / len(latencies), 2) if latencies else None
+    max_lat = max(latencies) if latencies else None
     p95_idx = int(len(latencies) * 0.95)
-    p95_lat = round(sorted(latencies)[p95_idx], 2) if latencies else 0.0
+    p95_lat = round(sorted(latencies)[p95_idx], 2) if latencies else None
     return {
         "total_ticks_executed": self.total_ticks_executed,
         "recent_ticks_tracked": len(latencies),
@@ -375,7 +375,7 @@ class ScheduledDailyRunner:
         "max_latency_ms": max_lat,
         "p95_latency_ms": p95_lat,
         "latency_budget_ms": 500.0,
-        "budget_compliant": max_lat <= 500.0 if latencies else True,
+        "budget_compliant": max_lat <= 500.0 if max_lat is not None else None,
         "recent_latencies": self.recent_tick_latencies[-10:],
     }
 
@@ -675,7 +675,7 @@ class ScheduledDailyRunner:
     return runner_options.get_historical_rvol_baselines(self, *args, **kwargs)
 
   @staticmethod
-  def _compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float:
+  def _compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float | None:
     return runner_options.compute_nifty_rvol(nifty_bars)
 
   def _job_options_tick_locked(self, *args: Any, **kwargs: Any) -> dict[str, Any]:

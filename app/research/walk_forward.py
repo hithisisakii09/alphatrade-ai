@@ -371,10 +371,10 @@ def run_real_historical_walk_forward(
                 low=r.low,
                 close=r.close,
                 volume=r.volume,
-                source=r.source or "ANGEL_SMARTAPI",
+                source=r.source,
             )
             for r in recs
-            if r.source not in ("SIMULATED_BENCHMARK", "SYNTHETIC_STRESS_TEST")
+            if (r.source or "").upper() in {"ANGEL_SMARTAPI", "BROKER_API", "YFINANCE", "LOCAL_CSV"}
         ]
         if valid_bars:
           bars_by_symbol[sym] = valid_bars

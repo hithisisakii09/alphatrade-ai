@@ -20,6 +20,7 @@ from app.core.security import create_access_token, hash_password
 from app.core.config import load_app_config
 from app.core.database import (
     LedgerEntryRecord,
+    MarketCandleRecord,
     PortfolioSnapshotRecord,
     PositionRecord,
     UserRecord,
@@ -213,16 +214,66 @@ def test_old_candles_are_stale_in_regime_and_meta_ensemble(monkeypatch, tmp_path
   assert regime["is_stale"] is True
   assert regime["latest_bar_date"] == latest_timestamp.date().isoformat()
   assert regime["stale_reason"] == "latest_candle_not_today"
-  assert regime["regime"] == "NEUTRAL"
+  assert regime["regime"] == "UNKNOWN"
   assert regime["bull_prob"] == 0.0
+  assert regime["neutral_prob"] == 0.0
+  assert regime["bear_prob"] == 0.0
+  assert regime["data_status"] == "STALE"
   assert telemetry["is_stale"] is True
   assert telemetry["latest_bar_date"] == regime["latest_bar_date"]
   assert telemetry["stale_reason"] == "latest_candle_not_today"
+  assert telemetry["active_weights"] == {}
+  assert telemetry["data_status"] == "STALE"
   assert signals["is_stale"] is True
   assert signals["latest_bar_date"] == regime["latest_bar_date"]
   assert signals["stale_reason"] == "latest_candle_not_today"
   assert signals["orders_count"] == 0
   assert signals["orders"] == []
+  assert signals["dynamic_weights"] == {}
+
+
+def test_fresh_but_insufficient_candles_suppress_regime_and_ensemble(monkeypatch, tmp_path):
+  SessionLocal = _setup_isolated_db(monkeypatch, tmp_path)
+  monkeypatch.setitem(app.dependency_overrides, market_api.require_api_key, lambda: None)
+  latest = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+  with SessionLocal() as db:
+    for index in range(10):
+      close = Decimal("100.00") + Decimal(index)
+      db.add(
+          MarketCandleRecord(
+              symbol="THIN_DATA_TEST",
+              interval_minutes=1,
+              timestamp_utc=latest - timedelta(minutes=9 - index),
+              open=close,
+              high=close + Decimal("0.50"),
+              low=close - Decimal("0.50"),
+              close=close,
+              volume=1000,
+              source="TEST",
+          )
+      )
+    db.commit()
+
+  client = TestClient(app)
+  regime_response = client.get("/market/regime?symbol=THIN_DATA_TEST")
+  assert regime_response.status_code == 200, regime_response.text
+  telemetry_response = client.get("/strategy/ensemble/status?symbol=THIN_DATA_TEST")
+  assert telemetry_response.status_code == 200, telemetry_response.text
+  signals_response = client.get("/strategy/ensemble/signals?symbol=THIN_DATA_TEST")
+  assert signals_response.status_code == 200, signals_response.text
+  regime = regime_response.json()
+  telemetry = telemetry_response.json()
+  signals = signals_response.json()
+
+  assert regime["regime"] == "UNKNOWN"
+  assert regime["is_stale"] is False
+  assert regime["data_status"] == "INSUFFICIENT_DATA"
+  assert regime["regime_distribution"] == {"BULL": 0.0, "NEUTRAL": 0.0, "BEAR": 0.0}
+  assert telemetry["data_status"] == "INSUFFICIENT_DATA"
+  assert telemetry["active_weights"] == {}
+  assert signals["data_status"] == "INSUFFICIENT_DATA"
+  assert signals["orders"] == []
+  assert signals["dynamic_weights"] == {}
 
 
 def test_portfolio_and_var_include_open_position_consistently(monkeypatch, tmp_path):
@@ -317,6 +368,7 @@ def test_health_returns_configured_data_provider(monkeypatch, tmp_path):
 
 def test_stale_badge_dom_and_signal_suppression_contract():
   app_js = pathlib.Path("frontend/assets/app.js").read_text(encoding="utf-8")
+  charts_js = pathlib.Path("frontend/assets/charts.js").read_text(encoding="utf-8")
   index_html = pathlib.Path("frontend/index.html").read_text(encoding="utf-8")
   badge_helper = re.search(r"function updateStaleDataBadge\(id, data\) \{[\s\S]*?\n\}", app_js)
   assert badge_helper is not None
@@ -325,10 +377,15 @@ def test_stale_badge_dom_and_signal_suppression_contract():
   assert "document.getElementById(id)" in badge_helper.group()
   assert "badge.textContent" in badge_helper.group()
   assert "badge.innerHTML" not in badge_helper.group()
-  assert "const regimeData = data.is_stale" in app_js
-  assert "regime: 'NEUTRAL'" in app_js
-  assert "const orders = isStale ? []" in app_js
-  assert "sigContainer.safeContent = '<p class=\"pill warn\">STALE DATA" in app_js
+  assert "const regimeData = data;" in app_js
+  assert "regime: 'NEUTRAL'" not in app_js
+  assert "const orders = hasLiveData ? (signalsData.orders || []) : [];" in app_js
+  assert "STALE DATA — live signals suppressed." in app_js
+  assert "No live market data yet; no live signals or convictions are available." in app_js
+  assert "F&O: PAPER ONLY" in app_js
+  assert "Awaiting current-session NIFTY data" in app_js
+  assert "100000" not in app_js
+  assert "100000" not in charts_js
   assert "setInterval(() => refreshAllData(), 5000)" in app_js
   assert "_isTabActive('view-market')" in app_js
   orb_helper = re.search(
@@ -343,7 +400,7 @@ const afterOpen = new Date('2026-12-17T04:05:00Z');
 const beforeOpenRangeEnd = new Date('2026-12-17T03:55:00Z');
 if (getOptionsOrbWaitLabel({nifty_bars_count: 0}, afterOpen) !== 'NO NIFTY DATA (0 bars)') process.exit(1);
 if (getOptionsOrbWaitLabel({nifty_bars_count: 3}, afterOpen) !== 'ORB NOT FORMED (3 NIFTY bars)') process.exit(1);
-if (getOptionsOrbWaitLabel({nifty_bars_count: 0}, beforeOpenRangeEnd) !== 'Waiting 09:30 IST') process.exit(1);
+if (getOptionsOrbWaitLabel({nifty_bars_count: 0}, beforeOpenRangeEnd) !== 'Awaiting current-session NIFTY data') process.exit(1);
 """
     subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
 

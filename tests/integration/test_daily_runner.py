@@ -1,9 +1,11 @@
 """Integration tests for ScheduledDailyRunner APScheduler jobs and runner API endpoint."""
 
+from datetime import timedelta
 from decimal import Decimal
 from fastapi.testclient import TestClient
 
 from app.core.clock import ist_datetime
+from app.core.database import MarketCandleRecord
 from app.main import app
 from app.services.daily_runner import ScheduledDailyRunner, generate_realistic_session_bars
 
@@ -91,6 +93,26 @@ def test_intraday_tick_breakout_execution_and_eod_liquidation(tmp_path=None):
   runner = ScheduledDailyRunner(database_url=test_db)
   # Ensure no live gateway in paper-mode integration test to prevent Angel One calls
   runner.live_gateway = None
+
+  # Live RVOL requires an actual prior-session same-time baseline.
+  with runner.SessionLocal() as db:
+    prior_start = ist_datetime(2026, 11, 9, 9, 15)
+    for minute in range(35):
+      price = Decimal("1250.00")
+      db.add(
+          MarketCandleRecord(
+              symbol="RELIANCE",
+              interval_minutes=1,
+              timestamp_utc=prior_start + timedelta(minutes=minute),
+              open=price,
+              high=price + Decimal("0.50"),
+              low=price - Decimal("0.50"),
+              close=price,
+              volume=5000,
+              source="TEST",
+          )
+      )
+    db.commit()
 
   # Generate 35 minutes of 1m bars for RELIANCE (09:15 to 09:49 IST)
   # Bars 0-14 form ORB; bars 15-19 breakout above ORH with volume

@@ -225,7 +225,7 @@ def test_api_regime_endpoint():
     assert resp.status_code == 200
     body = resp.json()
     assert body["symbol"] == "TESTNODATA_XYZ"
-    assert body["regime"] in ("BULL", "NEUTRAL", "BEAR")
+    assert body["regime"] == "UNKNOWN"
     assert "confidence" in body
     assert isinstance(body["confidence"], float)
     assert "bull_prob" in body
@@ -235,6 +235,11 @@ def test_api_regime_endpoint():
     dist = body["regime_distribution"]
     assert isinstance(dist, dict)
     assert set(dist.keys()) == {"BULL", "NEUTRAL", "BEAR"}
+    assert body["is_stale"] is True
+    assert body["latest_bar_date"] is None
+    assert body["stale_reason"] == "no_candles_available"
+    assert body["data_status"] == "NO_DATA"
+    assert sum(dist.values()) == 0.0
 
     print(f"[PASS] API /market/regime → {body['regime']} (confidence={body['confidence']})")
 

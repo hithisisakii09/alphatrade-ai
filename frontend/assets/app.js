@@ -675,7 +675,8 @@ async function refreshAllData(force = false) {
       setElText('sub-runner-capital-tier', 'Locked once daily at 09:10 IST');
       ['positions-tbody', 'orders-tbody', 'backtests-tbody', 'candles-tbody', 'runner-jobs-tbody'].forEach(tid => {
         const tb = document.getElementById(tid);
-        if (tb) tb.safeContent = '<tr><td colspan="12" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>';
+        const colspan = tid === 'positions-tbody' ? 14 : (tid === 'orders-tbody' ? 11 : 12);
+        if (tb) tb.safeContent = `<tr><td colspan="${colspan}" style="text-align:center; color:var(--muted);">Sign in to view live data.</td></tr>`;
       });
       ['depth-ladder-container', 'ensemble-telemetry-container', 'compliance-audit-container', 'compliance-dropcopy-container', 'algo-slices-container', 'tca-attribution-container', 'var-correlation-container', 'allocation-weights-container', 'stress-table-container'].forEach(cid => {
         const el = document.getElementById(cid);
@@ -688,18 +689,30 @@ async function refreshAllData(force = false) {
     // 1. Portfolio & Daily Report
     const portfolio = await fetchJson('/portfolio');
     if (portfolio) {
-      window._startingCapitalInr = Number(portfolio.starting_capital_inr) || 100000;
-      setElText('kpi-starting-capital', '₹' + Number(portfolio.starting_capital_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-      setElText('kpi-cash-balance', '₹' + Number(portfolio.cash_balance_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+      const startingCapital = Number(portfolio.starting_capital_inr);
+      window._startingCapitalInr = Number.isFinite(startingCapital) && startingCapital > 0
+        ? startingCapital
+        : null;
+      setElText('kpi-starting-capital', window._startingCapitalInr === null
+        ? '—'
+        : '₹' + startingCapital.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+      const cashBalance = Number(portfolio.cash_balance_inr);
+      setElText('kpi-cash-balance', portfolio.cash_balance_inr !== null
+        && portfolio.cash_balance_inr !== undefined
+        && Number.isFinite(cashBalance)
+        ? '₹' + cashBalance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        : '—');
       if (portfolio.mis_purchasing_power_inr) {
         const power = Number(portfolio.mis_purchasing_power_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         setElText('sub-cash-power', `Angel One wallet • MIS 5x Power: ₹${power}`);
       }
-      if (portfolio.deployed_exposure_inr !== undefined && portfolio.deployed_exposure_inr !== null) {
-        setElText('kpi-deployed-exposure', '₹' + Number(portfolio.deployed_exposure_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+      const deployedExposure = Number(portfolio.deployed_exposure_inr);
+      if (portfolio.deployed_exposure_inr !== null && portfolio.deployed_exposure_inr !== undefined && Number.isFinite(deployedExposure)) {
+        setElText('kpi-deployed-exposure', '₹' + deployedExposure.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
       }
-      if (portfolio.net_equity_inr !== undefined && portfolio.net_equity_inr !== null) {
-        setElText('kpi-net-equity', '₹' + Number(portfolio.net_equity_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+      const netEquity = Number(portfolio.net_equity_inr);
+      if (portfolio.net_equity_inr !== null && portfolio.net_equity_inr !== undefined && Number.isFinite(netEquity)) {
+        setElText('kpi-net-equity', '₹' + netEquity.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
       }
       if (portfolio.candle_cache) {
         setElText('kpi-cache-stats', `${portfolio.candle_cache.hit_rate_pct}% Hit Rate`);
@@ -729,6 +742,8 @@ async function refreshAllData(force = false) {
             <tr>
               <td><strong>${escapeHtml(p.symbol)}</strong></td>
               <td><span class="pill ${p.status === 'OPEN' ? 'warn' : 'ok'}">${escapeHtml(p.status)}</span></td>
+              <td>${escapeHtml(p.opened_at_ist || 'Unavailable')}</td>
+              <td>${escapeHtml(p.closed_at_ist || '—')}</td>
               <td>${escapeHtml(p.quantity)}</td>
               <td>₹${Number(p.entry_price).toFixed(2)}</td>
               <td>${p.exit_price ? '₹' + Number(p.exit_price).toFixed(2) : '—'}</td>
@@ -749,7 +764,7 @@ async function refreshAllData(force = false) {
             </tr>
           `).join('');
       } else {
-        posTbody.safeContent = '<tr><td colspan="12" style="text-align:center; color:var(--muted);">No open or closed positions recorded yet.</td></tr>';
+        posTbody.safeContent = '<tr><td colspan="14" style="text-align:center; color:var(--muted);">No open or closed positions recorded yet.</td></tr>';
       }
     }
 
@@ -766,13 +781,15 @@ async function refreshAllData(force = false) {
               <td><span class="pill ${o.side === 'BUY' ? 'ok' : 'warn'}">${escapeHtml(o.side)}</span></td>
               <td>${escapeHtml(o.requested_qty)}</td>
               <td>${escapeHtml(o.filled_qty)}</td>
+              <td>${escapeHtml(o.created_at_ist || 'Unavailable')}</td>
+              <td>${escapeHtml(o.filled_at_ist || '—')}</td>
               <td>₹${Number(o.reference_price).toFixed(2)}</td>
               <td><span class="pill ${o.status === 'FILLED' ? 'ok' : 'warn'}">${escapeHtml(o.status)}</span></td>
               <td>${escapeHtml(o.reason || '—')}</td>
             </tr>
           `).join('');
       } else {
-        ordTbody.safeContent = '<tr><td colspan="9" style="text-align:center; color:var(--muted);">No orders submitted yet.</td></tr>';
+        ordTbody.safeContent = '<tr><td colspan="11" style="text-align:center; color:var(--muted);">No orders submitted yet.</td></tr>';
       }
     }
 
@@ -934,15 +951,22 @@ if (runnerData) {
 
   if (runnerData.telemetry) {
     const telem = runnerData.telemetry;
-    const avgLat = Number(telem.avg_latency_ms || 0);
-    const maxLat = Number(telem.max_latency_ms || 0);
-    const p95Lat = Number(telem.p95_latency_ms || 0);
-    setElText('kpi-runner-latency', `${avgLat.toFixed(1)} ms`);
-    const budgetStatus = telem.budget_compliant
-      ? '<span style="color:var(--green)">COMPLIANT</span>'
-      : '<span style="color:var(--red)">EXCEEDED</span>';
-    const budgetPill = `Avg ${avgLat.toFixed(1)} / Max ${maxLat.toFixed(1)} / p95 ${p95Lat.toFixed(1)} ms • Budget: &le; 500 ms (${budgetStatus})`;
-    setElHtml('sub-runner-latency-budget', budgetPill);
+    const hasLatencySamples = Number(telem.recent_ticks_tracked || 0) > 0
+      && [telem.avg_latency_ms, telem.max_latency_ms, telem.p95_latency_ms]
+        .every(value => value !== null && value !== undefined && Number.isFinite(Number(value)));
+    if (hasLatencySamples) {
+      const avgLat = Number(telem.avg_latency_ms);
+      const maxLat = Number(telem.max_latency_ms);
+      const p95Lat = Number(telem.p95_latency_ms);
+      setElText('kpi-runner-latency', `${avgLat.toFixed(1)} ms`);
+      const budgetStatus = telem.budget_compliant
+        ? '<span style="color:var(--green)">COMPLIANT</span>'
+        : '<span style="color:var(--red)">EXCEEDED</span>';
+      setElHtml('sub-runner-latency-budget', `Avg ${avgLat.toFixed(1)} / Max ${maxLat.toFixed(1)} / p95 ${p95Lat.toFixed(1)} ms • Budget: &le; 500 ms (${budgetStatus})`);
+    } else {
+      setElText('kpi-runner-latency', '—');
+      setElText('sub-runner-latency-budget', 'No tick latency samples yet • SLA not evaluated');
+    }
     renderTickLatencySparkline(telem.recent_latencies || telem.recent_tick_latencies || []);
   }
 
@@ -1076,26 +1100,40 @@ async function refreshOptionsEngineData() {
 
     const badgeEl = document.getElementById('opt-mode-badge');
     const subEl = document.getElementById('opt-mode-sub');
-    const liveFnoEnabled = ['LIVE', 'LIVE_CASH'].includes(String(opt.system_execution_mode || '').toUpperCase())
-      && opt.fno_paper_only === false;
-    if (liveFnoEnabled) {
+    const executionMode = String(opt.system_execution_mode || '').toUpperCase();
+    if (opt.fno_paper_only === true) {
       if (badgeEl) {
-        badgeEl.textContent = '⚡ LIVE REAL MONEY';
+        badgeEl.textContent = 'F&O: PAPER ONLY';
+        badgeEl.className = 'pill ok';
+        badgeEl.style.background = '#0F766E';
+        badgeEl.style.color = '#fff';
+        badgeEl.style.border = '1px solid #14B8A6';
+      }
+      if (subEl) subEl.textContent = 'F&O execution is restricted to paper simulation.';
+    } else if (['LIVE', 'LIVE_CASH'].includes(executionMode)) {
+      if (badgeEl) {
+        badgeEl.textContent = 'F&O: LIVE REAL MONEY';
         badgeEl.className = 'pill danger';
         badgeEl.style.background = '#B91C1C';
         badgeEl.style.color = '#fff';
         badgeEl.style.border = '1px solid #EF4444';
       }
       if (subEl) subEl.textContent = 'Angel One Live Wallet Active • Real F&O Execution';
-    } else {
+    } else if (executionMode === 'PAPER') {
       if (badgeEl) {
-        badgeEl.textContent = 'PAPER SANDBOX';
+        badgeEl.textContent = 'F&O: PAPER';
         badgeEl.className = 'pill ok';
         badgeEl.style.background = '#0F766E';
         badgeEl.style.color = '#fff';
         badgeEl.style.border = '1px solid #14B8A6';
       }
       if (subEl) subEl.textContent = 'Paper F&O Simulation • Zero Real Capital at Risk';
+    } else {
+      if (badgeEl) {
+        badgeEl.textContent = 'F&O MODE UNKNOWN';
+        badgeEl.className = 'pill warn';
+      }
+      if (subEl) subEl.textContent = 'F&O execution mode is unavailable.';
     }
 
     setElText('opt-expiry', opt.nearest_expiry || 'N/A');
@@ -1155,7 +1193,7 @@ async function refreshOptionsEngineData() {
       } else {
         container.safeContent = `
               <div style="padding:1.5rem; text-align:center; color:var(--muted); font-size:0.95rem;">
-                No active option position. Scanner actively monitoring NIFTY index spot breakout for next trigger.
+                No active option position.
               </div>
             `;
       }
@@ -1284,7 +1322,7 @@ function updateStaleDataBadge(id, data) {
   const isStale = Boolean(data && data.is_stale);
   badge.style.display = isStale ? 'inline-block' : 'none';
   badge.textContent = isStale
-    ? `STALE DATA (${data.latest_bar_date || 'NO DATA'})`
+    ? (data.latest_bar_date ? `STALE DATA (${data.latest_bar_date})` : 'NO LIVE DATA')
     : '';
 }
 
@@ -1301,7 +1339,7 @@ function getOptionsOrbWaitLabel(opt, now = new Date()) {
   if ((hour * 60) + minute >= (9 * 60) + 30) {
     return niftyBars === 0 ? 'NO NIFTY DATA (0 bars)' : `ORB NOT FORMED (${niftyBars} NIFTY bars)`;
   }
-  return 'Waiting 09:30 IST';
+  return 'Awaiting current-session NIFTY data';
 }
 
 async function refreshRegimeData(event) {
@@ -1318,23 +1356,20 @@ async function refreshRegimeData(event) {
     const data = await fetchJson(`/market/regime?symbol=${symbol}&lookback_bars=60`);
     if (data) {
       updateStaleDataBadge('regime-stale-badge', data);
-      const regimeData = data.is_stale
-        ? {
-            ...data,
-            regime: 'NEUTRAL',
-            confidence: 0,
-            bull_prob: 0,
-            neutral_prob: 1,
-            bear_prob: 0,
-            regime_distribution: { BULL: 0, NEUTRAL: 1, BEAR: 0 },
-          }
-        : data;
+      const regimeData = data;
       const stateEl = document.getElementById('regime-current-state');
       if (stateEl) {
         stateEl.textContent = regimeData.regime;
-        stateEl.style.color = regimeData.regime === 'BULL' ? 'var(--green)' : (regimeData.regime === 'BEAR' ? 'var(--red)' : 'var(--text)');
+        stateEl.style.color = regimeData.regime === 'BULL'
+          ? 'var(--green)'
+          : (regimeData.regime === 'BEAR' ? 'var(--red)' : 'var(--muted)');
       }
-      setElText('regime-confidence-sub', `Confidence: ${(Number(regimeData.confidence) * 100).toFixed(1)}% (${regimeData.n_bars_used} bars)`);
+      const regimeMessage = regimeData.is_stale
+        ? (regimeData.latest_bar_date ? `STALE • ${regimeData.latest_bar_date}` : 'No live market data')
+        : (regimeData.data_status === 'INSUFFICIENT_DATA'
+          ? 'Insufficient candles for HMM'
+          : `Confidence: ${(Number(regimeData.confidence) * 100).toFixed(1)}%`);
+      setElText('regime-confidence-sub', `${regimeMessage} (${regimeData.n_bars_used} bars)`);
       setElText('regime-prob-bull', `${(Number(regimeData.bull_prob) * 100).toFixed(1)}%`);
       setElText('regime-prob-neutral', `${(Number(regimeData.neutral_prob) * 100).toFixed(1)}%`);
       setElText('regime-prob-bear', `${(Number(regimeData.bear_prob) * 100).toFixed(1)}%`);
@@ -1358,12 +1393,17 @@ async function refreshMonteCarloData() {
   const mc = await fetchJson('/research/monte-carlo?iterations=1000');
   if (mc) {
     window._mcLoaded = true;
-    setElText('mc-ruin-prob', `${Number(mc.ruin_probability_pct).toFixed(2)}%`);
     setElText('mc-pool-size', `${mc.sample_trade_count} trades`);
-    setElText('mc-med-dd', `${Number(mc.median_max_drawdown_pct).toFixed(2)}%`);
-    setElText('mc-p95-dd', `${Number(mc.p95_max_drawdown_pct).toFixed(2)}%`);
-    setElText('mc-med-equity', '₹' + Number(mc.median_ending_equity_inr).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }));
-    setElText('mc-equity-range', `₹${Number(mc.p05_ending_equity_inr).toLocaleString('en-IN', { maximumFractionDigits: 0 })} – ₹${Number(mc.p95_ending_equity_inr).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`);
+    if (Number(mc.sample_trade_count) === 0) {
+      ['mc-ruin-prob', 'mc-med-dd', 'mc-p95-dd', 'mc-med-equity', 'mc-equity-range'].forEach(id => setElText(id, '—'));
+      setElText('mc-pool-size', '0 trades • no results');
+    } else {
+      setElText('mc-ruin-prob', `${Number(mc.ruin_probability_pct).toFixed(2)}%`);
+      setElText('mc-med-dd', `${Number(mc.median_max_drawdown_pct).toFixed(2)}%`);
+      setElText('mc-p95-dd', `${Number(mc.p95_max_drawdown_pct).toFixed(2)}%`);
+      setElText('mc-med-equity', '₹' + Number(mc.median_ending_equity_inr).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }));
+      setElText('mc-equity-range', `₹${Number(mc.p05_ending_equity_inr).toLocaleString('en-IN', { maximumFractionDigits: 0 })} – ₹${Number(mc.p95_ending_equity_inr).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`);
+    }
   }
 }
 
@@ -1401,6 +1441,14 @@ async function refreshAblationData(event) {
   try {
     const data = await fetchJson('/research/augmented-study?symbols=RELIANCE,SBIN,TCS&bars_limit=500');
     if (data && data.models) {
+      if (data.data_status === 'NO_DATA') {
+        if (banner) banner.textContent = data.alpha_improvement_summary || 'No authentic historical data available.';
+        const tbody = document.getElementById('ablation-tbody');
+        if (tbody) {
+          tbody.safeContent = '<tr><td colspan="11" style="text-align:center; color:var(--muted);">No authentic historical candles yet. Research results are unavailable.</td></tr>';
+        }
+        return;
+      }
       if (banner) banner.textContent = data.alpha_improvement_summary || 'Factor ablation complete.';
       const tbody = document.getElementById('ablation-tbody');
       if (tbody) {
@@ -1626,22 +1674,29 @@ async function refreshAllocationAndStress(event) {
     ]);
 
     if (allocRes && allocRes.allocations) {
-      const volDaily = Number(allocRes.portfolio_volatility_daily_pct).toFixed(2);
-      const dr = Number(allocRes.diversification_ratio).toFixed(4);
-      setElText('alloc-kpi-vol-dr', `${volDaily}% (DR: ${dr})`);
-      setElText('alloc-sub-vol-dr', `Allocated Notional: ₹${Number(allocRes.allocated_notional_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-
       const nAssets = allocRes.allocations.length;
-      const targetPrc = nAssets > 0 ? (100 / nAssets).toFixed(2) : '0.00';
-      setElText('alloc-kpi-parity', `${targetPrc}% Parity`);
-
       const allocContainer = document.getElementById('alloc-table-container');
-      if (allocContainer) {
-        let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Price (₹)</th><th>Daily Vol</th><th>Optimal Weight</th><th>Target Notional</th><th>Shares</th><th>PRC (%)</th></tr></thead><tbody>';
-        allocRes.allocations.forEach(a => {
-          const wtPct = (Number(a.weight) * 100).toFixed(2);
-          const prcPct = Number(a.percentage_risk_contribution_pct).toFixed(2);
-          html += `<tr>
+      if (nAssets === 0) {
+        setElText('alloc-kpi-vol-dr', '—');
+        setElText('alloc-sub-vol-dr', 'No current market data; allocation not calculated.');
+        setElText('alloc-kpi-parity', '—');
+        if (allocContainer) {
+          allocContainer.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No current market prices available; allocation not calculated.</p>';
+        }
+        renderRiskAllocationChart([]);
+      } else {
+        const volDaily = Number(allocRes.portfolio_volatility_daily_pct).toFixed(2);
+        const dr = Number(allocRes.diversification_ratio).toFixed(4);
+        setElText('alloc-kpi-vol-dr', `${volDaily}% (DR: ${dr})`);
+        setElText('alloc-sub-vol-dr', `Allocated Notional: ₹${Number(allocRes.allocated_notional_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+        const targetPrc = (100 / nAssets).toFixed(2);
+        setElText('alloc-kpi-parity', `${targetPrc}% Parity`);
+        if (allocContainer) {
+          let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Symbol</th><th>Price (₹)</th><th>Daily Vol</th><th>Optimal Weight</th><th>Target Notional</th><th>Shares</th><th>PRC (%)</th></tr></thead><tbody>';
+          allocRes.allocations.forEach(a => {
+            const wtPct = (Number(a.weight) * 100).toFixed(2);
+            const prcPct = Number(a.percentage_risk_contribution_pct).toFixed(2);
+            html += `<tr>
                 <td><strong>${a.symbol}</strong></td>
                 <td>₹${Number(a.price_inr).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                 <td>${Number(a.volatility_daily_pct).toFixed(2)}%</td>
@@ -1650,11 +1705,12 @@ async function refreshAllocationAndStress(event) {
                 <td><strong>${a.allocated_quantity}</strong></td>
                 <td><span class="pill ok">${prcPct}%</span></td>
               </tr>`;
-        });
-        html += '</tbody></table></div>';
-        allocContainer.safeContent = html;
+          });
+          html += '</tbody></table></div>';
+          allocContainer.safeContent = html;
+        }
+        renderRiskAllocationChart(allocRes.allocations || []);
       }
-      renderRiskAllocationChart(allocRes.allocations || []);
     }
 
     if (stressRes && stressRes.scenarios) {
@@ -1996,16 +2052,39 @@ async function refreshEnsembleTelemetry(event) {
     const isStale = Boolean(statusData?.is_stale || signalsData?.is_stale);
     const staleData = statusData?.is_stale ? statusData : signalsData;
     updateStaleDataBadge('ensemble-stale-badge', staleData);
-    if (isStale) {
+    const hasLiveData = !isStale
+      && statusData?.data_status === 'LIVE'
+      && signalsData?.data_status === 'LIVE'
+      && Number(signalsData?.bars_evaluated || 0) >= 20;
+    if (!hasLiveData) {
+      const hasResponse = Boolean(statusData || signalsData);
+      const insufficientData = statusData?.data_status === 'INSUFFICIENT_DATA'
+        || signalsData?.data_status === 'INSUFFICIENT_DATA';
+      const noDataMessage = isStale && staleData?.latest_bar_date
+        ? 'Stale data • signals suppressed'
+        : insufficientData
+          ? 'Insufficient current-session candles • signals unavailable'
+          : hasResponse
+          ? 'No live market data • signals unavailable'
+          : 'Ensemble data unavailable • retrying';
       setElText('ensemble-kpi-orders', '0 Orders');
-      setElText('ensemble-sub-conviction', 'Stale data • signals suppressed');
+      setElText('ensemble-kpi-trend', '—');
+      setElText('ensemble-kpi-reversion', '—');
+      setElText('ensemble-kpi-statarb', '—');
+      setElText('ensemble-sub-conviction', noDataMessage);
       const sigContainer = document.getElementById('ensemble-signals-container');
       if (sigContainer) {
-        sigContainer.safeContent = '<p class="pill warn">STALE DATA — live signals suppressed.</p>';
+        sigContainer.safeContent = isStale && staleData?.latest_bar_date
+          ? '<p class="pill warn">STALE DATA — live signals suppressed.</p>'
+          : `<p style="color:var(--muted); font-size:0.85rem;">${escapeHtml(noDataMessage)}.</p>`;
+      }
+      const stratContainer = document.getElementById('ensemble-strategies-container');
+      if (stratContainer) {
+        stratContainer.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">Dynamic weights unavailable without current-session market data.</p>';
       }
     }
 
-    if (statusData && statusData.active_weights) {
+    if (hasLiveData && statusData && statusData.active_weights) {
       const w = statusData.active_weights;
       const trendPct = (Number(w.ORB_TREND_V2 || 0) * 100).toFixed(1);
       const revPct = (Number(w.VWAP_REVERSION_V1 || 0) * 100).toFixed(1);
@@ -2035,15 +2114,19 @@ async function refreshEnsembleTelemetry(event) {
     }
 
     if (signalsData) {
-      const orders = isStale ? [] : (signalsData.orders || []);
+      const orders = hasLiveData ? (signalsData.orders || []) : [];
       const count = orders.length;
       setElText('ensemble-kpi-orders', `${count} Order${count === 1 ? '' : 's'}`);
 
       const sigContainer = document.getElementById('ensemble-signals-container');
       if (sigContainer) {
-        if (isStale) {
-          setElText('ensemble-sub-conviction', 'Stale data • signals suppressed');
-          sigContainer.safeContent = '<p class="pill warn">STALE DATA — live signals suppressed.</p>';
+        if (!hasLiveData) {
+          setElText('ensemble-sub-conviction', isStale && staleData?.latest_bar_date
+            ? 'Stale data • signals suppressed'
+            : 'No live market data • signals unavailable');
+          sigContainer.safeContent = isStale && staleData?.latest_bar_date
+            ? '<p class="pill warn">STALE DATA — live signals suppressed.</p>'
+            : '<p style="color:var(--muted); font-size:0.85rem;">No live market data yet; no live signals or convictions are available.</p>';
         } else if (orders.length === 0) {
           setElText('ensemble-sub-conviction', 'No consensus trigger');
           sigContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${escapeHtml(sym)} under prevailing ${escapeHtml(signalsData.regime)} regime.</p>`;

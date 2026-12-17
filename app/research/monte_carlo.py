@@ -30,6 +30,7 @@ class MonteCarloSimulationResult:
 
   def to_dict(self) -> dict[str, Any]:
     return {
+        "data_status": "NO_TRADES" if self.sample_trade_count == 0 else "CALCULATED",
         "total_iterations": self.total_iterations,
         "sample_trade_count": self.sample_trade_count,
         "starting_capital_inr": str(self.starting_capital_inr),

@@ -9,11 +9,21 @@ os.environ["DISCORD_WEBHOOK_URL"] = ""
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TELEGRAM_CHAT_ID"] = ""
 os.environ["ALPHATRADE_ORDER_JOURNAL_PATH"] = ":memory:"
-os.environ["ALPHATRADE_DATABASE_URL"] = "sqlite:///./alphatrade_v2.db"
 os.environ["DEMO_MODE"] = "true"
 import sys
+import subprocess
 import tempfile
 import traceback
+import shutil
+
+_RUN_TESTS_CHILD = os.environ.get("ALPHATRADE_RUN_TESTS_CHILD") == "1"
+_TEST_DATABASE_DIR = (
+    os.environ["ALPHATRADE_RUN_TESTS_DB_DIR"]
+    if _RUN_TESTS_CHILD
+    else tempfile.mkdtemp(prefix="alphatrade-run-tests-")
+)
+_TEST_DATABASE_URL = f"sqlite:///{Path(_TEST_DATABASE_DIR, 'alphatrade-tests.db').as_posix()}"
+os.environ["ALPHATRADE_DATABASE_URL"] = _TEST_DATABASE_URL
 
 # Reserved test identifiers; production must supply its own network identity.
 os.environ["ANGEL_CLIENT_PUBLIC_IP"] = "192.0.2.1"
@@ -378,4 +388,13 @@ def _run_with_monkeypatch(fn):
 
 
 if __name__ == "__main__":
-  sys.exit(run_all())
+  if _RUN_TESTS_CHILD:
+    sys.exit(run_all())
+  child_env = os.environ.copy()
+  child_env["ALPHATRADE_RUN_TESTS_CHILD"] = "1"
+  child_env["ALPHATRADE_RUN_TESTS_DB_DIR"] = _TEST_DATABASE_DIR
+  try:
+    result = subprocess.run([sys.executable, str(Path(__file__).resolve())], env=child_env, check=False)
+  finally:
+    shutil.rmtree(_TEST_DATABASE_DIR)
+  sys.exit(result.returncode)

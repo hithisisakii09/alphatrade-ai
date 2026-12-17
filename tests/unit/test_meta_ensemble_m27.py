@@ -352,7 +352,11 @@ def test_m27_api_endpoints_integration():
   assert "registered_strategies_count" in data1
   assert data1["registered_strategies_count"] >= 3
   assert "active_weights" in data1
-  assert "ORB_TREND_V2" in data1["active_weights"]
+  assert data1["data_status"] in ("LIVE", "NO_DATA", "STALE", "INSUFFICIENT_DATA")
+  if data1["data_status"] == "LIVE":
+    assert "ORB_TREND_V2" in data1["active_weights"]
+  else:
+    assert data1["active_weights"] == {}
 
   # --- Ensemble signals endpoint ---
   r2 = client.get("/strategy/ensemble/signals?symbol=RELIANCE")
@@ -362,3 +366,8 @@ def test_m27_api_endpoints_integration():
   assert "dynamic_weights" in data2
   assert "orders_count" in data2
   assert "orders" in data2
+  if data2["data_status"] == "LIVE":
+    assert "ORB_TREND_V2" in data2["dynamic_weights"]
+  else:
+    assert data2["orders"] == []
+    assert data2["dynamic_weights"] == {}

@@ -240,7 +240,7 @@ def initialize_runtime() -> None:
     _algo_coordinator = AlgoExecutionCoordinator()
 
     # ---------------------------------------------------------------------------
-    # Demo Mode Data (gated behind DEMO_MODE or non-LIVE paper testing)
+    # Demo fixtures are loaded only when DEMO_MODE is explicitly enabled.
     # ---------------------------------------------------------------------------
     _demo_mode = (
         os.environ.get("DEMO_MODE", "false")

@@ -153,6 +153,15 @@
         { label: 'NEUTRAL', val: Number(data.neutral_prob || 0) * 100, col: '#64748b' },
         { label: 'BEAR', val: Number(data.bear_prob || 0) * 100, col: '#dc2626' },
       ];
+      if (items.every(item => item.val === 0)) {
+        const emptyMessage = data.is_stale
+          ? 'No live regime probabilities'
+          : data.data_status === 'INSUFFICIENT_DATA'
+            ? 'Insufficient candles for HMM'
+            : 'No regime probabilities available';
+        svg.safeContent = `<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">${emptyMessage}</text>`;
+        return;
+      }
       const padLeft = 72, padRight = 54, barW = Math.max(40, w - padLeft - padRight);
       svg.safeContent = items.map((it, idx) => {
         const y = 8 + idx * 28;
@@ -211,16 +220,18 @@
       if (!svg) return;
       if (!snapshots || snapshots.length === 0) {
         _setSvgViewBox(svg, 800, 160);
-        svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Collecting intraday MTM equity snapshots...</text>';
+        svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">No live MTM equity snapshots yet.</text>';
         return;
       }
       if (snapshots.length === 1) {
         snapshots = [snapshots[0], snapshots[0]];
       }
-      const baseCap = Number(startingCapital || window._startingCapitalInr || 100000);
+      const configuredCapital = Number(startingCapital ?? window._startingCapitalInr);
+      const hasBaseCap = Number.isFinite(configuredCapital) && configuredCapital > 0;
+      const baseCap = hasBaseCap ? configuredCapital : null;
       const vals = snapshots.map(s => Number(s.net_equity_inr));
-      const minVal = Math.min(...vals, baseCap * 0.99);
-      const maxVal = Math.max(...vals, baseCap * 1.01);
+      const minVal = Math.min(...vals, ...(hasBaseCap ? [baseCap * 0.99] : []));
+      const maxVal = Math.max(...vals, ...(hasBaseCap ? [baseCap * 1.01] : []));
       const range = (maxVal - minVal) || 1;
 
       const w = svg.clientWidth || 800;
@@ -238,23 +249,27 @@
 
       const polylineStr = pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
       const areaPts = `${padLeft},${padTop + chartH} ${polylineStr} ${padLeft + chartW},${padTop + chartH}`;
-      const baseY = padTop + chartH - ((baseCap - minVal) / range) * chartH;
+      const baseY = hasBaseCap ? padTop + chartH - ((baseCap - minVal) / range) * chartH : null;
       const latestEq = Number(snapshots[snapshots.length - 1].net_equity_inr);
-      const latestPnl = latestEq - baseCap;
-      const strokeColor = latestPnl >= 0 ? 'var(--teal)' : 'var(--amber)';
+      const latestPnl = hasBaseCap ? latestEq - baseCap : null;
+      const isPositive = latestPnl === null || latestPnl >= 0;
+      const strokeColor = isPositive ? 'var(--teal)' : 'var(--amber)';
       const lastPt = pts[pts.length - 1];
 
-      setElText('equity-curve-summary', `Min: ₹${minVal.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Max: ₹${maxVal.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Current: ₹${latestEq.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${latestPnl >= 0 ? '+' : ''}₹${latestPnl.toFixed(2)})`);
+      const pnlSummary = hasBaseCap
+        ? ` • P&L vs starting capital: ${latestPnl >= 0 ? '+' : ''}₹${latestPnl.toFixed(2)}`
+        : ' • Starting capital unavailable';
+      setElText('equity-curve-summary', `Min: ₹${minVal.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Max: ₹${maxVal.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Current: ₹${latestEq.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${pnlSummary}`);
 
       svg.safeContent = `
         <defs>
           <linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="${latestPnl >= 0 ? '#0d9488' : '#d97706'}" stop-opacity="0.3"/>
-            <stop offset="100%" stop-color="${latestPnl >= 0 ? '#0d9488' : '#d97706'}" stop-opacity="0.02"/>
+            <stop offset="0%" stop-color="${isPositive ? '#0d9488' : '#d97706'}" stop-opacity="0.3"/>
+            <stop offset="100%" stop-color="${isPositive ? '#0d9488' : '#d97706'}" stop-opacity="0.02"/>
           </linearGradient>
         </defs>
-        <line x1="${padLeft}" y1="${baseY.toFixed(1)}" x2="${padLeft + chartW}" y2="${baseY.toFixed(1)}" stroke="#cbd5e1" stroke-dasharray="4,4" stroke-width="1.2"/>
-        <text x="${padLeft + 5}" y="${(baseY - 4).toFixed(1)}" fill="#64748b" font-size="10">₹${baseCap.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Base</text>
+        ${hasBaseCap ? `<line x1="${padLeft}" y1="${baseY.toFixed(1)}" x2="${padLeft + chartW}" y2="${baseY.toFixed(1)}" stroke="#cbd5e1" stroke-dasharray="4,4" stroke-width="1.2"/>
+        <text x="${padLeft + 5}" y="${(baseY - 4).toFixed(1)}" fill="#64748b" font-size="10">₹${baseCap.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Base</text>` : ''}
         <polygon class="chart-fade-in" points="${areaPts}" fill="url(#eqGrad)" />
         <polyline class="chart-draw-line" points="${polylineStr}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
         <circle class="chart-pulse-dot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="4" fill="${strokeColor}" stroke="#fff" stroke-width="2"/>
@@ -283,9 +298,10 @@
         }
         if (tip) {
           const eqVal = Number(best.s.net_equity_inr);
-          const diff = eqVal - baseCap;
+          const diff = hasBaseCap ? eqVal - baseCap : null;
           const ts = best.s.timestamp_utc ? new Date(best.s.timestamp_utc).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : '';
-          tip.textContent = `${ts ? ts + ' IST • ' : ''}₹${eqVal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${diff >= 0 ? '+' : ''}₹${diff.toFixed(2)})`;
+          const pnlText = hasBaseCap ? ` (${diff >= 0 ? '+' : ''}₹${diff.toFixed(2)})` : '';
+          tip.textContent = `${ts ? ts + ' IST • ' : ''}₹${eqVal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${pnlText}`;
           tip.style.display = 'block';
           tip.style.left = Math.min(Math.max(8, best.x + 12), Math.max(8, rect.width - 200)) + 'px';
           tip.style.top = Math.max(6, best.y - 28) + 'px';
@@ -331,7 +347,7 @@
       const svg = document.getElementById('risk-alloc-svg');
       if (!svg) return;
       if (!allocations || allocations.length === 0) {
-        svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">No active allocations.</text>';
+        svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">No current market data; allocation not calculated.</text>';
         return;
       }
       const w = svg.clientWidth || 380;
@@ -387,8 +403,8 @@
         ? latencies.map(v => (typeof v === 'object' && v !== null ? Number(v.latency_ms) : Number(v))).filter(Number.isFinite)
         : [];
       if (vals.length === 0) {
-        setElText('tick-latency-summary', 'Samples: 0 • Waiting for intraday ticks');
-        svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Collecting intraday tick latency samples...</text>';
+        setElText('tick-latency-summary', 'No latency samples • SLA not evaluated');
+        svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">No tick latency samples yet.</text>';
         return;
       }
       const maxVal = Math.max(550, ...vals);

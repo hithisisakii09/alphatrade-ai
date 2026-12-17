@@ -115,18 +115,26 @@ def get_strategy_status():
 @router.get("/strategy/ensemble/status", dependencies=[Depends(require_api_key)])
 def get_strategy_ensemble_status(symbol: str = "RELIANCE"):
   with _SessionLocal() as session:
-    latest = (
+    recs = (
         session.query(MarketCandleRecord)
         .filter(
             MarketCandleRecord.symbol == symbol.upper(),
             MarketCandleRecord.interval_minutes == 1,
         )
         .order_by(MarketCandleRecord.timestamp_utc.desc())
-        .first()
+        .limit(60)
+        .all()
     )
-  freshness = _get_candle_freshness([latest] if latest is not None else [])
-  regime_state = None if freshness["is_stale"] else get_regime_state(symbol)
+  freshness = _get_candle_freshness(recs)
+  has_live_data = not freshness["is_stale"] and len(recs) >= 20
+  regime_state = get_regime_state(symbol) if has_live_data else None
   telemetry = _meta_ensemble.get_telemetry(regime_state=regime_state)
+  if not has_live_data:
+    telemetry["active_weights"] = {}
+    telemetry["strategies"] = []
+    telemetry["data_status"] = _market_data_status(freshness, len(recs))
+  else:
+    telemetry["data_status"] = "LIVE"
   telemetry.update(freshness)
   return telemetry
 
@@ -146,7 +154,8 @@ def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int =
     )
 
   freshness = _get_candle_freshness(recs)
-  regime_state = None if freshness["is_stale"] else get_regime_state(symbol, lookback_bars)
+  has_live_data = not freshness["is_stale"] and len(recs) >= 20
+  regime_state = get_regime_state(symbol, lookback_bars) if has_live_data else None
   bars: list[CandleBar] = []
   if recs:
     for r in reversed(recs):
@@ -161,12 +170,12 @@ def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int =
           volume=int(r.volume),
       ))
 
-  synthesized_orders = [] if freshness["is_stale"] else _meta_ensemble.evaluate_ensemble(
+  synthesized_orders = [] if not has_live_data else _meta_ensemble.evaluate_ensemble(
       symbol=symbol.upper(),
       session_bars=bars,
       regime_state=regime_state,
   )
-  weights = _meta_ensemble.compute_dynamic_weights(regime_state)
+  weights = _meta_ensemble.compute_dynamic_weights(regime_state) if has_live_data else {}
 
   result = {
       "symbol": symbol.upper(),
@@ -175,6 +184,7 @@ def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int =
       "bars_evaluated": len(bars),
       "orders_count": len(synthesized_orders),
       "orders": [o.to_dict() for o in synthesized_orders],
+      "data_status": "LIVE" if has_live_data else _market_data_status(freshness, len(recs)),
       "timestamp_utc": datetime.now(timezone.utc).isoformat(),
   }
   result.update(freshness)
@@ -213,47 +223,57 @@ def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = Query(defau
     )
 
   freshness = _get_candle_freshness(recs)
-  if not recs:
-    return {
-        "symbol": symbol,
-        "regime": "NEUTRAL",
-        "confidence": 0.0,
-        "bull_prob": 0.0,
-        "neutral_prob": 1.0,
-        "bear_prob": 0.0,
-        "n_bars_used": 0,
-        "log_likelihood": None,
-        "regime_distribution": {"BULL": 0.0, "NEUTRAL": 1.0, "BEAR": 0.0},
-        "message": "Insufficient data — defaulting to NEUTRAL.",
-        **freshness,
-    }
-
   recs = list(reversed(recs))
+  if freshness["is_stale"]:
+    status = _market_data_status(freshness, len(recs))
+    return _unknown_regime_response(
+        symbol,
+        lookback_bars,
+        freshness,
+        status,
+        "No live market data is available." if status == "NO_DATA" else "Candle data is stale; regime probabilities are suppressed.",
+    )
+  if len(recs) < 20:
+    return _unknown_regime_response(
+        symbol,
+        lookback_bars,
+        freshness,
+        "INSUFFICIENT_DATA",
+        "Insufficient current-session candles to fit the HMM regime model.",
+        n_bars_used=max(0, len(recs) - 1),
+    )
+
   closes = [float(r.close) for r in recs]
   highs = [float(r.high) for r in recs]
   lows = [float(r.low) for r in recs]
 
   clf = VolatilityRegimeClassifier(min_bars=20)
   clf.fit(closes, highs, lows)
+  if not clf.is_trained:
+    return _unknown_regime_response(
+        symbol,
+        lookback_bars,
+        freshness,
+        "INSUFFICIENT_DATA",
+        "Insufficient valid candle history to fit the HMM regime model.",
+        n_bars_used=max(0, len(recs) - 1),
+    )
   state = clf.predict_current()
   dist = clf.regime_distribution()
 
   result = {
       "symbol": symbol,
       "lookback_bars": len(recs),
-      "regime": "NEUTRAL" if freshness["is_stale"] else state.regime.value,
-      "confidence": 0.0 if freshness["is_stale"] else round(state.confidence, 4),
-      "bull_prob": 0.0 if freshness["is_stale"] else round(state.bull_prob, 4),
-      "neutral_prob": 1.0 if freshness["is_stale"] else round(state.neutral_prob, 4),
-      "bear_prob": 0.0 if freshness["is_stale"] else round(state.bear_prob, 4),
+      "regime": state.regime.value,
+      "confidence": round(state.confidence, 4),
+      "bull_prob": round(state.bull_prob, 4),
+      "neutral_prob": round(state.neutral_prob, 4),
+      "bear_prob": round(state.bear_prob, 4),
       "n_bars_used": state.n_bars_used,
       "log_likelihood": round(state.log_likelihood, 4) if state.log_likelihood != float("-inf") else None,
-      "regime_distribution": (
-          {"BULL": 0.0, "NEUTRAL": 1.0, "BEAR": 0.0}
-          if freshness["is_stale"]
-          else {k: round(v, 4) for k, v in dist.items()}
-      ),
+      "regime_distribution": {k: round(v, 4) for k, v in dist.items()},
       "hmm_trained": clf.is_trained,
+      "data_status": "LIVE",
   }
   result.update(freshness)
   return result
@@ -264,6 +284,38 @@ def _candle_timestamp_utc(value: datetime | str) -> datetime:
   if timestamp.tzinfo is None:
     timestamp = timestamp.replace(tzinfo=timezone.utc)
   return timestamp.astimezone(timezone.utc)
+
+
+def _market_data_status(freshness: dict, bar_count: int) -> str:
+  if freshness["is_stale"]:
+    return "NO_DATA" if freshness["latest_bar_date"] is None else "STALE"
+  return "LIVE" if bar_count >= 20 else "INSUFFICIENT_DATA"
+
+
+def _unknown_regime_response(
+    symbol: str,
+    lookback_bars: int,
+    freshness: dict,
+    data_status: str,
+    message: str,
+    n_bars_used: int = 0,
+) -> dict:
+  return {
+      "symbol": symbol,
+      "lookback_bars": min(lookback_bars, 5000),
+      "regime": "UNKNOWN",
+      "confidence": 0.0,
+      "bull_prob": 0.0,
+      "neutral_prob": 0.0,
+      "bear_prob": 0.0,
+      "n_bars_used": n_bars_used,
+      "log_likelihood": None,
+      "regime_distribution": {"BULL": 0.0, "NEUTRAL": 0.0, "BEAR": 0.0},
+      "hmm_trained": False,
+      "data_status": data_status,
+      "message": message,
+      **freshness,
+  }
 
 
 def _get_candle_freshness(records, now_utc: datetime | None = None) -> dict:

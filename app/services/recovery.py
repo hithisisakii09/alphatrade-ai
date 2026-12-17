@@ -150,10 +150,11 @@ class HotStateSnapshotManager:
         elif hasattr(a, "to_dict"):
           algo_data.append(a.to_dict())
 
-    ledg = ledger_state or {
-        "cash_balance_inr": "100000.00",
-        "deployed_exposure_inr": "0.00",
-        "realized_pnl_inr": "0.00",
+    ledg = ledger_state if ledger_state is not None else {
+        "cash_balance_inr": None,
+        "deployed_exposure_inr": None,
+        "realized_pnl_inr": None,
+        "data_status": "UNAVAILABLE",
     }
     b_pos = broker_positions or {}
 
