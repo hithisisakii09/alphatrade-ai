@@ -6,11 +6,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-    rel="stylesheet" />
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 
@@ -197,7 +192,7 @@
         <span class="at-logo-badge" aria-hidden="true">AT</span>
         <h1>AlphaTrade AI v2.0</h1>
         <span id="badge-market" class="badge live-dot"><span id="health-dot" class="pulse-dot"></span>CONNECTED</span>
-        <span id="badge-feed" class="badge feed">PAPER MODE</span>
+        <span id="badge-feed" class="badge paper">MODE LOADING</span>
       </div>
       <p id="dashboard-subtitle">Institutional NSE Intraday ORB &amp; ETF Dual Momentum Console</p>
     </div>
@@ -211,7 +206,8 @@
         <span id="mode-slider-label">PAPER</span>
       </button>
       <span id="badge-paper-only-user" class="badge paper" style="display:none;">PAPER ONLY</span>
-      <span id="badge-exec-guard" class="badge paper">EXECUTION GUARD: PAPER-ONLY</span>
+      <span id="badge-exec-guard" class="badge warn">MODE UNVERIFIED</span>
+      <span id="badge-fno-mode" class="badge paper" style="display:none;">F&amp;O: PAPER ONLY</span>
     </div>
     <div class="header-zone-right">
       <button id="btn-run-tick-header" class="badge"
@@ -289,7 +285,7 @@
       <div id="onboarding-card" class="onboarding-card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
           <strong style="font-size:0.95rem; color:var(--text);">Getting Started — Cloud Paper Trading Checklist</strong>
-          <span id="onboarding-status-pill" class="pill warn">SIGN IN TO START</span>
+          <span id="onboarding-status-pill" class="pill warn">CHECKING EXECUTION MODE</span>
         </div>
         <div class="onboarding-steps">
           <div class="onboarding-step">
@@ -329,7 +325,7 @@
         </div>
         <div class="card">
           <h3>Data Provider Status</h3>
-          <div id="kpi-provider-name" class="val">PAPER MODE</div>
+          <div id="kpi-provider-name" class="val">Loading provider…</div>
           <div id="sub-feed-telemetry" class="sub">Real-time NSE feed &amp; rate telemetry</div>
         </div>
         <div class="card">
@@ -371,6 +367,7 @@
       <div class="section-card" style="margin-bottom:1.5rem;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <h2>HMM Volatility Regime Monitor</h2>
+          <span id="regime-stale-badge" class="pill warn" role="status" style="display:none;"></span>
           <div>
             <select id="regime-symbol-select"
               style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem;">
@@ -497,6 +494,7 @@
           style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
           <div>
             <h2 style="margin:0;">Multi-Strategy Meta-Ensemble &amp; Dynamic Regime Allocation</h2>
+            <span id="ensemble-stale-badge" class="pill warn" role="status" style="display:none;"></span>
             <p style="margin:0.25rem 0 0; font-size:0.85rem; color:var(--muted);">
               Dynamic Alpha Fusion (ORB Trend + VWAP Reversion + Pairs Stat Arb) • HMM Regime Posteriors • Bayesian
               Conviction

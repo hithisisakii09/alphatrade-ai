@@ -114,29 +114,97 @@ function closeModeModal() {
   if (modal) modal.style.display = 'none';
 }
 
-function updateModeSwitchUI(isLive) {
+function getExecutionBadgeState(status) {
+  const mode = String(status?.execution_mode || 'UNKNOWN').trim().toUpperCase();
+  const isLiveCash = mode === 'LIVE' || mode === 'LIVE_CASH';
+  const isPaper = mode === 'PAPER';
+  const fnoPaperOnly = status?.fno_paper_only !== false;
+  const fnoLiveEligible = isLiveCash && !fnoPaperOnly;
+  return {
+    mode,
+    isLiveCash,
+    isPaper,
+    fnoPaperOnly,
+    fnoLiveEligible,
+    providerName: String(status?.data_provider_name || status?.data_provider || 'UNKNOWN').trim().toUpperCase(),
+    feedLabel: isLiveCash ? 'LIVE CASH MODE' : isPaper ? 'PAPER MODE' : `${mode} MODE`,
+    executionLabel: isLiveCash
+      ? '⚡ EXECUTION: LIVE CASH (NSE CM/ETF)'
+      : isPaper ? 'EXECUTION GUARD: PAPER-ONLY' : `EXECUTION MODE: ${mode}`,
+    fnoLabel: fnoLiveEligible ? 'F&O: LIVE ELIGIBLE' : 'F&O: PAPER ONLY',
+  };
+}
+
+function updateOnboardingStatusPill() {
+  const pill = document.getElementById('onboarding-status-pill');
+  if (!pill) return;
+  const isAuthenticated = Boolean(window._currentUser || getStoredApiKey());
+  const modeState = window._executionBadgeState;
+  if (!isAuthenticated) {
+    pill.textContent = 'SIGN IN TO START';
+    pill.className = 'pill warn';
+  } else if (!modeState) {
+    pill.textContent = 'MODE UNVERIFIED • RETRYING';
+    pill.className = 'pill warn';
+  } else {
+    pill.textContent = `${modeState.isLiveCash ? 'LIVE CASH' : modeState.isPaper ? 'PAPER' : modeState.mode} MODE ACTIVE`;
+    pill.className = modeState.isPaper ? 'pill ok' : 'pill warn';
+  }
+}
+
+function updateModeSwitchUI(status) {
+  const modeState = getExecutionBadgeState(status);
+  window._executionBadgeState = modeState;
+  const isLive = modeState.isLiveCash;
   const btn = document.getElementById('mode-toggle-switch');
   const label = document.getElementById('mode-slider-label');
   const execBadge = document.getElementById('badge-exec-guard');
+  const feedBadge = document.getElementById('badge-feed');
+  const paperBadge = document.getElementById('badge-paper-only-user');
+  const fnoBadge = document.getElementById('badge-fno-mode');
+  const providerName = document.getElementById('kpi-provider-name');
   if (btn) {
     btn.setAttribute('aria-checked', isLive ? 'true' : 'false');
   }
   if (label) {
-    label.textContent = isLive ? 'LIVE CASH' : 'PAPER';
+    label.textContent = isLive ? 'LIVE CASH' : modeState.isPaper ? 'PAPER' : modeState.mode;
+  }
+  if (feedBadge) {
+    feedBadge.textContent = modeState.feedLabel;
+    feedBadge.classList.toggle('live', isLive);
+    feedBadge.classList.toggle('paper', !isLive);
+    feedBadge.style.background = isLive ? '#B91C1C' : '';
+    feedBadge.style.color = isLive ? '#fff' : '';
+    feedBadge.style.border = isLive ? '1px solid #EF4444' : '';
   }
   if (execBadge) {
     if (isLive) {
-      execBadge.textContent = '⚡ EXECUTION: LIVE CASH (NSE CM/ETF)';
+      execBadge.textContent = modeState.executionLabel;
       execBadge.style.background = '#B91C1C';
       execBadge.style.color = '#fff';
       execBadge.style.border = '1px solid #EF4444';
-    } else {
-      execBadge.textContent = 'EXECUTION GUARD: PAPER-ONLY';
+    } else if (modeState.isPaper) {
+      execBadge.textContent = modeState.executionLabel;
       execBadge.style.background = '#0F766E';
       execBadge.style.color = '#E2F0E8';
       execBadge.style.border = '1px solid #2DD4BF';
+    } else {
+      execBadge.textContent = modeState.executionLabel;
+      execBadge.style.background = '#92400E';
+      execBadge.style.color = '#fff';
+      execBadge.style.border = '1px solid #F59E0B';
     }
   }
+  if (paperBadge) {
+    paperBadge.style.display = window._currentUser?.role === 'USER' && modeState.isPaper ? 'inline-block' : 'none';
+  }
+  if (fnoBadge) {
+    fnoBadge.textContent = modeState.fnoLabel;
+    fnoBadge.style.display = 'inline-block';
+    fnoBadge.className = modeState.fnoLiveEligible ? 'badge warn' : 'badge paper';
+  }
+  if (providerName) providerName.textContent = modeState.providerName;
+  updateOnboardingStatusPill();
 }
 
 async function handleModeSwitchClick(event) {
@@ -156,8 +224,7 @@ async function handleModeSwitchClick(event) {
         body: JSON.stringify({ mode: 'PAPER' }),
       });
       if (resp.ok) {
-        updateModeSwitchUI(false);
-        if (typeof refreshAllData === 'function') refreshAllData();
+        if (typeof refreshAllData === 'function') refreshAllData(true);
       } else {
         const errData = await resp.json().catch(() => ({}));
         showToast(`Failed to switch to PAPER mode (${resp.status}): ${errData.detail || resp.statusText}`, 'err');
@@ -192,8 +259,7 @@ async function confirmSwitchToLiveCash() {
 
     if (resp.ok) {
       closeModeModal();
-      updateModeSwitchUI(true);
-      if (typeof refreshAllData === 'function') refreshAllData();
+      if (typeof refreshAllData === 'function') refreshAllData(true);
     } else {
       const errData = await resp.json().catch(() => ({}));
       const msg = errData.detail || `Server returned error HTTP ${resp.status}`;
@@ -339,10 +405,7 @@ function applyUserRoleConstraints(user) {
       ? '1. Account Signed In ✓'
       : '1. Create or Sign In to Your Account';
   }
-  if (onboardingPill) {
-    onboardingPill.textContent = (user || getStoredApiKey()) ? 'PAPER MODE ACTIVE' : 'SIGN IN TO START';
-    onboardingPill.className = (user || getStoredApiKey()) ? 'pill ok' : 'pill warn';
-  }
+  if (onboardingPill) updateOnboardingStatusPill();
   if (step3Title) {
     step3Title.textContent = (user && user.broker_configured)
       ? '3. Angel One Credentials Saved ✓'
@@ -350,7 +413,7 @@ function applyUserRoleConstraints(user) {
   }
   const isNonOwnerUser = Boolean(user && user.role === 'USER');
   if (paperBadge) {
-    paperBadge.style.display = isNonOwnerUser ? 'inline-block' : 'none';
+    paperBadge.style.display = isNonOwnerUser && window._executionBadgeState?.isPaper ? 'inline-block' : 'none';
   }
   if (modeSwitch) {
     modeSwitch.style.display = isNonOwnerUser ? 'none' : 'inline-flex';
@@ -511,6 +574,7 @@ function saveApiKey() {
 let _wakingRetryTimer = null;
 let healthCheckInFlight = false;
 let refreshInFlight = false;
+window._activeRefreshCycle = null;
 
 
 async function checkHealthOnce() {
@@ -567,20 +631,22 @@ async function refreshAllData(force = false) {
   if (!force && (document.hidden || _isAccountModalOpen())) return;
   if (refreshInFlight) return;
   refreshInFlight = true;
+  const refreshCycle = { failed: false };
+  window._activeRefreshCycle = refreshCycle;
   try {
     setElText('sync-status', 'Fetching data...');
 
     // 0. Execution Mode Badge & Switch — dynamically reflect LIVE vs PAPER
     const health = await checkHealthOnce();
     if (!health) {
+      refreshCycle.failed = true;
       setServerWakingState(true);
-      setElText('sync-status', 'Waking cloud server...');
+      setElText('sync-status', 'Sync failed • retrying (backend unavailable)');
       return;
     }
     setServerWakingState(false);
     if (health) {
-      const isLive = (health.execution_mode === 'LIVE' || health.execution_mode === 'LIVE_SANDBOX');
-      if (typeof updateModeSwitchUI === 'function') updateModeSwitchUI(isLive);
+      if (typeof updateModeSwitchUI === 'function') updateModeSwitchUI(health);
       const guardEl = document.getElementById('preflight-kpi-guard');
       const guardSub = document.getElementById('preflight-kpi-guard-sub');
       if (guardEl) {
@@ -868,12 +934,15 @@ if (runnerData) {
 
   if (runnerData.telemetry) {
     const telem = runnerData.telemetry;
-    setElText('kpi-runner-latency', `${Number(telem.avg_latency_ms).toFixed(1)} ms`);
-    const budgetPill = telem.budget_compliant
-      ? 'Budget: &le; 500 ms (<span style="color:var(--green)">COMPLIANT</span>)'
-      : 'Budget: &le; 500 ms (<span style="color:var(--red)">EXCEEDED</span>)';
+    const avgLat = Number(telem.avg_latency_ms || 0);
+    const maxLat = Number(telem.max_latency_ms || 0);
+    const p95Lat = Number(telem.p95_latency_ms || 0);
+    setElText('kpi-runner-latency', `${avgLat.toFixed(1)} ms`);
+    const budgetStatus = telem.budget_compliant
+      ? '<span style="color:var(--green)">COMPLIANT</span>'
+      : '<span style="color:var(--red)">EXCEEDED</span>';
+    const budgetPill = `Avg ${avgLat.toFixed(1)} / Max ${maxLat.toFixed(1)} / p95 ${p95Lat.toFixed(1)} ms • Budget: &le; 500 ms (${budgetStatus})`;
     setElHtml('sub-runner-latency-budget', budgetPill);
-    renderTickLatencySparkline(telem.recent_tick_latencies || []);
     renderTickLatencySparkline(telem.recent_latencies || telem.recent_tick_latencies || []);
   }
 
@@ -956,26 +1025,24 @@ if (anaData) {
 }
 
 const bgTasks = [];
-if (force || _isTabActive('tab-backtest')) {
+if (force || _isTabActive('view-backtest')) {
   if (!window._mcLoaded) bgTasks.push(refreshMonteCarloData());
 }
-if (force || _isTabActive('tab-risk')) {
+if (force || _isTabActive('view-risk')) {
   bgTasks.push(refreshVaRData(), refreshAllocationAndStress(), refreshDriftData());
 }
-if (force || _isTabActive('tab-execution')) {
+if (force || _isTabActive('view-orders')) {
   bgTasks.push(refreshImpactData(), refreshGatewayAndReconciler(), refreshAlgoAndTCA());
 }
-if (force || _isTabActive('tab-market')) {
+if (force || _isTabActive('view-market')) {
   bgTasks.push(refreshMarketCandlesChart(), refreshRegimeData(), refreshStreamingData());
 }
-if (force || _isTabActive('tab-ensemble')) {
-  bgTasks.push(refreshEnsembleTelemetry());
-}
-if (force || _isTabActive('tab-fno')) {
+if (force || _isTabActive('view-options')) {
   bgTasks.push(refreshOptionsEngineData());
 }
 if (bgTasks.length > 0) {
-  await Promise.allSettled(bgTasks);
+  const bgResults = await Promise.allSettled(bgTasks);
+  if (bgResults.some(result => result.status === 'rejected')) refreshCycle.failed = true;
 }
 
 if (!portfolio && !posData && !orderData && !riskData && !runnerData) {
@@ -983,8 +1050,11 @@ if (!portfolio && !posData && !orderData && !riskData && !runnerData) {
     updateAuthBadge(true);
     setElText('sync-status', 'Sign in required');
   } else {
-    setElText('sync-status', 'Sync incomplete (retry in 5s)');
+    refreshCycle.failed = true;
+    setElText('sync-status', 'Sync failed • retrying');
   }
+} else if (refreshCycle.failed) {
+  setElText('sync-status', 'Sync failed • retrying');
 } else {
   setElText('sync-status', 'Synced • ' + new Date().toLocaleTimeString());
 }
@@ -992,8 +1062,9 @@ clearSkeletons();
       } finally {
   const st = document.getElementById('sync-status');
   if (st && st.textContent === 'Fetching data...') {
-    st.textContent = _hasAuthCredentials() ? 'Sync incomplete' : 'Sign in required';
+    st.textContent = _hasAuthCredentials() ? 'Sync failed • retrying' : 'Sign in required';
   }
+  if (window._activeRefreshCycle === refreshCycle) window._activeRefreshCycle = null;
   refreshInFlight = false;
 }
     }
@@ -1005,7 +1076,9 @@ async function refreshOptionsEngineData() {
 
     const badgeEl = document.getElementById('opt-mode-badge');
     const subEl = document.getElementById('opt-mode-sub');
-    if (opt.execution_mode === 'LIVE_CASH' && opt.fno_paper_only === false) {
+    const liveFnoEnabled = ['LIVE', 'LIVE_CASH'].includes(String(opt.system_execution_mode || '').toUpperCase())
+      && opt.fno_paper_only === false;
+    if (liveFnoEnabled) {
       if (badgeEl) {
         badgeEl.textContent = '⚡ LIVE REAL MONEY';
         badgeEl.className = 'pill danger';
@@ -1031,8 +1104,10 @@ async function refreshOptionsEngineData() {
       setElText('opt-orb-range', `H: ₹${Number(opt.orb_high).toFixed(1)} | L: ₹${Number(opt.orb_low).toFixed(1)}`);
       setElText('opt-orb-sub', 'ORB Formed (Breakout Scanner Active)');
     } else {
-      setElText('opt-orb-range', 'Waiting 09:30 IST');
-      setElText('opt-orb-sub', 'Forms during 09:15–09:30 IST');
+      setElText('opt-orb-range', getOptionsOrbWaitLabel(opt));
+      setElText('opt-orb-sub', Number(opt.nifty_bars_count || 0) === 0
+        ? 'No current-session NIFTY candles available'
+        : 'NIFTY candles available; ORB state not formed');
     }
 
     const pnl = Number(opt.session_realized_pnl_inr || 0);
@@ -1203,6 +1278,32 @@ async function refreshImpactData(event) {
   }
 }
 
+function updateStaleDataBadge(id, data) {
+  const badge = document.getElementById(id);
+  if (!badge) return;
+  const isStale = Boolean(data && data.is_stale);
+  badge.style.display = isStale ? 'inline-block' : 'none';
+  badge.textContent = isStale
+    ? `STALE DATA (${data.latest_bar_date || 'NO DATA'})`
+    : '';
+}
+
+function getOptionsOrbWaitLabel(opt, now = new Date()) {
+  const niftyBars = Number(opt.nifty_bars_count || 0);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const hour = Number(parts.find(part => part.type === 'hour')?.value || 0);
+  const minute = Number(parts.find(part => part.type === 'minute')?.value || 0);
+  if ((hour * 60) + minute >= (9 * 60) + 30) {
+    return niftyBars === 0 ? 'NO NIFTY DATA (0 bars)' : `ORB NOT FORMED (${niftyBars} NIFTY bars)`;
+  }
+  return 'Waiting 09:30 IST';
+}
+
 async function refreshRegimeData(event) {
   const btn = event ? event.target : null;
   let orig = '';
@@ -1216,20 +1317,32 @@ async function refreshRegimeData(event) {
   try {
     const data = await fetchJson(`/market/regime?symbol=${symbol}&lookback_bars=60`);
     if (data) {
+      updateStaleDataBadge('regime-stale-badge', data);
+      const regimeData = data.is_stale
+        ? {
+            ...data,
+            regime: 'NEUTRAL',
+            confidence: 0,
+            bull_prob: 0,
+            neutral_prob: 1,
+            bear_prob: 0,
+            regime_distribution: { BULL: 0, NEUTRAL: 1, BEAR: 0 },
+          }
+        : data;
       const stateEl = document.getElementById('regime-current-state');
       if (stateEl) {
-        stateEl.textContent = data.regime;
-        stateEl.style.color = data.regime === 'BULL' ? 'var(--green)' : (data.regime === 'BEAR' ? 'var(--red)' : 'var(--text)');
+        stateEl.textContent = regimeData.regime;
+        stateEl.style.color = regimeData.regime === 'BULL' ? 'var(--green)' : (regimeData.regime === 'BEAR' ? 'var(--red)' : 'var(--text)');
       }
-      setElText('regime-confidence-sub', `Confidence: ${(Number(data.confidence) * 100).toFixed(1)}% (${data.n_bars_used} bars)`);
-      setElText('regime-prob-bull', `${(Number(data.bull_prob) * 100).toFixed(1)}%`);
-      setElText('regime-prob-neutral', `${(Number(data.neutral_prob) * 100).toFixed(1)}%`);
-      setElText('regime-prob-bear', `${(Number(data.bear_prob) * 100).toFixed(1)}%`);
-      if (data.regime_distribution) {
-        const d = data.regime_distribution;
+      setElText('regime-confidence-sub', `Confidence: ${(Number(regimeData.confidence) * 100).toFixed(1)}% (${regimeData.n_bars_used} bars)`);
+      setElText('regime-prob-bull', `${(Number(regimeData.bull_prob) * 100).toFixed(1)}%`);
+      setElText('regime-prob-neutral', `${(Number(regimeData.neutral_prob) * 100).toFixed(1)}%`);
+      setElText('regime-prob-bear', `${(Number(regimeData.bear_prob) * 100).toFixed(1)}%`);
+      if (regimeData.regime_distribution) {
+        const d = regimeData.regime_distribution;
         setElText('regime-dist-text', `BULL: ${(Number(d.BULL || 0) * 100).toFixed(1)}% | NEUTRAL: ${(Number(d.NEUTRAL || 0) * 100).toFixed(1)}% | BEAR: ${(Number(d.BEAR || 0) * 100).toFixed(1)}%`);
       }
-      renderRegimeBars(data);
+      renderRegimeBars(regimeData);
     }
   } catch (e) {
     console.warn('Failed to fetch regime data', e);
@@ -1631,25 +1744,35 @@ async function refreshGatewayAndReconciler(event) {
     }
 
     if (reconRes) {
+      const isUnavailable = reconRes.status === 'BROKER_UNAVAILABLE';
       const statusEl = document.getElementById('recon-kpi-status');
       if (statusEl) {
-        statusEl.safeContent = reconRes.status === 'HEALTHY'
-          ? '<span class="pill ok">HEALTHY ✓</span>'
-          : '<span class="pill alert">DISCREPANCY DETECTED</span>';
+        if (reconRes.status === 'HEALTHY') {
+          statusEl.safeContent = '<span class="pill ok">HEALTHY ✓</span>';
+        } else if (isUnavailable) {
+          statusEl.safeContent = '<span class="pill warn">BROKER UNAVAILABLE</span>';
+        } else {
+          statusEl.safeContent = '<span class="pill alert">DISCREPANCY DETECTED</span>';
+        }
       }
-      setElText('recon-sub-audit-id', `${reconRes.discrepancies_count} Discrepancies • ${reconRes.audit_id}`);
-      setElText('recon-kpi-positions', `${reconRes.internal_positions_count} / ${reconRes.broker_positions_count}`);
+      const discCount = reconRes.discrepancies_count ?? (Array.isArray(reconRes.discrepancies) ? reconRes.discrepancies.length : 0);
+      const auditId = reconRes.audit_id || (isUnavailable ? 'UNAVAILABLE' : 'N/A');
+      const brokerPosCount = reconRes.broker_positions_count ?? (isUnavailable ? '—' : 0);
+      setElText('recon-sub-audit-id', isUnavailable ? `Broker Offline • ${auditId}` : `${discCount} Discrepancies • ${auditId}`);
+      setElText('recon-kpi-positions', `${reconRes.internal_positions_count ?? 0} / ${brokerPosCount}`);
 
-      const marginVar = Number(reconRes.margin_discrepancy_inr);
+      const marginVar = Number(reconRes.margin_discrepancy_inr || 0);
       const marginVarEl = document.getElementById('recon-kpi-margin-var');
       if (marginVarEl) {
         marginVarEl.textContent = `₹${marginVar.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-        marginVarEl.style.color = marginVar > 0 ? 'var(--amber)' : 'var(--green)';
+        marginVarEl.style.color = isUnavailable ? 'var(--amber)' : (marginVar > 0 ? 'var(--amber)' : 'var(--green)');
       }
 
       const discContainer = document.getElementById('recon-discrepancies-container');
       if (discContainer) {
-        if (!reconRes.discrepancies || reconRes.discrepancies.length === 0) {
+        if (isUnavailable) {
+          discContainer.safeContent = `<p style="color:var(--amber); font-size:0.85rem; margin-top:0.5rem;">⚠ Broker reconciliation unavailable: ${escapeHtml(reconRes.error || 'External broker did not respond.')}</p>`;
+        } else if (!reconRes.discrepancies || reconRes.discrepancies.length === 0) {
           discContainer.safeContent = '<p style="color:var(--green); font-size:0.85rem; margin-top:0.5rem;">✓ 100% State Parity between Internal Ledger and External Broker.</p>';
         } else {
           let html = '<div class="table-container"><table style="margin-top:0.5rem;"><thead><tr><th>Type</th><th>Symbol</th><th>Internal</th><th>Broker</th><th>Variance</th><th>Severity</th></tr></thead><tbody>';
@@ -1870,6 +1993,17 @@ async function refreshEnsembleTelemetry(event) {
       fetchJson(`/strategy/ensemble/status?symbol=${sym}`),
       fetchJson(`/strategy/ensemble/signals?symbol=${sym}`)
     ]);
+    const isStale = Boolean(statusData?.is_stale || signalsData?.is_stale);
+    const staleData = statusData?.is_stale ? statusData : signalsData;
+    updateStaleDataBadge('ensemble-stale-badge', staleData);
+    if (isStale) {
+      setElText('ensemble-kpi-orders', '0 Orders');
+      setElText('ensemble-sub-conviction', 'Stale data • signals suppressed');
+      const sigContainer = document.getElementById('ensemble-signals-container');
+      if (sigContainer) {
+        sigContainer.safeContent = '<p class="pill warn">STALE DATA — live signals suppressed.</p>';
+      }
+    }
 
     if (statusData && statusData.active_weights) {
       const w = statusData.active_weights;
@@ -1901,19 +2035,23 @@ async function refreshEnsembleTelemetry(event) {
     }
 
     if (signalsData) {
-      const count = signalsData.orders_count || 0;
+      const orders = isStale ? [] : (signalsData.orders || []);
+      const count = orders.length;
       setElText('ensemble-kpi-orders', `${count} Order${count === 1 ? '' : 's'}`);
 
       const sigContainer = document.getElementById('ensemble-signals-container');
       if (sigContainer) {
-        if (!signalsData.orders || signalsData.orders.length === 0) {
+        if (isStale) {
+          setElText('ensemble-sub-conviction', 'Stale data • signals suppressed');
+          sigContainer.safeContent = '<p class="pill warn">STALE DATA — live signals suppressed.</p>';
+        } else if (orders.length === 0) {
           setElText('ensemble-sub-conviction', 'No consensus trigger');
           sigContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem; margin-top:0.5rem;">No consensus triggers generated for ${escapeHtml(sym)} under prevailing ${escapeHtml(signalsData.regime)} regime.</p>`;
         } else {
-          const firstOrd = signalsData.orders[0];
+          const firstOrd = orders[0];
           setElText('ensemble-sub-conviction', `Conviction: ${(Number(firstOrd.effective_conviction) * 100).toFixed(1)}%`);
           let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Order ID</th><th>Side</th><th>Ref Price</th><th>Stop Loss</th><th>Target</th><th>Conviction</th><th>Strategies</th></tr></thead><tbody>';
-          signalsData.orders.forEach(o => {
+          orders.forEach(o => {
             const strats = o.participating_strategies.join(', ');
             html += `<tr>
                   <td><code>${o.ensemble_order_id}</code></td>
@@ -2188,6 +2326,9 @@ async function triggerPreFlightAudit(e) {
 }
     updateTabIndicator();
     refreshAllData(true);
+    if (!window._dashboardRefreshTimer) {
+      window._dashboardRefreshTimer = setInterval(() => refreshAllData(), 5000);
+    }
     if (_hasAuthCredentials()) {
       // M28: Initial recovery status load
       refreshRecoveryStatus(null);

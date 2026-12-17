@@ -383,11 +383,14 @@
       const w = svg.clientWidth || 720;
       const h = svg.clientHeight || 88;
       _setSvgViewBox(svg, w, h);
-      if (!latencies || latencies.length === 0) {
+      const vals = Array.isArray(latencies)
+        ? latencies.map(v => (typeof v === 'object' && v !== null ? Number(v.latency_ms) : Number(v))).filter(Number.isFinite)
+        : [];
+      if (vals.length === 0) {
+        setElText('tick-latency-summary', 'Samples: 0 • Waiting for intraday ticks');
         svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">Collecting intraday tick latency samples...</text>';
         return;
       }
-      const vals = latencies.map(v => Number(v));
       const maxVal = Math.max(550, ...vals);
       const padLeft = 42, padRight = 18, padTop = 10, padBottom = 14;
       const chartW = Math.max(10, w - padLeft - padRight);

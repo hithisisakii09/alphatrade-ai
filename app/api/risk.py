@@ -53,12 +53,14 @@ def get_risk_status(request: Request):
 
 @router.get("/risk/var", dependencies=[Depends(require_api_key)])
 def get_portfolio_var_endpoint(
+    request: Request,
     symbols: str | None = None,
     lookback_bars: int = Query(default=1500, ge=10, le=5000),
 ):
+  tenant_uid = get_tenant_user_id(request)
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
     cash_bal = ledger.get_cash_balance()
     deployed = ledger.get_deployed_exposure()
     unrealized = ledger.get_daily_unrealized_pnl()
@@ -71,7 +73,10 @@ def get_portfolio_var_endpoint(
       for s in sym_list:
         holdings[s] = equal_weight
     else:
-      open_positions = db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+      pq = db.query(PositionRecord).filter(PositionRecord.status == "OPEN")
+      if tenant_uid is not None:
+        pq = pq.filter(PositionRecord.user_id == tenant_uid)
+      open_positions = pq.all()
       for p in open_positions:
         notional = to_decimal(p.quantity) * to_decimal(p.entry_price)
         holdings[p.symbol] = holdings.get(p.symbol, Decimal("0")) + notional
@@ -121,10 +126,12 @@ def get_portfolio_var_endpoint(
 
 @router.get("/risk/allocation", dependencies=[Depends(require_api_key)])
 def get_risk_allocation_endpoint(
+    request: Request,
     symbols: str = "RELIANCE,TCS,INFY,HDFCBANK,ICICIBANK,SBIN",
     method: str = "EQUAL_RISK_CONTRIBUTION",
     lookback_bars: int = Query(default=1500, ge=10, le=5000),
 ):
+  tenant_uid = get_tenant_user_id(request)
   sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
   db_file = _cfg.database_url.replace("sqlite:///", "")
   allocator = RiskParityAllocator(db_path=db_file, session_factory=_SessionLocal)
@@ -162,7 +169,7 @@ def get_risk_allocation_endpoint(
       }
 
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
-    ledger = PortfolioLedger(session, prof.reference_capital)
+    ledger = PortfolioLedger(session, prof.reference_capital, user_id=tenant_uid)
     cash_bal = ledger.get_cash_balance()
     deployed = ledger.get_deployed_exposure()
     unrealized = ledger.get_daily_unrealized_pnl()
@@ -181,22 +188,27 @@ def get_risk_allocation_endpoint(
 
 @router.get("/risk/margin-stress", dependencies=[Depends(require_api_key)])
 def get_margin_stress_endpoint(
+    request: Request,
     symbols: str | None = None,
     candidate_symbol: str | None = None,
     candidate_qty: int = 0,
     candidate_price: Decimal | None = None,
 ):
+  tenant_uid = get_tenant_user_id(request)
   engine = IntradayMarginStressEngine()
   with _SessionLocal() as session:
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
-    ledger = PortfolioLedger(session, prof.reference_capital)
+    ledger = PortfolioLedger(session, prof.reference_capital, user_id=tenant_uid)
     cash_bal = ledger.get_cash_balance()
     deployed = ledger.get_deployed_exposure()
     unrealized = ledger.get_daily_unrealized_pnl()
     total_eq = cash_bal + deployed + unrealized
 
     open_positions: dict[str, tuple[int, Decimal]] = {}
-    db_positions = session.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+    pq = session.query(PositionRecord).filter(PositionRecord.status == "OPEN")
+    if tenant_uid is not None:
+      pq = pq.filter(PositionRecord.user_id == tenant_uid)
+    db_positions = pq.all()
     for p in db_positions:
       open_positions[p.symbol] = (p.quantity, to_decimal(p.entry_price))
 

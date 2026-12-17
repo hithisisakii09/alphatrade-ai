@@ -57,6 +57,7 @@ def get_execution_mode():
   return {
       "execution_mode": mode,
       "fno_paper_only": fno_paper_only,
+      "data_provider_name": _cfg.data_provider,
       "default_gateway": default_gw,
       "timestamp_utc": datetime.now(timezone.utc).isoformat(),
   }

@@ -151,6 +151,10 @@
       return headers;
     }
 
+    function markRefreshCycleFailed() {
+      if (window._activeRefreshCycle) window._activeRefreshCycle.failed = true;
+    }
+
     async function fetchJson(endpoint, timeoutMs = 15000) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -161,6 +165,7 @@
           signal: controller.signal,
         });
         if (resp.status === 401) {
+          markRefreshCycleFailed();
           window._sessionAuthed = false;
           sessionStorage.removeItem('ALPHATRADE_JWT');
           applyUserRoleConstraints(null);
@@ -169,10 +174,14 @@
           clearSkeletons();
           return null;
         }
-        if (!resp.ok) return null;
+        if (!resp.ok) {
+          markRefreshCycleFailed();
+          return null;
+        }
         if (getStoredApiKey() || window._sessionAuthed) updateAuthBadge(false);
         return await resp.json();
       } catch (e) {
+        markRefreshCycleFailed();
         console.warn('Fetch failed for', endpoint, e);
         return null;
       } finally {

@@ -295,23 +295,20 @@ def get_portfolio(request: Request):
   with _SessionLocal() as db:
     ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
     unrealized = ledger.get_daily_unrealized_pnl()
-
-    if rms is not None:
-      return {
-          "starting_capital_inr": str(prof.reference_capital),
-          "cash_balance_inr": str(rms.available_cash),
-          "deployed_exposure_inr": str(rms.used_margin),
-          "unrealized_pnl_inr": str(unrealized),
-          "net_equity_inr": str(rms.total_equity),
-          "reconciled": ledger.reconcile()[0],
-          "reconciliation_message": "Broker RMS balances; local ledger checked separately.",
-          "candle_cache": _daily_runner.candle_cache.get_cache_stats(),
-      }
-
-    reconciled, msg = ledger.reconcile()
     cash_bal = ledger.get_cash_balance()
     deployed = ledger.get_deployed_exposure()
     net_equity = cash_bal + deployed + unrealized
+    reconciled, msg = ledger.reconcile()
+
+    if rms is not None:
+        broker_balances = {
+            "cash_balance_inr": str(rms.available_cash),
+            "used_margin_inr": str(rms.used_margin),
+            "total_equity_inr": str(rms.total_equity),
+        }
+    else:
+        broker_balances = None
+
     return {
         "starting_capital_inr": str(ledger.starting_capital_inr),
         "cash_balance_inr": str(cash_bal),
@@ -320,6 +317,7 @@ def get_portfolio(request: Request):
         "net_equity_inr": str(net_equity),
         "reconciled": reconciled,
         "reconciliation_message": msg,
+        "broker_balances": broker_balances,
         "candle_cache": _daily_runner.candle_cache.get_cache_stats(),
     }
 
@@ -377,14 +375,18 @@ def get_execution_gateway_status_endpoint():
 
 
 @router.get("/execution/reconciliation/status", dependencies=[Depends(require_api_key)])
-def get_execution_reconciliation_status_endpoint():
+def get_execution_reconciliation_status_endpoint(request: Request):
+  tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as session:
-    open_positions = session.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()
+    q = session.query(PositionRecord).filter(PositionRecord.status == "OPEN")
+    if tenant_uid is not None:
+      q = q.filter(PositionRecord.user_id == tenant_uid)
+    open_positions = q.all()
     internal_pos_map: dict[str, tuple[int, Decimal]] = {
         p.symbol: (p.quantity, to_decimal(p.entry_price)) for p in open_positions
     }
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
-    ledger = PortfolioLedger(session, prof.reference_capital)
+    ledger = PortfolioLedger(session, prof.reference_capital, user_id=tenant_uid)
     internal_margin = round_paise(ledger.get_deployed_exposure() * Decimal("0.20"))
 
   _shadow_reconciler.gateway = (
@@ -403,8 +405,12 @@ def get_execution_reconciliation_status_endpoint():
         "status": "BROKER_UNAVAILABLE",
         "is_reconciled": False,
         "error": str(exc),
+        "audit_id": "UNAVAILABLE",
+        "discrepancies_count": 0,
         "discrepancies": [],
         "internal_positions_count": len(internal_pos_map),
+        "broker_positions_count": 0,
+        "margin_discrepancy_inr": "0.00",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
     }
 

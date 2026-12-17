@@ -14,6 +14,7 @@ from app.api.deps import (
     _options_engine,
     _options_resolver,
     _SessionLocal,
+    MarketCandleRecord,
     require_api_key,
     require_owner,
     round_paise,
@@ -78,7 +79,27 @@ def get_options_engine_status():
   session_pnl = _options_engine.session_realized_pnl
   trades_count = _options_engine.session_trades_count
   today_ist = to_ist(datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+  now_utc = datetime.now(timezone.utc)
+  session_start_utc = datetime.fromisoformat(f"{today_ist}T09:15:00+05:30").astimezone(timezone.utc)
   with _SessionLocal() as db:
+    nifty_candles = (
+        db.query(MarketCandleRecord)
+        .filter(
+            MarketCandleRecord.symbol == "NIFTY",
+            MarketCandleRecord.interval_minutes == 1,
+        )
+        .all()
+    )
+    nifty_bars_count = 0
+    for candle in nifty_candles:
+      timestamp = candle.timestamp_utc
+      if isinstance(timestamp, str):
+        timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+      if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+      timestamp = timestamp.astimezone(timezone.utc)
+      if session_start_utc <= timestamp <= now_utc:
+        nifty_bars_count += 1
     opt_positions = db.query(PositionRecord).filter(PositionRecord.session_date == today_ist).all()
     opt_closed = [p for p in opt_positions if p.status == "CLOSED" and _is_option_symbol(p.symbol)]
     if opt_closed:
@@ -93,6 +114,8 @@ def get_options_engine_status():
       if os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
       else "ANGEL_LIVE_WALLET_NFO"
   )
+  fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
+  system_execution_mode = os.environ.get("ALPHATRADE_EXECUTION_MODE", _cfg.execution_mode)
 
   morning_budget = _options_engine.morning_budget_inr
   cap_inr = _options_engine.COMPOUNDING_CAP_INR
@@ -109,6 +132,9 @@ def get_options_engine_status():
   return {
       "strategy": "NIFTY_WEEKLY_OPTION_ORB_MOMENTUM",
       "execution_mode": fno_policy,
+      "system_execution_mode": system_execution_mode,
+      "fno_paper_only": fno_paper_only,
+      "nifty_bars_count": nifty_bars_count,
       "nearest_expiry": nearest_exp,
       "orb_formed": _options_engine.orb_formed or bool(trades_count > 0),
       "orb_high": str(_options_engine.orb_high) if _options_engine.orb_high else None,
