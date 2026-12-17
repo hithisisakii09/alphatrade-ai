@@ -2,9 +2,11 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import gc
 import os
 from pathlib import Path
 import pytest
+import tempfile
 
 from app.backtest.engine import BacktestTradeRecord
 from app.core.config import load_app_config
@@ -110,7 +112,16 @@ def test_compute_confidence_intervals_valid_sample():
   assert -1.0 <= ci["expectancy_r_95_ci"][0] <= ci["expectancy_r_95_ci"][1] <= 1.0
 
 
-def test_real_historical_walk_forward_provenance_and_classification(tmp_path):
+def test_real_historical_walk_forward_provenance_and_classification():
+  with tempfile.TemporaryDirectory() as temp_dir:
+    try:
+      _assert_real_historical_walk_forward_provenance(Path(temp_dir))
+    finally:
+      # Release SQLite handles before TemporaryDirectory removes the file on Windows.
+      gc.collect()
+
+
+def _assert_real_historical_walk_forward_provenance(tmp_path: Path):
   """Verifies that run_real_historical_walk_forward reads authentic SQLite data and classifies N < 100 correctly."""
   test_db = _get_historical_test_db(tmp_path)
   res = run_real_historical_walk_forward(db_url=test_db, symbols=["HDFCBANK"])
@@ -139,7 +150,7 @@ def test_real_historical_walk_forward_provenance_and_classification(tmp_path):
   assert "INSUFFICIENT SAMPLE SIZE (N < 100)" in md
 
 
-def test_synthetic_stress_test_provenance_cannot_be_confused_with_historical(tmp_path):
+def test_synthetic_stress_test_provenance_cannot_be_confused_with_historical():
   """Verifies that synthetic benchmark results explicitly carry SYNTHETIC_STRESS_TEST provenance."""
   synth_res = run_100_trade_out_of_sample_study(db_url="sqlite:///:memory:")
   assert synth_res.data_provenance == "SYNTHETIC_STRESS_TEST"
@@ -148,10 +159,15 @@ def test_synthetic_stress_test_provenance_cannot_be_confused_with_historical(tmp
   assert synth_res.out_of_sample_summary.total_trades >= 100
 
   # Provenances must be distinct
-  test_db = _get_historical_test_db(tmp_path)
-  hist_res = run_real_historical_walk_forward(db_url=test_db, symbols=["HDFCBANK"])
-  assert synth_res.data_provenance != hist_res.data_provenance
-  assert hist_res.data_provenance == "REAL_HISTORICAL_SQLITE"
+  with tempfile.TemporaryDirectory() as temp_dir:
+    try:
+      test_db = _get_historical_test_db(Path(temp_dir))
+      hist_res = run_real_historical_walk_forward(db_url=test_db, symbols=["HDFCBANK"])
+      assert synth_res.data_provenance != hist_res.data_provenance
+      assert hist_res.data_provenance == "REAL_HISTORICAL_SQLITE"
+    finally:
+      # Release SQLite handles before TemporaryDirectory removes the file on Windows.
+      gc.collect()
 
 
 def test_paper_safety_guard_enforced():
