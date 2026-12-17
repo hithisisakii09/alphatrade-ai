@@ -51,11 +51,16 @@ def get_health():
   db_dialect = "postgresql" if "postgres" in db_url.lower() else "sqlite"
   from app.services.notifications import WebhookNotificationService
   alerts_configured = WebhookNotificationService().is_configured
+  data_provider = getattr(cfg, "data_provider", None) or os.environ.get("ALPHATRADE_DATA_PROVIDER")
+  if not data_provider or str(data_provider).strip().upper() == "UNKNOWN":
+    data_provider = "ANGEL_SMARTAPI"
   return {
       "status": "OK" if watchdog_health.get("is_healthy", True) else "DEGRADED",
       "version": "2.0.0",
       "execution_mode": mode,
       "fno_paper_only": fno_paper_only,
+      "data_provider": data_provider,
+      "data_provider_name": data_provider,
       "active_risk_profile": profile,
       "db_dialect": db_dialect,
       "alerts_configured": alerts_configured,
@@ -109,23 +114,39 @@ def get_strategy_status():
 
 @router.get("/strategy/ensemble/status", dependencies=[Depends(require_api_key)])
 def get_strategy_ensemble_status(symbol: str = "RELIANCE"):
-  regime_state = get_regime_state(symbol)
-  return _meta_ensemble.get_telemetry(regime_state=regime_state)
+  with _SessionLocal() as session:
+    latest = (
+        session.query(MarketCandleRecord)
+        .filter(
+            MarketCandleRecord.symbol == symbol.upper(),
+            MarketCandleRecord.interval_minutes == 1,
+        )
+        .order_by(MarketCandleRecord.timestamp_utc.desc())
+        .first()
+    )
+  freshness = _get_candle_freshness([latest] if latest is not None else [])
+  regime_state = None if freshness["is_stale"] else get_regime_state(symbol)
+  telemetry = _meta_ensemble.get_telemetry(regime_state=regime_state)
+  telemetry.update(freshness)
+  return telemetry
 
 
 @router.get("/strategy/ensemble/signals", dependencies=[Depends(require_api_key)])
 def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int = Query(default=60, ge=10, le=5000)):
-  regime_state = get_regime_state(symbol, lookback_bars)
-
   with _SessionLocal() as session:
     recs = (
         session.query(MarketCandleRecord)
-        .filter(MarketCandleRecord.symbol == symbol.upper())
+        .filter(
+            MarketCandleRecord.symbol == symbol.upper(),
+            MarketCandleRecord.interval_minutes == 1,
+        )
         .order_by(MarketCandleRecord.timestamp_utc.desc())
         .limit(lookback_bars)
         .all()
     )
 
+  freshness = _get_candle_freshness(recs)
+  regime_state = None if freshness["is_stale"] else get_regime_state(symbol, lookback_bars)
   bars: list[CandleBar] = []
   if recs:
     for r in reversed(recs):
@@ -140,14 +161,14 @@ def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int =
           volume=int(r.volume),
       ))
 
-  synthesized_orders = _meta_ensemble.evaluate_ensemble(
+  synthesized_orders = [] if freshness["is_stale"] else _meta_ensemble.evaluate_ensemble(
       symbol=symbol.upper(),
       session_bars=bars,
       regime_state=regime_state,
   )
   weights = _meta_ensemble.compute_dynamic_weights(regime_state)
 
-  return {
+  result = {
       "symbol": symbol.upper(),
       "regime": regime_state.regime.value if regime_state else "UNKNOWN",
       "dynamic_weights": {k: str(v) for k, v in weights.items()},
@@ -156,6 +177,8 @@ def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int =
       "orders": [o.to_dict() for o in synthesized_orders],
       "timestamp_utc": datetime.now(timezone.utc).isoformat(),
   }
+  result.update(freshness)
+  return result
 
 
 @router.get("/market/streaming/status", dependencies=[Depends(require_api_key)])
@@ -189,18 +212,20 @@ def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = Query(defau
         .all()
     )
 
+  freshness = _get_candle_freshness(recs)
   if not recs:
     return {
         "symbol": symbol,
         "regime": "NEUTRAL",
-        "confidence": 0.333,
-        "bull_prob": 0.333,
-        "neutral_prob": 0.334,
-        "bear_prob": 0.333,
+        "confidence": 0.0,
+        "bull_prob": 0.0,
+        "neutral_prob": 1.0,
+        "bear_prob": 0.0,
         "n_bars_used": 0,
         "log_likelihood": None,
         "regime_distribution": {"BULL": 0.0, "NEUTRAL": 1.0, "BEAR": 0.0},
         "message": "Insufficient data — defaulting to NEUTRAL.",
+        **freshness,
     }
 
   recs = list(reversed(recs))
@@ -213,18 +238,70 @@ def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = Query(defau
   state = clf.predict_current()
   dist = clf.regime_distribution()
 
-  return {
+  result = {
       "symbol": symbol,
       "lookback_bars": len(recs),
-      "regime": state.regime.value,
-      "confidence": round(state.confidence, 4),
-      "bull_prob": round(state.bull_prob, 4),
-      "neutral_prob": round(state.neutral_prob, 4),
-      "bear_prob": round(state.bear_prob, 4),
+      "regime": "NEUTRAL" if freshness["is_stale"] else state.regime.value,
+      "confidence": 0.0 if freshness["is_stale"] else round(state.confidence, 4),
+      "bull_prob": 0.0 if freshness["is_stale"] else round(state.bull_prob, 4),
+      "neutral_prob": 1.0 if freshness["is_stale"] else round(state.neutral_prob, 4),
+      "bear_prob": 0.0 if freshness["is_stale"] else round(state.bear_prob, 4),
       "n_bars_used": state.n_bars_used,
       "log_likelihood": round(state.log_likelihood, 4) if state.log_likelihood != float("-inf") else None,
-      "regime_distribution": {k: round(v, 4) for k, v in dist.items()},
+      "regime_distribution": (
+          {"BULL": 0.0, "NEUTRAL": 1.0, "BEAR": 0.0}
+          if freshness["is_stale"]
+          else {k: round(v, 4) for k, v in dist.items()}
+      ),
       "hmm_trained": clf.is_trained,
+  }
+  result.update(freshness)
+  return result
+
+
+def _candle_timestamp_utc(value: datetime | str) -> datetime:
+  timestamp = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+  if timestamp.tzinfo is None:
+    timestamp = timestamp.replace(tzinfo=timezone.utc)
+  return timestamp.astimezone(timezone.utc)
+
+
+def _get_candle_freshness(records, now_utc: datetime | None = None) -> dict:
+  now_utc = now_utc or datetime.now(timezone.utc)
+  latest = max(records, key=lambda record: _candle_timestamp_utc(record.timestamp_utc), default=None)
+  if latest is None:
+    return {
+        "is_stale": True,
+        "latest_bar_date": None,
+        "stale_reason": "no_candles_available",
+    }
+
+  latest_utc = _candle_timestamp_utc(latest.timestamp_utc)
+  latest_ist = to_ist(latest_utc)
+  now_ist = to_ist(now_utc)
+  age_seconds = (now_utc - latest_utc).total_seconds()
+  session_state = _calendar.get_session_state(now_utc)
+  market_is_open = session_state in {
+      "OPENING_RANGE_FORMATION",
+      "ACTIVE_TRADING_WINDOW",
+      "NO_NEW_ENTRIES_MANAGE_ONLY",
+      "EOD_LIQUIDATION_WINDOW",
+      "CLOSING_AUCTION_WINDOW",
+      "SPECIAL_SESSION",
+  }
+
+  reason = None
+  if latest_ist.date() != now_ist.date():
+    reason = "latest_candle_not_today"
+  elif age_seconds < 0:
+    reason = "latest_candle_timestamp_in_future"
+  elif market_is_open and age_seconds > 15 * 60:
+    reason = "latest_candle_older_than_15_minutes"
+
+  return {
+      "is_stale": reason is not None,
+      "latest_bar_date": latest_ist.date().isoformat(),
+      "stale_reason": reason,
   }
 
 

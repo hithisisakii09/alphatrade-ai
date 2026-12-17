@@ -160,9 +160,12 @@ class PortfolioLedger:
     entries = self._ledger_query().order_by(LedgerEntryRecord.id.asc()).all()
     if not entries:
       return False, "EMPTY_LEDGER"
-    running = Decimal("0.00")
+    running_by_user: dict[int | None, Decimal] = {}
     for e in entries:
-      running = round_paise(running + to_decimal(e.amount_inr))
+      running = round_paise(
+          running_by_user.get(e.user_id, Decimal("0.00")) + to_decimal(e.amount_inr)
+      )
+      running_by_user[e.user_id] = running
       if running != round_paise(e.balance_after_inr):
         return False, f"LEDGER_BALANCE_MISMATCH_AT_{e.entry_id}"
 
