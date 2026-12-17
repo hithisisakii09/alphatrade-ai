@@ -5,7 +5,8 @@ from decimal import Decimal
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.core.database import MarketCandleRecord
+from app.core.clock import format_ist_timestamp, format_utc_timestamp
+from app.core.database import FillRecord, MarketCandleRecord
 from app.api.deps import (
     _algo_coordinator,
     _options_resolver,
@@ -44,21 +45,36 @@ def get_orders(request: Request):
     if tenant_uid is not None:
       q = q.filter(OrderRecord.user_id == tenant_uid)
     orders = q.order_by(OrderRecord.id.desc()).limit(100).all()
+    order_data = []
+    for order in orders:
+      latest_fill = None
+      if order.filled_qty > 0:
+        latest_fill = (
+            db.query(FillRecord)
+            .filter(FillRecord.order_id == order.order_id)
+            .order_by(FillRecord.timestamp_utc.desc())
+            .first()
+        )
+      filled_at = latest_fill.timestamp_utc if latest_fill is not None else (
+          order.updated_at_utc if order.filled_qty > 0 else None
+      )
+      order_data.append({
+          "order_id": order.order_id,
+          "idempotency_key": order.idempotency_key,
+          "symbol": order.symbol,
+          "side": order.side,
+          "requested_qty": order.requested_qty,
+          "filled_qty": order.filled_qty,
+          "reference_price": str(order.reference_price),
+          "status": order.status,
+          "reason": order.reason,
+          "created_at_utc": format_utc_timestamp(order.created_at_utc),
+          "created_at_ist": format_ist_timestamp(order.created_at_utc) or "Unavailable",
+          "filled_at_utc": format_utc_timestamp(filled_at),
+          "filled_at_ist": format_ist_timestamp(filled_at) or "—",
+      })
     return {
-        "orders": [
-            {
-                "order_id": o.order_id,
-                "idempotency_key": o.idempotency_key,
-                "symbol": o.symbol,
-                "side": o.side,
-                "requested_qty": o.requested_qty,
-                "filled_qty": o.filled_qty,
-                "reference_price": str(o.reference_price),
-                "status": o.status,
-                "reason": o.reason,
-            }
-            for o in orders
-        ]
+        "orders": order_data
     }
 
 
@@ -87,6 +103,10 @@ def get_positions(request: Request):
                 "highest_price_since_entry": str(p.highest_price_since_entry),
                 "realized_pnl_inr": str(p.realized_pnl_inr),
                 "exit_reason": p.exit_reason,
+                "opened_at_utc": format_utc_timestamp(p.opened_at_utc),
+                "opened_at_ist": format_ist_timestamp(p.opened_at_utc) or "Unavailable",
+                "closed_at_utc": format_utc_timestamp(p.closed_at_utc),
+                "closed_at_ist": format_ist_timestamp(p.closed_at_utc) or "—",
             }
             for p in positions
         ]

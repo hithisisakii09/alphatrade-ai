@@ -187,8 +187,14 @@ def test_daily_runner_nifty_rvol_etf_rebalance_delta_and_slm_hook(tmp_path):
       auto_start=False,
       enable_intraday_poll=False,
   )
+  empty_latency = runner.get_telemetry_summary()
+  assert empty_latency["avg_latency_ms"] is None
+  assert empty_latency["max_latency_ms"] is None
+  assert empty_latency["p95_latency_ms"] is None
+  assert empty_latency["budget_compliant"] is None
 
   # 1. Real NIFTY RVOL computation (never hardcoded 1.35)
+  assert runner._compute_nifty_rvol([]) is None
   bars = [
       CandleBar(
           symbol="NIFTY", interval_minutes=1,

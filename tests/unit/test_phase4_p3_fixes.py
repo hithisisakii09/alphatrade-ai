@@ -23,6 +23,8 @@ def test_recovery_atomic_snapshot_corrupt_json_stale_date_and_mtime_age(tmp_path
       open_positions=[{"position_id": "P1", "symbol": "SBIN", "quantity": 10, "entry_price": "800.00"}],
   )
   assert snap.session_date == "2026-11-11"
+  assert snap.ledger_state["cash_balance_inr"] is None
+  assert snap.ledger_state["data_status"] == "UNAVAILABLE"
   assert os.path.exists(mgr.latest_snapshot_path)
 
   # Stale expected_session_date must reject snapshot

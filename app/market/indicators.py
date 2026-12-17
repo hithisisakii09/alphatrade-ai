@@ -130,14 +130,14 @@ def compute_opening_range(session_bars_1m: list[CandleBar], orb_minutes: int = 1
 def compute_time_of_day_rvol(
     current_cum_volume: int,
     historical_same_minute_cum_volumes: list[int],
-) -> Decimal:
+) -> Decimal | None:
   """Computes Relative Volume (RVOL) against historical cumulative volumes at the exact same IST minute."""
   valid_hist = [v for v in historical_same_minute_cum_volumes if v > 0]
   if not valid_hist:
-    return Decimal("1.0000")
+    return None
   med_vol = Decimal(str(median(valid_hist)))
   if med_vol <= Decimal("0"):
-    return Decimal("1.0000")
+    return None
   return round_price(Decimal(current_cum_volume) / med_vol)
 
 

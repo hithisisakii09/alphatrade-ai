@@ -19,7 +19,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 import math
-import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.backtest.engine import EventDrivenBacktester
@@ -152,6 +151,7 @@ class FactorAblationStudyResult:
 
   def to_dict(self) -> Dict[str, Any]:
     return {
+        "data_status": "NO_DATA" if self.total_candles == 0 else "CALCULATED",
         "data_provenance": self.data_provenance,
         "total_sessions": self.total_sessions,
         "total_candles": self.total_candles,
@@ -426,61 +426,65 @@ def run_augmented_factor_ablation_from_db(
   """Loads authentic historical candle bars from SQLite and executes the 5-model factor ablation study."""
   assert_paper_mode()
   cfg = load_app_config(database_url=db_url)
-  _, SessionLocal = init_db(cfg.database_url)
-
-  with SessionLocal() as db:
-    if not symbols or symbols == ["ALL"]:
-      target_symbols = [
-          r[0]
-          for r in db.conn.cursor()
-          .execute("SELECT DISTINCT symbol FROM market_candles ORDER BY symbol")
-          .fetchall()
-      ]
-    else:
-      target_symbols = symbols
-
-    bars_by_symbol: Dict[str, List[CandleBar]] = {}
-    prev_closes: Dict[str, Decimal] = {}
-
-    for sym in target_symbols:
-      query = (
-          db.query(MarketCandleRecord)
-          .filter(MarketCandleRecord.symbol == sym)
-          .order_by(MarketCandleRecord.timestamp_utc.asc())
-      )
-      if max_bars_per_symbol:
-        query = query.limit(max_bars_per_symbol)
-      recs = query.all()
-
-      if recs:
-        valid_bars = [
-            CandleBar(
-                symbol=r.symbol,
-                interval_minutes=r.interval_minutes,
-                timestamp_utc=r.timestamp_utc,
-                open=r.open,
-                high=r.high,
-                low=r.low,
-                close=r.close,
-                volume=r.volume,
-                source=r.source or "ANGEL_SMARTAPI",
-            )
-            for r in recs
-            if r.source not in ("SIMULATED_BENCHMARK", "SYNTHETIC_STRESS_TEST")
+  raw_conn, SessionLocal = init_db(cfg.database_url)
+  try:
+    with SessionLocal() as db:
+      if not symbols or symbols == ["ALL"]:
+        target_symbols = [
+            r[0]
+            for r in db.conn.cursor()
+            .execute("SELECT DISTINCT symbol FROM market_candles ORDER BY symbol")
+            .fetchall()
         ]
-        if valid_bars:
-          bars_by_symbol[sym] = valid_bars
-          prev_closes[sym] = valid_bars[0].open
+      else:
+        target_symbols = symbols
 
-  if not bars_by_symbol and os.path.exists("./alphatrade_v2.db") and db_url != "sqlite:///./alphatrade_v2.db":
-    return run_augmented_factor_ablation_from_db(
-        db_url="sqlite:///./alphatrade_v2.db",
-        symbols=symbols,
-        max_bars_per_symbol=max_bars_per_symbol,
-    )
+      bars_by_symbol: Dict[str, List[CandleBar]] = {}
+      prev_closes: Dict[str, Decimal] = {}
+
+      for sym in target_symbols:
+        query = (
+            db.query(MarketCandleRecord)
+            .filter(MarketCandleRecord.symbol == sym)
+            .order_by(MarketCandleRecord.timestamp_utc.asc())
+        )
+        if max_bars_per_symbol:
+          query = query.limit(max_bars_per_symbol)
+        recs = query.all()
+
+        if recs:
+          valid_bars = [
+              CandleBar(
+                  symbol=r.symbol,
+                  interval_minutes=r.interval_minutes,
+                  timestamp_utc=r.timestamp_utc,
+                  open=r.open,
+                  high=r.high,
+                  low=r.low,
+                  close=r.close,
+                  volume=r.volume,
+                  source=r.source,
+              )
+              for r in recs
+              if (r.source or "").upper() in {"ANGEL_SMARTAPI", "BROKER_API", "YFINANCE", "LOCAL_CSV"}
+          ]
+          if valid_bars:
+            bars_by_symbol[sym] = valid_bars
+            prev_closes[sym] = valid_bars[0].open
+  finally:
+    raw_conn.close()
 
   if not bars_by_symbol:
-    raise ValueError(f"No authentic historical candles found in {db_url} for symbols {target_symbols}")
+    return FactorAblationStudyResult(
+        data_provenance="NO_AUTHENTIC_HISTORICAL_DATA",
+        total_sessions=0,
+        total_candles=0,
+        start_date="N/A",
+        end_date="N/A",
+        models=[],
+        best_model_id="",
+        alpha_improvement_summary="No authentic historical candles available; no study was run.",
+    )
 
   engine = FactorAblationEngine(cfg)
   return engine.run_ablation_study(bars_by_symbol, prev_closes)

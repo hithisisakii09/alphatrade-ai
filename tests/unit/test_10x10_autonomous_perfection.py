@@ -194,9 +194,14 @@ def test_intraday_tick_computes_nifty_bearish_and_historical_rvol(monkeypatch, t
         symbol="RELIANCE",
         session_date="2026-11-10",
         ist_time=to_ist(ist_datetime(2026, 11, 10, 9, 34)).time(),
-        fallback_cum_vol=10000,
     )
     assert baselines == [100000]  # 20 bars * 5000
+    assert runner._get_historical_rvol_baselines(
+        db,
+        symbol="TATASTEEL",
+        session_date="2026-11-10",
+        ist_time=to_ist(ist_datetime(2026, 11, 10, 9, 34)).time(),
+    ) == []
 
   # Build strongly bearish NIFTY bars (09:15-09:29 ORB low 24000, final close 23900 < VWAP and < ORB low)
   today_start = ist_datetime(2026, 11, 10, 9, 15)

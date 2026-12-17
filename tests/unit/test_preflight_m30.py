@@ -117,6 +117,8 @@ def test_preflight_margin_stress_headroom_evaluation():
   gate7 = engine._audit_margin_stress_headroom()
   assert gate7.status == GateStatus.PASSED
   assert "<= 85.0% limit" in gate7.message
+  assert "Synthetic stress scenario" in gate7.message
+  assert "not live portfolio margin" in gate7.message
   print("  [PASS] test_preflight_margin_stress_headroom_evaluation")
 
 

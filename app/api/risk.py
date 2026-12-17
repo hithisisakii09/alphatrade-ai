@@ -142,8 +142,8 @@ def get_risk_allocation_endpoint(
           "status": "NO_MARKET_DATA",
           "method": method,
           "lookback_bars": lookback_bars,
-          "portfolio_volatility_daily_pct": "0.00",
-          "diversification_ratio": "1.00",
+          "portfolio_volatility_daily_pct": None,
+          "diversification_ratio": None,
           "allocations": [],
       }
     prices: dict[str, Decimal] = {}
@@ -163,8 +163,8 @@ def get_risk_allocation_endpoint(
           "status": "NO_MARKET_DATA",
           "method": method,
           "lookback_bars": lookback_bars,
-          "portfolio_volatility_daily_pct": "0.00",
-          "diversification_ratio": "1.00",
+          "portfolio_volatility_daily_pct": None,
+          "diversification_ratio": None,
           "allocations": [],
       }
 

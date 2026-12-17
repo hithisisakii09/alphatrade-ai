@@ -22,6 +22,7 @@ def test_monte_carlo_empty_trade_pool():
   assert res.ruin_probability_pct == Decimal("0.00")
   assert res.median_ending_equity_inr == Decimal("100000.00")
   assert res.sample_paths == {}
+  assert res.to_dict()["data_status"] == "NO_TRADES"
 
 
 def test_monte_carlo_deterministic_seed():

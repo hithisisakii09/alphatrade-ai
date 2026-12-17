@@ -329,7 +329,9 @@ class EventDrivenBacktester:
           hist_vols = historical_minute_volumes[sym]
         else:
           hist_vols = prior_minute_cum_vols.get(sym, {}).get(hhmm, [])
-        rvol = compute_time_of_day_rvol(cum_vol, hist_vols) if hist_vols else Decimal("1.0000")
+        rvol = compute_time_of_day_rvol(cum_vol, hist_vols)
+        if rvol is None:
+          continue
 
         htf_ema = (
             compute_higher_timeframe_ema(

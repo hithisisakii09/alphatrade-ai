@@ -47,7 +47,7 @@ def _generate_synthetic_breakout_bars(symbol: str = "TEST_STOCK") -> tuple[list[
         low=Decimal("1000.00"),
         close=Decimal("1005.00"),
         volume=Decimal("1000"),
-        source="ANGEL_SMARTAPI",
+        source="UNIT_TEST",
     ))
 
   # 09:30 - 09:34: 5m bar that breaks out above 1010.00 with high volume
@@ -264,46 +264,40 @@ def test_api_augmented_study_endpoint():
   """Verifies the GET /research/augmented-study route returns 200 with valid ablation schema."""
   from app.core.database import MarketCandleRecord, init_db
   cfg = load_app_config()
-  _, SessionLocal = init_db(cfg.database_url)
-  with SessionLocal() as db:
-    has_reliance = db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "RELIANCE").first()
-    if not has_reliance:
-      bars, _ = _generate_synthetic_breakout_bars("RELIANCE")
-      for b in bars:
-        db.add(
-            MarketCandleRecord(
-                symbol=b.symbol,
-                interval_minutes=b.interval_minutes,
-                timestamp_utc=b.timestamp_utc,
-                open=b.open,
-                high=b.high,
-                low=b.low,
-                close=b.close,
-                volume=int(b.volume),
-                source="ANGEL_SMARTAPI",
-            )
-        )
-      try:
-        db.commit()
-      except Exception:
-        db.rollback()
+  engine, SessionLocal = init_db(cfg.database_url)
+  try:
+    with SessionLocal() as db:
+      has_reliance = db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "RELIANCE").first()
+      if not has_reliance:
+        bars, _ = _generate_synthetic_breakout_bars("RELIANCE")
+        for b in bars:
+          db.add(
+              MarketCandleRecord(
+                  symbol=b.symbol,
+                  interval_minutes=b.interval_minutes,
+                  timestamp_utc=b.timestamp_utc,
+                  open=b.open,
+                  high=b.high,
+                  low=b.low,
+                  close=b.close,
+                  volume=int(b.volume),
+                  source="UNIT_TEST",
+              )
+          )
+        try:
+          db.commit()
+        except Exception:
+          db.rollback()
+  finally:
+    engine.close()
 
   client = TestClient(app)
   resp = client.get("/research/augmented-study?symbols=RELIANCE&bars_limit=150")
   assert resp.status_code == 200
 
   data = resp.json()
-  assert "data_provenance" in data
-  assert "total_sessions" in data
-  assert "total_candles" in data
-  assert "models" in data
-  assert "best_model_id" in data
-  assert len(data["models"]) == 5
-
-  # Check Model 0 properties
-  m0 = data["models"][0]
-  assert m0["model_id"] == "MODEL_0_NAIVE_ORB"
-  assert "win_rate_pct" in m0
-  assert "profit_factor" in m0
-  assert "net_expectancy_r" in m0
-  assert "rejection_of_null" in m0
+  assert data["data_status"] == "NO_DATA"
+  assert data["data_provenance"] == "NO_AUTHENTIC_HISTORICAL_DATA"
+  assert data["total_candles"] == 0
+  assert data["models"] == []
+  assert "No authentic historical candles" in data["alpha_improvement_summary"]

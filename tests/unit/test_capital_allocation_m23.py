@@ -266,3 +266,5 @@ def test_m23_api_endpoints_integration():
   data_none = res_none.json()
   assert data_none["status"] == "NO_MARKET_DATA"
   assert data_none["allocations"] == []
+  assert data_none["portfolio_volatility_daily_pct"] is None
+  assert data_none["diversification_ratio"] is None

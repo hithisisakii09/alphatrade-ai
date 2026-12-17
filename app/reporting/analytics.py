@@ -4,7 +4,7 @@ import csv
 from datetime import datetime, timezone
 from decimal import Decimal
 import io
-from app.core.clock import to_ist
+from app.core.clock import format_ist_timestamp, format_utc_timestamp, to_ist
 from app.core.database import MarketCandleRecord, PositionRecord, Session
 from app.core.money import round_paise, round_price, to_decimal
 from app.data.instruments import InstrumentRegistry
@@ -134,8 +134,8 @@ def compute_trade_analytics(db: Session, session_date: str | None = None, user_i
       elif pnl < Decimal("0"):
         s_entry["losses"] += 1
 
-    entry_ist_str = to_ist(p.opened_at_utc).strftime("%Y-%m-%d %H:%M:%S") if p.opened_at_utc else ""
-    exit_ist_str = to_ist(p.closed_at_utc).strftime("%Y-%m-%d %H:%M:%S") if p.closed_at_utc else ""
+    entry_ist_str = format_ist_timestamp(p.opened_at_utc) or "Unavailable"
+    exit_ist_str = format_ist_timestamp(p.closed_at_utc) or "—"
 
     enriched_trades.append({
         "position_id": p.position_id,
@@ -144,8 +144,10 @@ def compute_trade_analytics(db: Session, session_date: str | None = None, user_i
         "session_date": p.session_date,
         "status": p.status,
         "quantity": p.quantity,
+        "entry_time_utc": format_utc_timestamp(p.opened_at_utc),
         "entry_time_ist": entry_ist_str,
         "entry_price": str(p.entry_price),
+        "exit_time_utc": format_utc_timestamp(p.closed_at_utc),
         "exit_time_ist": exit_ist_str,
         "exit_price": str(p.exit_price) if p.exit_price else None,
         "initial_stop_price": str(p.initial_stop_price),
@@ -238,8 +240,10 @@ def generate_trade_journal_csv(db: Session, session_date: str | None = None) -> 
       "sector",
       "status",
       "quantity",
+      "entry_time_utc",
       "entry_time_ist",
       "entry_price",
+      "exit_time_utc",
       "exit_time_ist",
       "exit_price",
       "initial_stop_price",

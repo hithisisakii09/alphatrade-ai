@@ -131,6 +131,7 @@ def test_indicators_vwap_ema_atr_orb_rvol():
 
   rvol = compute_time_of_day_rvol(30000, [10000, 15000, 20000])
   assert rvol == Decimal("2.0000")
+  assert compute_time_of_day_rvol(30000, []) is None
 
   bars_5m = aggregate_1m_to_nm(bars, 5)
   assert len(bars_5m) == 3

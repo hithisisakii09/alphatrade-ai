@@ -21,6 +21,16 @@ def to_ist(dt: datetime) -> datetime:
   return ensure_utc(dt).astimezone(IST)
 
 
+def format_utc_timestamp(dt: datetime | None) -> str | None:
+  """Formats a timestamp for API output in normalized UTC."""
+  return ensure_utc(dt).isoformat() if dt is not None else None
+
+
+def format_ist_timestamp(dt: datetime | None) -> str | None:
+  """Formats a timestamp for API/UI output with an explicit IST suffix."""
+  return f"{to_ist(dt).strftime('%Y-%m-%d %H:%M:%S')} IST" if dt is not None else None
+
+
 def ist_datetime(year: int, month: int, day: int, hour: int, minute: int, second: int = 0) -> datetime:
   """Constructs an IST datetime and returns its UTC representation for storage/comparison."""
   local_dt = datetime(year, month, day, hour, minute, second, tzinfo=IST)

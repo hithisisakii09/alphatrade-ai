@@ -142,36 +142,28 @@ def manage_open_option_position(
   }
 
 
-def get_historical_rvol_baselines(runner, db: Any, symbol: str, session_date: str, ist_time: time, fallback_cum_vol: int) -> list[int]:
-  try:
-    prior_rows = (
-        db.query(MarketCandleRecord)
-        .filter(MarketCandleRecord.symbol == symbol)
-        .order_by(MarketCandleRecord.timestamp_utc.desc())
-        .limit(2000)
-        .all()
-    )
-    by_date: dict[str, int] = {}
-    for row in prior_rows:
-      ts_utc = row.timestamp_utc
-      vol = row.volume
-      dt_i = to_ist(ts_utc)
-      d_str = dt_i.date().isoformat()
-      if d_str >= session_date:
-        continue
-      if dt_i.time() <= ist_time:
-        by_date[d_str] = by_date.get(d_str, 0) + int(vol or 0)
-    baselines = [v for v in by_date.values() if v > 0]
-    if baselines:
-      return baselines
-  except Exception:
-    pass
-  return [max(1, fallback_cum_vol // 2)]
+def get_historical_rvol_baselines(runner, db: Any, symbol: str, session_date: str, ist_time: time) -> list[int]:
+  prior_rows = (
+      db.query(MarketCandleRecord)
+      .filter(MarketCandleRecord.symbol == symbol)
+      .order_by(MarketCandleRecord.timestamp_utc.desc())
+      .limit(2000)
+      .all()
+  )
+  by_date: dict[str, int] = {}
+  for row in prior_rows:
+    dt_i = to_ist(row.timestamp_utc)
+    d_str = dt_i.date().isoformat()
+    if d_str >= session_date:
+      continue
+    if dt_i.time() <= ist_time:
+      by_date[d_str] = by_date.get(d_str, 0) + int(row.volume or 0)
+  return [volume for volume in by_date.values() if volume > 0]
 
 
-def compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float:
+def compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float | None:
   if len(nifty_bars) < 2:
-    return 1.0
+    return None
   prior = nifty_bars[:-1]
   latest = nifty_bars[-1]
   vols = [b.volume for b in prior if b.volume > 0]
@@ -179,13 +171,7 @@ def compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float:
     avg_vol = sum(vols) / len(vols)
     if avg_vol > 0:
       return round(latest.volume / avg_vol, 4)
-  ranges = [float(b.high - b.low) for b in prior if b.high > b.low]
-  latest_range = float(latest.high - latest.low)
-  if ranges and latest_range > 0:
-    avg_range = sum(ranges) / len(ranges)
-    if avg_range > 0:
-      return max(1.20, round(latest_range / avg_range, 4))
-  return 1.20
+  return None
 
 
 def run_options_tick(
@@ -379,6 +365,12 @@ def run_options_tick(
 
   latest = nifty_bars[-1]
   nifty_rvol = compute_nifty_rvol(nifty_bars)
+  if nifty_rvol is None:
+    return {
+        "status": "RVOL_UNAVAILABLE",
+        "reason": "INSUFFICIENT_VALID_VOLUME_HISTORY",
+        "nifty_bars_count": len(nifty_bars),
+    }
   reg = None
   regime_label: str | None = None
   if len(nifty_bars) >= 20:

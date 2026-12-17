@@ -133,7 +133,7 @@ def test_frontend_vercel_security_headers_and_table_sync():
   assert "LIVE REAL MONEY" not in html_text
   assert "GO (System Approved for Session)" not in html_text
   assert "System Approved for Session" not in html_text
-  assert "PAPER SANDBOX" in html_text
+  assert "F&amp;O MODE UNKNOWN" in html_text
   assert "NOT RUN" in html_text
   assert '[data-theme="dark"] select' in css_text
   assert "flex-wrap: nowrap;" in css_text

@@ -251,8 +251,8 @@ class PreFlightReadinessEngine:
           available_cash_inr=Decimal("100000.00"),
       )
       if report.passed and report.composite_utilization_pct <= Decimal("85.00"):
-        return PreFlightCheckItem("7. SEBI Margin Stress & Capital Headroom", GateStatus.PASSED, (time.time() - t0) * 1000, f"Stressed margin {report.composite_utilization_pct:.1f}% <= 85.0% limit", True)
-      return PreFlightCheckItem("7. SEBI Margin Stress & Capital Headroom", GateStatus.WARNING, (time.time() - t0) * 1000, f"High stressed utilization: {report.composite_utilization_pct:.1f}%", False)
+        return PreFlightCheckItem("7. SEBI Margin Stress & Capital Headroom", GateStatus.PASSED, (time.time() - t0) * 1000, f"Synthetic stress scenario: {report.composite_utilization_pct:.1f}% <= 85.0% limit; not live portfolio margin.", True)
+      return PreFlightCheckItem("7. SEBI Margin Stress & Capital Headroom", GateStatus.WARNING, (time.time() - t0) * 1000, f"Synthetic stress scenario utilization: {report.composite_utilization_pct:.1f}%; not live portfolio margin.", False)
     except Exception as exc:
       return PreFlightCheckItem("7. SEBI Margin Stress & Capital Headroom", GateStatus.FAILED, (time.time() - t0) * 1000, str(exc), True)
 

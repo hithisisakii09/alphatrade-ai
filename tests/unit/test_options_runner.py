@@ -117,7 +117,7 @@ def test_options_runner_entry_peak_ratchet_and_trailing_exit(monkeypatch, tmp_pa
         high=Decimal("25750"),
         low=Decimal("25680"),
         close=Decimal("25720"),
-        volume=0,
+        volume=1000,
     ))
   # Breakout bar above 25750
   entry_ts = ist_datetime(today_ist.year, today_ist.month, today_ist.day, 9, 35)
@@ -129,7 +129,7 @@ def test_options_runner_entry_peak_ratchet_and_trailing_exit(monkeypatch, tmp_pa
       high=Decimal("25790"),
       low=Decimal("25735"),
       close=Decimal("25785"),
-      volume=0,
+      volume=2500,
   ))
 
   res_entry = runner.job_options_tick(now_utc=entry_ts, custom_nifty_bars=bars, expiry=exp_str)
@@ -200,12 +200,12 @@ def test_options_runner_rehydrates_open_position_after_restart(monkeypatch, tmp_
           high=Decimal("25750"),
           low=Decimal("25680"),
           close=Decimal("25720"),
-          volume=0,
+          volume=1000,
       )
       for m in range(15)
   ]
   entry_ts = ist_datetime(today_ist.year, today_ist.month, today_ist.day, 9, 35)
-  bars.append(CandleBar(symbol="NIFTY", interval_minutes=1, timestamp_utc=entry_ts, open=Decimal("25740"), high=Decimal("25790"), low=Decimal("25735"), close=Decimal("25785"), volume=0))
+  bars.append(CandleBar(symbol="NIFTY", interval_minutes=1, timestamp_utc=entry_ts, open=Decimal("25740"), high=Decimal("25790"), low=Decimal("25735"), close=Decimal("25785"), volume=2500))
 
   runner1 = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False, options_engine=NiftyOptionsMomentumEngine(resolver=resolver), options_resolver=resolver, enable_options_runner=True)
   runner1.live_gateway = gw
