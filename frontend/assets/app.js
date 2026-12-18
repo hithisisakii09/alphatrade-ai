@@ -856,7 +856,7 @@ if (cData) {
   if (sel && Array.isArray(cData.by_symbol)) {
     const prevVal = sel.value;
     const activeSyms = cData.by_symbol.map(s => String(s.symbol).toUpperCase());
-    const mergedSyms = Array.from(new Set([...activeSyms, 'RELIANCE', 'TCS', 'INFY', 'NIFTY']));
+    const mergedSyms = Array.from(new Set(['TATASTEEL', ...activeSyms, 'RELIANCE', 'TCS', 'INFY', 'NIFTY']));
     const sig = mergedSyms.join(',');
     if (sel.dataset.symSig !== sig) {
       sel.dataset.symSig = sig;
@@ -1351,7 +1351,7 @@ async function refreshRegimeData(event) {
     btn.disabled = true;
   }
   const select = document.getElementById('regime-symbol-select');
-  const symbol = select ? select.value : 'RELIANCE';
+  const symbol = select ? select.value : 'TATASTEEL';
   try {
     const data = await fetchJson(`/market/regime?symbol=${symbol}&lookback_bars=60`);
     if (data) {
@@ -1978,7 +1978,7 @@ async function refreshStreamingData(event) {
 
 async function refreshStreamingDepthData() {
   const symSelect = document.getElementById('streaming-symbol-select');
-  const sym = symSelect ? symSelect.value : 'RELIANCE';
+  const sym = symSelect ? symSelect.value : 'TATASTEEL';
   try {
     const depthData = await fetchJson(`/market/depth/${sym}`);
     if (depthData && depthData.status === 'ACTIVE' && depthData.book) {
@@ -2043,7 +2043,7 @@ async function refreshEnsembleTelemetry(event) {
     btn.disabled = true;
   }
   const symSelect = document.getElementById('ensemble-symbol-select');
-  const sym = symSelect ? symSelect.value : 'RELIANCE';
+  const sym = symSelect ? symSelect.value : 'TATASTEEL';
   try {
     const [statusData, signalsData] = await Promise.all([
       fetchJson(`/strategy/ensemble/status?symbol=${sym}`),

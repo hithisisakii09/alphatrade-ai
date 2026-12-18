@@ -32,7 +32,7 @@
         btn.disabled = true;
       }
       const sel = document.getElementById('market-chart-symbol');
-      const sym = sel ? sel.value : 'RELIANCE';
+      const sym = sel ? sel.value : 'TATASTEEL';
       const svg = document.getElementById('market-price-svg');
       const tip = document.getElementById('market-chart-tooltip');
       try {

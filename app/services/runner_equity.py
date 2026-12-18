@@ -6,12 +6,14 @@ import inspect
 import logging
 import os
 import time as timemod
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from app.backtest.engine import EventDrivenBacktester
 from app.core.clock import IST, NSECalendar, ist_datetime, to_ist
 from app.core.config import load_app_config
 from app.core.database import (
+    IndicatorSnapshotRecord,
     MarketCandleRecord,
     OrderRecord,
     PositionRecord,
@@ -30,6 +32,7 @@ from app.execution.gateway import BrokerOrderRequest
 from app.execution.paper_broker import PaperBroker
 from app.market.indicators import (
     compute_atr_series,
+    compute_ema_series,
     compute_higher_timeframe_ema,
     compute_opening_range,
     compute_session_vwap,
@@ -82,6 +85,96 @@ def skip_no_credentials(runner, session_date: str, dt_ist: datetime) -> dict[str
       "session_date": session_date,
       "timestamp_ist": dt_ist.isoformat(),
   }
+
+
+def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_ist: datetime) -> dict[str, list[CandleBar]]:
+  """Fetch symbols in a bounded worker pool, isolated per symbol and persisted in the main DB session."""
+  candidates: list[str] = []
+  cooldowns = getattr(runner, "_symbol_fetch_cooldown_until", None)
+  if cooldowns is None:
+    cooldowns = {}
+    runner._symbol_fetch_cooldown_until = cooldowns
+
+  for sym in symbols:
+    if sym in cooldowns and ts < cooldowns[sym]:
+      logger.info("Skipping %s fetch during 90-second provider cooldown.", sym)
+      continue
+    cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
+    if cached_last_ts is not None and (ts - cached_last_ts) < timedelta(seconds=55):
+      continue
+    candidates.append(sym)
+
+  def fetch_one(sym: str) -> tuple[str, list[CandleBar] | None, Exception | None]:
+    try:
+      cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
+      fetch_start_utc = (
+          cached_last_ts + timedelta(minutes=1)
+          if cached_last_ts is not None
+          else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+      )
+      if fetch_start_utc > ts:
+        return sym, [], None
+      fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
+      if "symbol_token" in fetch_params:
+        raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=2)
+      elif "max_retries" in fetch_params:
+        raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=2)
+      else:
+        raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
+      valid = [
+          bar
+          for bar in raw_bars
+          if runner.validator.validate_bar(bar)[0]
+          and sym not in runner.validator.quarantined_symbols
+      ]
+      return sym, valid, None
+    except Exception as exc:
+      return sym, None, exc
+
+  fetched: dict[str, list[CandleBar]] = {}
+  if not candidates:
+    return fetched
+
+  with ThreadPoolExecutor(max_workers=min(3, len(candidates)), thread_name_prefix="alphatrade_candle") as pool:
+    futures = {pool.submit(fetch_one, sym): sym for sym in candidates}
+    for future in as_completed(futures):
+      sym = futures[future]
+      try:
+        _, bars, error = future.result()
+      except Exception as exc:
+        bars, error = None, exc
+      if error is not None:
+        cooldowns[sym] = ts + timedelta(seconds=90)
+        logger.warning("Candle fetch backed off for %s (using cache): %s", sym, error)
+        continue
+      if bars:
+        runner.candle_cache.update_bars(sym, bars)
+        existing_ts = {
+            r.timestamp_utc
+            for r in db.query(MarketCandleRecord)
+            .filter(
+                MarketCandleRecord.symbol == sym,
+                MarketCandleRecord.interval_minutes == 1,
+            )
+            .all()
+        }
+        for bar in bars:
+          if bar.timestamp_utc not in existing_ts:
+            db.add(MarketCandleRecord(
+                symbol=sym,
+                interval_minutes=1,
+                timestamp_utc=bar.timestamp_utc,
+                open=bar.open,
+                high=bar.high,
+                low=bar.low,
+                close=bar.close,
+                volume=bar.volume,
+                source="BROKER_API",
+            ))
+            existing_ts.add(bar.timestamp_utc)
+        fetched[sym] = bars
+  db.commit()
+  return fetched
 
 
 def run_intraday_equity_tick(
@@ -195,6 +288,9 @@ def run_intraday_equity_tick(
 
     nifty_strongly_bearish = is_nifty_bearish_for_tick(runner, custom_bars_by_symbol)
 
+    if custom_bars_by_symbol is None:
+      prefetch_incremental_bars(runner, db, list(target_symbols), ts, dt_ist)
+
     for sym in target_symbols:
       try:
         # 1. Ingest 1m candles with Live Incremental Caching
@@ -202,68 +298,51 @@ def run_intraday_equity_tick(
           bars = custom_bars_by_symbol[sym]
           valid_bars = [b for b in bars if runner.validator.validate_bar(b)[0]]
           runner.candle_cache.update_bars(sym, valid_bars)
-        else:
-          cooldowns = getattr(runner, "_symbol_fetch_cooldown_until", None)
-          if cooldowns is None:
-            cooldowns = {}
-            runner._symbol_fetch_cooldown_until = cooldowns
-          cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
-          in_cooldown = sym in cooldowns and ts < cooldowns[sym]
-          fresh_enough = cached_last_ts is not None and (ts - cached_last_ts) < timedelta(seconds=55)
-          if not in_cooldown and not fresh_enough:
-            fetch_start_utc = (
-                cached_last_ts + timedelta(minutes=1)
-                if cached_last_ts is not None
-                else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
-            )
-            if fetch_start_utc <= ts:
-              try:
-                raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
-                fetched_valid = [
-                    b
-                    for b in raw_bars
-                    if runner.validator.validate_bar(b)[0]
-                    and sym not in runner.validator.quarantined_symbols
-                ]
-                runner.candle_cache.update_bars(sym, fetched_valid)
-                if fetched_valid:
-                  existing_ts = {
-                      r.timestamp_utc
-                      for r in db.query(MarketCandleRecord)
-                      .filter(
-                          MarketCandleRecord.symbol == sym,
-                          MarketCandleRecord.interval_minutes == 1,
-                      )
-                      .all()
-                  }
-                  for b in fetched_valid:
-                    if b.timestamp_utc not in existing_ts:
-                      db.add(
-                          MarketCandleRecord(
-                              symbol=sym,
-                              interval_minutes=1,
-                              timestamp_utc=b.timestamp_utc,
-                              open=b.open,
-                              high=b.high,
-                              low=b.low,
-                              close=b.close,
-                              volume=b.volume,
-                              source="BROKER_API",
-                          )
-                      )
-                      existing_ts.add(b.timestamp_utc)
-              except Exception as fetch_exc:
-                cooldowns[sym] = ts + timedelta(seconds=90)
-                logger.warning("Candle fetch backed off for %s (using cache): %s", sym, fetch_exc)
 
         valid_bars = runner.candle_cache.get_bars(sym)
         if not valid_bars:
+          logger.warning("Symbol %s skipped: missing bars for this session.", sym)
           continue
 
         summary["symbols_evaluated"] += 1
         latest_bar = valid_bars[-1]
         prev_close = runner.prev_daily_closes.get(sym, valid_bars[0].open)
         lower_circuit, upper_circuit = runner.registry.compute_price_bands(sym, prev_close)
+
+        vwap = compute_session_vwap(valid_bars)
+        ema_9_series = compute_ema_series([bar.close for bar in valid_bars], 9)
+        ema_20_series = compute_ema_series([bar.close for bar in valid_bars], 20)
+        atr_series = compute_atr_series(valid_bars, 14)
+        orb_state = compute_opening_range(valid_bars, runner.config.strategy.opening_range_minutes)
+        existing_snapshot = db.query(IndicatorSnapshotRecord).filter(
+            IndicatorSnapshotRecord.symbol == sym,
+            IndicatorSnapshotRecord.timestamp_utc == latest_bar.timestamp_utc,
+        ).first()
+        if existing_snapshot is None:
+          db.add(IndicatorSnapshotRecord(
+              symbol=sym,
+              timestamp_utc=latest_bar.timestamp_utc,
+              vwap=vwap,
+              ema_9=ema_9_series[-1] if ema_9_series else None,
+              ema_20=ema_20_series[-1] if ema_20_series else None,
+              atr_14=atr_series[-1] if atr_series else None,
+              rvol=None,
+              orb_high=orb_state.orb_high if orb_state is not None and orb_state.is_complete else None,
+              orb_low=orb_state.orb_low if orb_state is not None and orb_state.is_complete else None,
+          ))
+          db.flush()
+          db.commit()
+
+        if orb_state is None or not orb_state.is_complete:
+          remaining = max(0, runner.config.strategy.opening_range_minutes - len(valid_bars))
+          logger.info(
+              "Symbol %s warmup skipped: %d ORB bars available, %d required.",
+              sym,
+              len(valid_bars),
+              runner.config.strategy.opening_range_minutes,
+          )
+          if remaining > 0:
+            logger.info("Symbol %s still has %d warmup bars remaining.", sym, remaining)
 
         # 3. Position Management on Latest 1m Bar (trailing stops / stop-loss)
         open_pos = ledger.get_open_position_by_symbol(sym)
@@ -364,7 +443,7 @@ def run_intraday_equity_tick(
 
         # 4. Opening Range Formation (09:15 - 09:30 IST)
         orb_state = compute_opening_range(valid_bars, runner.config.strategy.opening_range_minutes)
-        if not orb_state.is_complete:
+        if orb_state is None or not orb_state.is_complete:
           continue
 
         # 5. Breakout Signal & Entry Evaluation (09:30 to 14:30 IST)
@@ -424,6 +503,8 @@ def run_intraday_equity_tick(
                 regime_state=regime_state,
                 exclude_midday_chop=active_tier.exclude_midday_chop if active_tier is not None else None,
             )
+          else:
+            logger.info("Symbol %s signal skipped: relative-volume baseline unavailable.", sym)
 
           if sig_eval is not None and sig_eval.triggered and sig_eval.signal_id:
             # Check idempotency in DB
@@ -564,6 +645,13 @@ def run_intraday_equity_tick(
               else:
                 trade_sig.status = f"REJECTED_{risk_dec.reason_code}"
               db.commit()
+
+          elif sig_eval is not None:
+            logger.info(
+                "Symbol %s signal threshold not met: %s",
+                sym,
+                sig_eval.explanation,
+            )
 
           elif (
               runner.meta_ensemble is not None
