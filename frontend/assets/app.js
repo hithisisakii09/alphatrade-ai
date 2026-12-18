@@ -958,11 +958,22 @@ if (runnerData) {
       const avgLat = Number(telem.avg_latency_ms);
       const maxLat = Number(telem.max_latency_ms);
       const p95Lat = Number(telem.p95_latency_ms);
-      setElText('kpi-runner-latency', `${avgLat.toFixed(1)} ms`);
+      const avgBroker = Number(telem.avg_broker_fetch_ms ?? telem.broker_fetch_ms ?? 0);
+      const maxBroker = Number(telem.max_broker_fetch_ms ?? avgBroker);
+      const p95Broker = Number(telem.p95_broker_fetch_ms ?? avgBroker);
+      const avgCompute = Number(telem.avg_compute_ms ?? telem.compute_ms ?? 0);
+      const maxCompute = Number(telem.max_compute_ms ?? avgCompute);
+      const p95Compute = Number(telem.p95_compute_ms ?? avgCompute);
+      setElText('kpi-runner-latency', `Total ${avgLat.toFixed(1)} ms`);
       const budgetStatus = telem.budget_compliant
         ? '<span style="color:var(--green)">COMPLIANT</span>'
         : '<span style="color:var(--red)">EXCEEDED</span>';
-      setElHtml('sub-runner-latency-budget', `Avg ${avgLat.toFixed(1)} / Max ${maxLat.toFixed(1)} / p95 ${p95Lat.toFixed(1)} ms • Budget: &le; 500 ms (${budgetStatus})`);
+      setElHtml(
+        'sub-runner-latency-budget',
+        `Total Avg ${avgLat.toFixed(1)} / Max ${maxLat.toFixed(1)} / p95 ${p95Lat.toFixed(1)} ms<br>` +
+        `Broker Avg ${avgBroker.toFixed(1)} / Max ${maxBroker.toFixed(1)} / p95 ${p95Broker.toFixed(1)} ms<br>` +
+        `Compute Avg ${avgCompute.toFixed(1)} / Max ${maxCompute.toFixed(1)} / p95 ${p95Compute.toFixed(1)} ms • Internal &le; 500 ms (${budgetStatus})`
+      );
     } else {
       setElText('kpi-runner-latency', '—');
       setElText('sub-runner-latency-budget', 'No tick latency samples yet • SLA not evaluated');

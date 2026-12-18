@@ -402,12 +402,18 @@
       const vals = Array.isArray(latencies)
         ? latencies.map(v => (typeof v === 'object' && v !== null ? Number(v.latency_ms) : Number(v))).filter(Number.isFinite)
         : [];
+        const computeVals = Array.isArray(latencies)
+          ? latencies.map(v => (typeof v === 'object' && v !== null ? Number(v.compute_ms) : NaN)).filter(Number.isFinite)
+          : [];
+        const brokerVals = Array.isArray(latencies)
+          ? latencies.map(v => (typeof v === 'object' && v !== null ? Number(v.broker_fetch_ms) : NaN)).filter(Number.isFinite)
+          : [];
       if (vals.length === 0) {
         setElText('tick-latency-summary', 'No latency samples • SLA not evaluated');
         svg.safeContent = '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">No tick latency samples yet.</text>';
         return;
       }
-      const maxVal = Math.max(550, ...vals);
+      const maxVal = Math.max(550, ...vals, ...computeVals, ...brokerVals);
       const padLeft = 42, padRight = 18, padTop = 10, padBottom = 14;
       const chartW = Math.max(10, w - padLeft - padRight);
       const chartH = Math.max(10, h - padTop - padBottom);
@@ -418,14 +424,34 @@
         const y = padTop + chartH - (v / maxVal) * chartH;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       });
+      const computePts = computeVals.map((v, i) => {
+        const x = computeVals.length === 1 ? padLeft + chartW / 2 : padLeft + (i / (computeVals.length - 1)) * chartW;
+        const y = padTop + chartH - (v / maxVal) * chartH;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
+      const brokerPts = brokerVals.map((v, i) => {
+        const x = brokerVals.length === 1 ? padLeft + chartW / 2 : padLeft + (i / (brokerVals.length - 1)) * chartW;
+        const y = padTop + chartH - (v / maxVal) * chartH;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
       const latest = vals[vals.length - 1];
       const col = latest <= 500 ? '#0d9488' : '#dc2626';
-      setElText('tick-latency-summary', `Samples: ${vals.length} • Latest: ${latest.toFixed(1)} ms • Peak: ${Math.max(...vals).toFixed(1)} ms`);
+      const latestCompute = computeVals.length ? computeVals[computeVals.length - 1] : null;
+      const latestBroker = brokerVals.length ? brokerVals[brokerVals.length - 1] : null;
+      setElText(
+        'tick-latency-summary',
+        `Samples: ${vals.length} • Total latest: ${latest.toFixed(1)} ms` +
+        (latestCompute !== null ? ` • Compute: ${latestCompute.toFixed(1)} ms` : '') +
+        (latestBroker !== null ? ` • Broker: ${latestBroker.toFixed(1)} ms` : '') +
+        ` • Peak: ${Math.max(...vals).toFixed(1)} ms`
+      );
 
       svg.safeContent = `
         <line x1="${padLeft}" y1="${slaY.toFixed(1)}" x2="${padLeft + chartW}" y2="${slaY.toFixed(1)}" stroke="#dc2626" stroke-dasharray="4,4" stroke-width="1.2"/>
         <text x="${padLeft - 4}" y="${(slaY + 4).toFixed(1)}" text-anchor="end" fill="#dc2626" font-size="9">500ms</text>
         <polyline class="chart-draw-line" points="${pts.join(' ')}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        ${computePts.length ? `<polyline points="${computePts.join(' ')}" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="3,3"/>` : ''}
+        ${brokerPts.length ? `<polyline points="${brokerPts.join(' ')}" fill="none" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="2,3"/>` : ''}
       `;
     }
 

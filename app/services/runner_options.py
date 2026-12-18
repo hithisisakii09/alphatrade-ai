@@ -189,9 +189,20 @@ def run_options_tick(
     return {"status": "OPTIONS_NOT_CONFIGURED"}
   if runner.live_gateway is None:
     # Decouple live NIFTY candle ingestion from live-order gateway in PAPER mode
-    if not is_live_mode_authorized() and custom_nifty_bars is None and runner.provider is not None:
+    nifty_cooldown_until = getattr(runner, "_nifty_fetch_cooldown_until", None)
+    if (
+        not is_live_mode_authorized()
+        and custom_nifty_bars is None
+        and runner.provider is not None
+        and (nifty_cooldown_until is None or ts >= nifty_cooldown_until)
+    ):
       try:
-        start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+        cached_last_nifty = runner.candle_cache.get_last_timestamp("NIFTY")
+        start_utc = (
+            cached_last_nifty - timedelta(minutes=1)
+            if cached_last_nifty is not None
+            else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+        )
         fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
         if "symbol_token" in fetch_params:
           raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000", max_retries=2)
@@ -201,6 +212,15 @@ def run_options_tick(
           raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
         valid_nifty = [b for b in raw_nifty if runner.validator.validate_bar(b)[0]]
         if valid_nifty:
+          latest_nifty = max(b.timestamp_utc for b in valid_nifty)
+          lag_seconds = (ts - latest_nifty).total_seconds()
+          if lag_seconds > 120:
+            logger.warning(
+                "NIFTY candle lag warning: latest=%s, now=%s, lag=%.1fs",
+                latest_nifty.isoformat(),
+                ts.isoformat(),
+                lag_seconds,
+            )
           runner.candle_cache.update_bars("NIFTY", valid_nifty)
           with runner.SessionLocal() as db:
             existing_ts = {
@@ -228,7 +248,21 @@ def run_options_tick(
                 existing_ts.add(bar.timestamp_utc)
             db.commit()
       except Exception as exc:
-        logger.warning("Paper NIFTY candle fetch/persistence failed: %s", exc)
+        text = str(exc)
+        code = "AB1004/TooManyRequests" if "ab1004" in text.lower() else (
+            "HTTP 429" if "429" in text else (
+                "HTTP 401" if "401" in text else (
+                    "HTTP 403" if "403" in text else type(exc).__name__
+                )
+            )
+        )
+        logger.warning(
+            "Paper NIFTY candle fetch/persistence failed: symbol=NIFTY error=%s cooldown=%ss detail=%s",
+            code,
+            90,
+            text,
+        )
+        runner._nifty_fetch_cooldown_until = ts + timedelta(seconds=90)
     elif custom_nifty_bars:
       runner.candle_cache.update_bars("NIFTY", custom_nifty_bars)
 
