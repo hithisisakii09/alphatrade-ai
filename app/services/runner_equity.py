@@ -216,6 +216,30 @@ def build_snapshot_mark_prices(runner, db: Any, positions: list[PositionRecord])
   return mark_prices
 
 
+def _is_option_position_symbol(symbol: str) -> bool:
+  return len(symbol) > 3 and symbol[-2:] in ("CE", "PE") and symbol[-3].isdigit()
+
+
+def _refresh_open_equity_positions_before_eod(runner, ts: datetime, dt_ist: datetime) -> None:
+  with runner.SessionLocal() as db:
+    owner = db.query(UserRecord).filter(UserRecord.role == "OWNER").first()
+    owner_uid = int(owner.id) if owner is not None else None
+    position_query = db.query(PositionRecord).filter(PositionRecord.status == "OPEN")
+    if owner_uid is not None:
+      position_query = position_query.filter(PositionRecord.user_id == owner_uid)
+    own_positions = position_query.all()
+    if owner_uid is not None:
+      own_positions.extend(
+          db.query(PositionRecord)
+          .filter(PositionRecord.status == "OPEN", ("user_id", None))
+          .all()
+      )
+    open_positions = own_positions
+    symbols = sorted({p.symbol for p in open_positions if not _is_option_position_symbol(p.symbol)})
+    if symbols:
+      prefetch_incremental_bars(runner, db, symbols, ts, dt_ist)
+
+
 def run_intraday_equity_tick(
     runner,
     now_utc: datetime | None = None,
@@ -248,10 +272,15 @@ def run_intraday_equity_tick(
   # 15:00 IST Forced EOD Liquidation Check (keep tick telemetry & watchdog alive through 15:30 IST)
   eod_time = datetime.strptime(runner.config.strategy.liquidation_start_ist, "%H:%M").time()
   if ist_time >= eod_time:
+    if custom_bars_by_symbol is None and (is_live_mode_authorized() or has_provider_credentials(runner)):
+      _refresh_open_equity_positions_before_eod(runner, ts, dt_ist)
+    elif custom_bars_by_symbol is None:
+      logger.warning("EOD position mark refresh skipped: provider credentials are unavailable.")
     liq_res = runner.job_eod_liquidation(ts)
     elapsed_ms = round((timemod.perf_counter() - start_perf) * 1000.0, 2)
-    broker_fetch_ms = 0.0
-    compute_ms = elapsed_ms
+    broker_fetch_ms = float(getattr(runner, "_last_broker_fetch_ms", 0.0))
+    compute_ms = elapsed_ms - broker_fetch_ms
+    assert broker_fetch_ms + compute_ms <= elapsed_ms
     runner.total_ticks_executed += 1
     runner.recent_tick_latencies.append({
         "timestamp_ist": dt_ist.isoformat(),
@@ -271,6 +300,9 @@ def run_intraday_equity_tick(
         "session_date": session_date,
         "timestamp_ist": dt_ist.isoformat(),
         "latency_ms": elapsed_ms,
+        "total_tick_ms": elapsed_ms,
+        "broker_fetch_ms": broker_fetch_ms,
+        "compute_ms": compute_ms,
         "liquidation_result": liq_res,
     }
 
@@ -291,7 +323,11 @@ def run_intraday_equity_tick(
   }
 
   entry_cutoff = datetime.strptime(runner.config.strategy.entry_cutoff_ist, "%H:%M").time()
-  target_symbols = symbols or (list(custom_bars_by_symbol.keys()) if custom_bars_by_symbol else runner.symbols_universe)
+  target_symbols = list(
+      dict.fromkeys(
+          symbols or (list(custom_bars_by_symbol.keys()) if custom_bars_by_symbol else runner.symbols_universe)
+      )
+  )
   fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").strip().lower() in ("true", "1", "yes")
   if (
       is_live_mode_authorized()
@@ -313,11 +349,22 @@ def run_intraday_equity_tick(
   with runner.SessionLocal() as db:
     owner_rec = db.query(UserRecord).filter(UserRecord.role == "OWNER").first()
     owner_uid = int(owner_rec.id) if owner_rec is not None else None
-    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital, user_id=owner_uid)
+    ledger = PortfolioLedger(
+        db,
+        runner.risk_profile.reference_capital,
+        user_id=owner_uid,
+        include_legacy_positions=owner_uid is not None,
+    )
     broker = PaperBroker(
         db, ledger, runner.cost_engine, runner.risk_engine, notification_service=runner.notification_service
     )
     broker.recover_state_after_restart()
+    target_symbols = list(
+        dict.fromkeys([*target_symbols, *(position.symbol for position in ledger.get_open_positions())])
+    )
+    if owner_uid is None:
+      logger.error("Autonomous entries blocked: no active OWNER account is configured.")
+      summary["errors"].append({"error": "OWNER_USER_REQUIRED"})
 
     active_tier = runner.capital_router.get_active_tier(session_date)
     if active_tier is None:
@@ -605,15 +652,26 @@ def run_intraday_equity_tick(
                   signal_id=sig_eval.signal_id,
                   symbol=sym,
                   timestamp_utc=latest_bar.timestamp_utc,
-                  approved=risk_dec.approved,
-                  reason_code=risk_dec.reason_code,
-                  approved_quantity=risk_dec.approved_quantity,
+                  approved=risk_dec.approved and owner_uid is not None,
+                  reason_code=(
+                      "OWNER_USER_REQUIRED"
+                      if risk_dec.approved and owner_uid is None
+                      else risk_dec.reason_code
+                  ),
+                  approved_quantity=(
+                      0 if risk_dec.approved and owner_uid is None else risk_dec.approved_quantity
+                  ),
                   risk_budget_inr=risk_dec.risk_budget_inr,
                   cost_to_risk_ratio=risk_dec.cost_to_risk_ratio,
                   explanation=risk_dec.explanation,
               )
               db.add(risk_rec)
               db.flush()
+
+              if risk_dec.approved and owner_uid is None:
+                trade_sig.status = "REJECTED_OWNER_USER_REQUIRED"
+                db.commit()
+                continue
 
               if risk_dec.approved and risk_dec.approved_quantity >= 1:
                 trade_sig.status = "APPROVED"
@@ -888,15 +946,16 @@ def evaluate_meta_ensemble_for_symbol(
           "orb_high": str(getattr(orb_state, "orb_high", None) or ref_price),
       })
 
+    owner_missing = ledger.user_id is None and risk_dec.approved
     risk_rec = db.query(RiskDecisionRecord).filter_by(signal_id=signal_id).first()
     if risk_rec is None:
       db.add(RiskDecisionRecord(
           signal_id=signal_id,
           symbol=sym,
           timestamp_utc=latest_bar.timestamp_utc,
-          approved=risk_dec.approved,
-          reason_code=risk_dec.reason_code,
-          approved_quantity=risk_dec.approved_quantity,
+          approved=risk_dec.approved and not owner_missing,
+          reason_code="OWNER_USER_REQUIRED" if owner_missing else risk_dec.reason_code,
+          approved_quantity=0 if owner_missing else risk_dec.approved_quantity,
           initial_stop_price=risk_dec.initial_stop_price,
           trailing_activation_price=risk_dec.trailing_activation_price,
           risk_budget_inr=risk_dec.risk_budget_inr,
@@ -905,12 +964,16 @@ def evaluate_meta_ensemble_for_symbol(
           explanation=risk_dec.explanation,
       ))
     signal_rec.status = (
-        "APPROVED"
-        if risk_dec.approved and risk_dec.approved_quantity > 0
-        else f"REJECTED_{risk_dec.reason_code}"
+        "REJECTED_OWNER_USER_REQUIRED"
+        if owner_missing
+        else (
+            "APPROVED"
+            if risk_dec.approved and risk_dec.approved_quantity > 0
+            else f"REJECTED_{risk_dec.reason_code}"
+        )
     )
     db.flush()
-    if not risk_dec.approved or risk_dec.approved_quantity <= 0:
+    if owner_missing or not risk_dec.approved or risk_dec.approved_quantity <= 0:
       db.commit()
       continue
 

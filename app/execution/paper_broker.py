@@ -79,6 +79,7 @@ class PaperBroker:
       return existing, False
 
     order = OrderRecord(
+        user_id=self.ledger.user_id,
         order_id=f"ORD_{uuid.uuid4().hex[:12]}",
         idempotency_key=idempotency_key,
         signal_id=signal_id,
@@ -174,6 +175,7 @@ class PaperBroker:
         return None
 
     fill = FillRecord(
+        user_id=self.ledger.user_id,
         fill_id=f"FIL_{uuid.uuid4().hex[:12]}",
         order_id=order.order_id,
         symbol=order.symbol,
@@ -264,6 +266,7 @@ class PaperBroker:
     levels = self.risk_engine.compute_exit_levels(fill.fill_price, orb_low=orb_low)
     if pos is None:
       pos = PositionRecord(
+          user_id=self.ledger.user_id,
           position_id=f"POS_{uuid.uuid4().hex[:12]}",
           symbol=order.symbol,
           session_date=order.session_date,

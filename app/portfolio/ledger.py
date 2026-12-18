@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
+from typing import Any
 from app.core.database import Session
 from app.core.database import (
     FillRecord,
@@ -16,9 +17,16 @@ from app.core.money import round_paise, to_decimal
 class PortfolioLedger:
   """Maintains cash balance, positions, ledger entries, and reconciliation."""
 
-  def __init__(self, db: Session, starting_capital_inr: Decimal, user_id: int | None = None):
+  def __init__(
+      self,
+      db: Session,
+      starting_capital_inr: Decimal,
+      user_id: int | None = None,
+      include_legacy_positions: bool = False,
+  ):
     self.db = db
     self.user_id = user_id
+    self.include_legacy_positions = include_legacy_positions
     self.starting_capital_inr = round_paise(starting_capital_inr)
     self._cash_balance: Decimal | None = None
     self._open_positions_cache: dict[str, PositionRecord] | None = None
@@ -38,6 +46,16 @@ class PortfolioLedger:
     if self.user_id is not None:
       q = q.filter(PositionRecord.user_id == self.user_id)
     return q
+
+  def _position_records(self, *conditions: tuple[str, Any]) -> list[PositionRecord]:
+    records = self._position_query().filter(*conditions).all()
+    if self.include_legacy_positions and self.user_id is not None:
+      records.extend(
+          self.db.query(PositionRecord)
+          .filter(("user_id", None), *conditions)
+          .all()
+      )
+    return records
 
   def _ensure_initialized(self) -> None:
     first_entry = self._ledger_query().order_by(LedgerEntryRecord.id.asc()).first()
@@ -70,8 +88,10 @@ class PortfolioLedger:
 
   def _load_open_positions_cache(self) -> dict[str, PositionRecord]:
     if self._open_positions_cache is None:
-      open_list = self._position_query().filter(PositionRecord.status == "OPEN").all()
-      self._open_positions_cache = {p.symbol: p for p in open_list}
+      open_list = self._position_records(PositionRecord.status == "OPEN")
+      self._open_positions_cache = {}
+      for position in open_list:
+        self._open_positions_cache.setdefault(position.symbol, position)
     return self._open_positions_cache
 
   def get_open_positions(self) -> list[PositionRecord]:
@@ -100,13 +120,19 @@ class PortfolioLedger:
     total = sum((to_decimal(p.entry_price) * Decimal(p.quantity) for p in open_pos), Decimal("0.00"))
     return round_paise(total)
 
+  def get_open_position_entry_fees(self) -> Decimal:
+    return round_paise(
+        sum((to_decimal(p.entry_fees_inr) for p in self.get_open_positions()), Decimal("0.00"))
+    )
+
   def get_daily_realized_pnl(self, session_date: str) -> Decimal:
     if session_date in self._daily_realized_pnl:
       return self._daily_realized_pnl[session_date]
     closed_today = (
-        self._position_query()
-        .filter(PositionRecord.session_date == session_date, PositionRecord.status == "CLOSED")
-        .all()
+        self._position_records(
+            PositionRecord.session_date == session_date,
+            PositionRecord.status == "CLOSED",
+        )
     )
     val = round_paise(sum((to_decimal(p.realized_pnl_inr) for p in closed_today), Decimal("0.00")))
     self._daily_realized_pnl[session_date] = val
@@ -184,7 +210,7 @@ class PortfolioLedger:
     unrealized = self.get_daily_unrealized_pnl(mark_prices)
 
     if self._total_realized_pnl == Decimal("0.00"):
-      closed_all = self._position_query().filter(PositionRecord.status == "CLOSED").all()
+      closed_all = self._position_records(PositionRecord.status == "CLOSED")
       realized = round_paise(sum((to_decimal(p.realized_pnl_inr) for p in closed_all), Decimal("0.00")))
       self._total_realized_pnl = realized
     else:
@@ -200,10 +226,9 @@ class PortfolioLedger:
     else:
       total_fees = self._total_fees
 
-    open_pos = self.get_open_positions()
-    open_entry_fees = sum((to_decimal(p.entry_fees_inr) for p in open_pos), Decimal("0.00"))
-    open_market_val = round_paise(deployed + unrealized + open_entry_fees)
-    net_eq = round_paise(cash + open_market_val)
+    net_eq = self.calculate_net_equity(
+        cash, deployed, unrealized, self.get_open_position_entry_fees()
+    )
 
     snap = PortfolioSnapshotRecord(
         user_id=self.user_id,
@@ -219,3 +244,12 @@ class PortfolioLedger:
     self.db.add(snap)
     self.db.commit()
     return snap
+
+  @staticmethod
+  def calculate_net_equity(
+      cash: Decimal,
+      deployed: Decimal,
+      unrealized: Decimal,
+      open_entry_fees: Decimal = Decimal("0.00"),
+  ) -> Decimal:
+    return round_paise(cash + deployed + unrealized + open_entry_fees)

@@ -168,6 +168,16 @@ def get_tenant_user_id(request: Request) -> int | None:
   return None
 
 
+def get_portfolio_ledger_scope(db, tenant_user_id: int | None) -> tuple[int | None, bool]:
+  """Use a tenant's ledger, or the OWNER ledger plus unowned legacy positions."""
+  if tenant_user_id is not None:
+    return tenant_user_id, False
+  owner = db.query(UserRecord).filter(UserRecord.role == "OWNER").first()
+  if owner is None:
+    return None, False
+  return int(owner.id), True
+
+
 # ---------------------------------------------------------------------------
 # Core Singletons & Configuration
 # ---------------------------------------------------------------------------
