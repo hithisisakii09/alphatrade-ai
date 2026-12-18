@@ -174,6 +174,82 @@ def compute_nifty_rvol(nifty_bars: list[CandleBar]) -> float | None:
   return None
 
 
+def _session_nifty_bars(runner, session_date: str, hydrate: bool = False) -> list[CandleBar]:
+  cached = [
+      bar for bar in runner.candle_cache.get_bars("NIFTY")
+      if to_ist(bar.timestamp_utc).date().isoformat() == session_date
+  ]
+  if hydrate or not cached:
+    with runner.SessionLocal() as db:
+      rows = (
+          db.query(MarketCandleRecord)
+          .filter(
+              MarketCandleRecord.symbol == "NIFTY",
+              MarketCandleRecord.interval_minutes == 1,
+          )
+          .order_by(MarketCandleRecord.timestamp_utc.asc())
+          .all()
+      )
+    persisted: list[CandleBar] = []
+    for row in rows:
+      timestamp = row.timestamp_utc
+      if isinstance(timestamp, str):
+        timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+      if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+      if to_ist(timestamp).date().isoformat() != session_date:
+        continue
+      persisted.append(CandleBar(
+          symbol="NIFTY",
+          interval_minutes=1,
+          timestamp_utc=timestamp,
+          open=to_decimal(row.open),
+          high=to_decimal(row.high),
+          low=to_decimal(row.low),
+          close=to_decimal(row.close),
+          volume=int(row.volume or 0),
+          source=row.source or "BROKER_API",
+      ))
+    if persisted:
+      runner.candle_cache.update_bars("NIFTY", persisted)
+    cached = [
+        bar for bar in runner.candle_cache.get_bars("NIFTY")
+        if to_ist(bar.timestamp_utc).date().isoformat() == session_date
+    ]
+  return cached
+
+
+def _persist_nifty_bars(runner, bars: list[CandleBar]) -> None:
+  if not bars:
+    return
+  runner.candle_cache.update_bars("NIFTY", bars)
+  with runner.SessionLocal() as db:
+    existing_ts = {
+        row.timestamp_utc
+        for row in db.query(MarketCandleRecord)
+        .filter(
+            MarketCandleRecord.symbol == "NIFTY",
+            MarketCandleRecord.interval_minutes == 1,
+        )
+        .all()
+    }
+    for bar in bars:
+      if bar.timestamp_utc not in existing_ts:
+        db.add(MarketCandleRecord(
+            symbol="NIFTY",
+            interval_minutes=1,
+            timestamp_utc=bar.timestamp_utc,
+            open=bar.open,
+            high=bar.high,
+            low=bar.low,
+            close=bar.close,
+            volume=bar.volume,
+            source="BROKER_API",
+        ))
+        existing_ts.add(bar.timestamp_utc)
+    db.commit()
+
+
 def run_options_tick(
     runner,
     now_utc: datetime | None = None,
@@ -187,6 +263,11 @@ def run_options_tick(
 
   if runner.options_engine is None or runner.options_resolver is None:
     return {"status": "OPTIONS_NOT_CONFIGURED"}
+  nifty_bars = _session_nifty_bars(
+      runner,
+      session_date,
+      hydrate=not runner.options_engine.orb_formed,
+  )
   if runner.live_gateway is None:
     # Decouple live NIFTY candle ingestion from live-order gateway in PAPER mode
     nifty_cooldown_until = getattr(runner, "_nifty_fetch_cooldown_until", None)
@@ -197,7 +278,7 @@ def run_options_tick(
         and (nifty_cooldown_until is None or ts >= nifty_cooldown_until)
     ):
       try:
-        cached_last_nifty = runner.candle_cache.get_last_timestamp("NIFTY")
+        cached_last_nifty = nifty_bars[-1].timestamp_utc if nifty_bars else None
         start_utc = (
             cached_last_nifty - timedelta(minutes=1)
             if cached_last_nifty is not None
@@ -221,32 +302,8 @@ def run_options_tick(
                 ts.isoformat(),
                 lag_seconds,
             )
-          runner.candle_cache.update_bars("NIFTY", valid_nifty)
-          with runner.SessionLocal() as db:
-            existing_ts = {
-                r.timestamp_utc
-                for r in db.query(MarketCandleRecord)
-                .filter(
-                    MarketCandleRecord.symbol == "NIFTY",
-                    MarketCandleRecord.interval_minutes == 1,
-                )
-                .all()
-            }
-            for bar in valid_nifty:
-              if bar.timestamp_utc not in existing_ts:
-                db.add(MarketCandleRecord(
-                    symbol="NIFTY",
-                    interval_minutes=1,
-                    timestamp_utc=bar.timestamp_utc,
-                    open=bar.open,
-                    high=bar.high,
-                    low=bar.low,
-                    close=bar.close,
-                    volume=bar.volume,
-                    source="BROKER_API",
-                ))
-                existing_ts.add(bar.timestamp_utc)
-            db.commit()
+          _persist_nifty_bars(runner, valid_nifty)
+        nifty_bars = _session_nifty_bars(runner, session_date)
       except Exception as exc:
         text = str(exc)
         code = "AB1004/TooManyRequests" if "ab1004" in text.lower() else (
@@ -265,8 +322,8 @@ def run_options_tick(
         runner._nifty_fetch_cooldown_until = ts + timedelta(seconds=90)
     elif custom_nifty_bars:
       runner.candle_cache.update_bars("NIFTY", custom_nifty_bars)
+      nifty_bars = _session_nifty_bars(runner, session_date)
 
-    nifty_bars = runner.candle_cache.get_bars("NIFTY")
     if not nifty_bars:
       return {"status": "NO_NIFTY_DATA"}
 
@@ -427,14 +484,24 @@ def run_options_tick(
     return {"status": block_reason or "ENTRY_BLOCKED"}
 
   if custom_nifty_bars is not None:
-    nifty_bars = custom_nifty_bars
+    runner.candle_cache.update_bars("NIFTY", custom_nifty_bars)
+    nifty_bars = _session_nifty_bars(runner, session_date)
   else:
-    start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+    cached_last_nifty = nifty_bars[-1].timestamp_utc if nifty_bars else None
+    start_utc = (
+        cached_last_nifty - timedelta(minutes=1)
+        if cached_last_nifty is not None
+        else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+    )
     fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
     if "symbol_token" in fetch_params:
-      nifty_bars = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000")
+      raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000")
     else:
-      nifty_bars = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
+      raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
+    valid_nifty = [bar for bar in raw_nifty if runner.validator.validate_bar(bar)[0]]
+    if valid_nifty:
+      _persist_nifty_bars(runner, valid_nifty)
+    nifty_bars = _session_nifty_bars(runner, session_date)
 
   if not nifty_bars:
     return {"status": "NO_NIFTY_DATA"}

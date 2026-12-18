@@ -1812,9 +1812,12 @@ async function refreshGatewayAndReconciler(event) {
 
     if (reconRes) {
       const isUnavailable = reconRes.status === 'BROKER_UNAVAILABLE';
+      const isPaperLocalOnly = reconRes.reconciliation_mode === 'PAPER_LOCAL_ONLY';
       const statusEl = document.getElementById('recon-kpi-status');
       if (statusEl) {
-        if (reconRes.status === 'HEALTHY') {
+        if (isPaperLocalOnly && reconRes.status === 'HEALTHY') {
+          statusEl.safeContent = '<span class="pill ok">PAPER LOCAL ONLY ✓</span>';
+        } else if (reconRes.status === 'HEALTHY') {
           statusEl.safeContent = '<span class="pill ok">HEALTHY ✓</span>';
         } else if (isUnavailable) {
           statusEl.safeContent = '<span class="pill warn">BROKER UNAVAILABLE</span>';
@@ -1824,21 +1827,32 @@ async function refreshGatewayAndReconciler(event) {
       }
       const discCount = reconRes.discrepancies_count ?? (Array.isArray(reconRes.discrepancies) ? reconRes.discrepancies.length : 0);
       const auditId = reconRes.audit_id || (isUnavailable ? 'UNAVAILABLE' : 'N/A');
-      const brokerPosCount = reconRes.broker_positions_count ?? (isUnavailable ? '—' : 0);
-      setElText('recon-sub-audit-id', isUnavailable ? `Broker Offline • ${auditId}` : `${discCount} Discrepancies • ${auditId}`);
+      const brokerPosCount = isPaperLocalOnly || isUnavailable ? '—' : (reconRes.broker_positions_count ?? 0);
+      setElText(
+        'recon-sub-audit-id',
+        isPaperLocalOnly
+          ? `PAPER LOCAL ONLY • ${reconRes.reconciliation_status || reconRes.status}`
+          : (isUnavailable ? `Broker Offline • ${auditId}` : `${discCount} Discrepancies • ${auditId}`)
+      );
       setElText('recon-kpi-positions', `${reconRes.internal_positions_count ?? 0} / ${brokerPosCount}`);
 
       const marginVar = Number(reconRes.margin_discrepancy_inr || 0);
       const marginVarEl = document.getElementById('recon-kpi-margin-var');
       if (marginVarEl) {
-        marginVarEl.textContent = `₹${marginVar.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-        marginVarEl.style.color = isUnavailable ? 'var(--amber)' : (marginVar > 0 ? 'var(--amber)' : 'var(--green)');
+        marginVarEl.textContent = isPaperLocalOnly
+          ? '—'
+          : `₹${marginVar.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        marginVarEl.style.color = isUnavailable || isPaperLocalOnly
+          ? 'var(--amber)'
+          : (marginVar > 0 ? 'var(--amber)' : 'var(--green)');
       }
 
       const discContainer = document.getElementById('recon-discrepancies-container');
       if (discContainer) {
         if (isUnavailable) {
           discContainer.safeContent = `<p style="color:var(--amber); font-size:0.85rem; margin-top:0.5rem;">⚠ Broker reconciliation unavailable: ${escapeHtml(reconRes.error || 'External broker did not respond.')}</p>`;
+        } else if (isPaperLocalOnly && reconRes.status === 'HEALTHY') {
+          discContainer.safeContent = '<p style="color:var(--green); font-size:0.85rem; margin-top:0.5rem;">✓ Local PAPER ledger is reconciled; no external broker comparison is performed.</p>';
         } else if (!reconRes.discrepancies || reconRes.discrepancies.length === 0) {
           discContainer.safeContent = '<p style="color:var(--green); font-size:0.85rem; margin-top:0.5rem;">✓ 100% State Parity between Internal Ledger and External Broker.</p>';
         } else {

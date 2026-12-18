@@ -140,7 +140,7 @@ class AngelSmartAPIDataProvider:
     self.jwt_token = jwt_token or os.environ.get("ANGEL_JWT_TOKEN")
     self.feed_token: str | None = None
     self.refresh_token: str | None = None
-    self._rate_limiter = _RateLimiter(min_interval_sec=0.5)
+    self._rate_limiter = _RateLimiter(min_interval_sec=0.45)
     self._rate_limit_until: float = 0.0
     self._client = httpx.Client(timeout=8.0)
     self.cache_dir = os.path.join(
