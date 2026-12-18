@@ -30,6 +30,7 @@ from app.core.security import SecurityConfigError, decode_access_token
 from jwt import InvalidTokenError
 from app.core.execution_guard import is_live_mode_authorized
 from app.core.money import to_decimal, round_paise
+from app.core.universe import NANO_5K_SYMBOLS
 from app.data.models import CandleBar
 from app.data.option_chain import AngelOptionChainResolver
 from app.data.streaming import (
@@ -214,8 +215,10 @@ def initialize_runtime() -> None:
 
     _LIVE_1K_SYMBOLS = ["TATASTEEL", "NTPC", "POWERGRID", "WIPRO", "ITC", "TATAMOTORS"]
     _symbols_for_profile = (
-        _LIVE_1K_SYMBOLS
-        if _cfg.active_risk_profile in ("ASYMMETRIC_25PCT_MOMENTUM", "NANO_5K")
+        list(NANO_5K_SYMBOLS)
+        if _cfg.active_risk_profile == "NANO_5K"
+        else _LIVE_1K_SYMBOLS
+        if _cfg.active_risk_profile == "ASYMMETRIC_25PCT_MOMENTUM"
         else None
     )
 

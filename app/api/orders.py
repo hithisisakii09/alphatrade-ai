@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import logging
+import os
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.core.clock import format_ist_timestamp, format_utc_timestamp
@@ -12,7 +13,6 @@ from app.api.deps import (
     _options_resolver,
     _cfg,
     _daily_runner,
-    _paper_gw,
     _SessionLocal,
     _shadow_reconciler,
     _sor,
@@ -408,12 +408,65 @@ def get_execution_reconciliation_status_endpoint(request: Request):
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
     ledger = PortfolioLedger(session, prof.reference_capital, user_id=tenant_uid)
     internal_margin = round_paise(ledger.get_deployed_exposure() * Decimal("0.20"))
+    local_ledger_ok, local_ledger_status = ledger.reconcile()
 
-  _shadow_reconciler.gateway = (
-      _daily_runner.live_gateway
-      if is_live_mode_authorized() and _daily_runner.live_gateway
-      else _paper_gw
-  )
+  live_authorized = is_live_mode_authorized()
+  execution_mode = os.environ.get(
+      "ALPHATRADE_EXECUTION_MODE",
+      str(_cfg.execution_mode),
+  ).strip().upper()
+  is_paper_mode = execution_mode == "PAPER"
+  if not live_authorized and is_paper_mode:
+    discrepancies = [] if local_ledger_ok else [{
+        "type": "LOCAL_LEDGER",
+        "message": local_ledger_status,
+        "severity": "CRITICAL",
+    }]
+    return {
+        "status": "HEALTHY" if local_ledger_ok else "LOCAL_LEDGER_ERROR",
+        "reconciliation_status": "RECONCILED_OK" if local_ledger_ok else local_ledger_status,
+        "reconciliation_mode": "PAPER_LOCAL_ONLY",
+        "is_reconciled": local_ledger_ok,
+        "audit_id": "PAPER_LOCAL_ONLY",
+        "discrepancies_count": len(discrepancies),
+        "discrepancies": discrepancies,
+        "internal_positions_count": len(internal_pos_map),
+        "broker_positions_count": None,
+        "internal_margin_inr": str(internal_margin),
+        "broker_margin_inr": None,
+        "margin_discrepancy_inr": None,
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+  if not live_authorized:
+    return {
+        "status": "BROKER_UNAVAILABLE",
+        "is_reconciled": False,
+        "error": "Live mode is not authorized; reconciliation is unavailable.",
+        "audit_id": "UNAVAILABLE",
+        "discrepancies_count": 0,
+        "discrepancies": [],
+        "internal_positions_count": len(internal_pos_map),
+        "broker_positions_count": 0,
+        "margin_discrepancy_inr": "0.00",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+  if _daily_runner.live_gateway is None:
+    return {
+        "status": "BROKER_UNAVAILABLE",
+        "is_reconciled": False,
+        "error": "Live broker gateway is not configured; reconciliation is unavailable.",
+        "audit_id": "UNAVAILABLE",
+        "discrepancies_count": 0,
+        "discrepancies": [],
+        "internal_positions_count": len(internal_pos_map),
+        "broker_positions_count": 0,
+        "margin_discrepancy_inr": "0.00",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+  _shadow_reconciler.gateway = _daily_runner.live_gateway
   try:
     report = _shadow_reconciler.reconcile(
         explicit_internal_positions=internal_pos_map,

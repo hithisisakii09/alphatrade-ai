@@ -5,6 +5,8 @@ import pathlib
 import re
 import shutil
 import subprocess
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -18,21 +20,33 @@ import app.api.market as market_api
 import app.api.orders as orders_api
 import app.api.risk as risk_api
 from app.services.daily_runner import ScheduledDailyRunner
-from app.services.runner_equity import prefetch_incremental_bars
+from app.services.runner_equity import (
+    build_snapshot_mark_prices,
+    evaluate_meta_ensemble_for_symbol,
+    prefetch_incremental_bars,
+    run_intraday_equity_tick,
+)
 from app.strategy.options_momentum import NiftyOptionsMomentumEngine
 from app.core.security import create_access_token, hash_password
+from app.core.clock import ist_datetime
 from app.core.config import load_app_config
 from app.core.database import (
     IndicatorSnapshotRecord,
     LedgerEntryRecord,
     MarketCandleRecord,
+    OrderRecord,
     PortfolioSnapshotRecord,
     PositionRecord,
+    RiskDecisionRecord,
+    TradeSignalRecord,
     UserRecord,
     init_db,
 )
+from app.core.universe import NANO_5K_SYMBOLS
 from app.data.models import CandleBar
+from app.execution.paper_broker import PaperBroker
 from app.main import app
+from app.portfolio.ledger import PortfolioLedger
 
 
 def _setup_isolated_db(monkeypatch, tmp_path):
@@ -70,6 +84,8 @@ def test_reconciliation_broker_unavailable_includes_ui_fallback_fields(monkeypat
   broken_reconciler = MagicMock()
   broken_reconciler.reconcile.side_effect = RuntimeError("Angel One getPositions returned non-JSON response")
   monkeypatch.setattr(orders_api, "_shadow_reconciler", broken_reconciler)
+  monkeypatch.setattr(orders_api, "is_live_mode_authorized", lambda: True)
+  orders_api._daily_runner.live_gateway = MagicMock()
 
   token = create_access_token(user_id=owner_id, email="owner_recon@alphatrade.in", role="OWNER")
   client = TestClient(app)
@@ -529,11 +545,13 @@ def test_indicator_snapshot_persistence_during_intraday_tick(monkeypatch, tmp_pa
           volume=1000,
           source="BROKER_API",
       ))
+  runner._last_broker_fetch_ms = 1234.0
   result = runner.job_intraday_tick(
       now_utc=datetime(2026, 12, 18, 3, 29, tzinfo=timezone.utc),
       custom_bars_by_symbol={"TATASTEEL": bars},
   )
   assert result["status"] == "SUCCESS"
+  assert result["broker_fetch_ms"] == 0.0
   with runner.SessionLocal() as db:
       count = len(db.query(IndicatorSnapshotRecord).filter(
           IndicatorSnapshotRecord.symbol == "TATASTEEL"
@@ -618,7 +636,9 @@ def test_bel_instrument_master_token_and_warning_handling(monkeypatch, tmp_path,
       fetched = prefetch_incremental_bars(runner, db, ["BEL"], now, ist_now)
   assert "BEL" not in fetched
   assert "Candle fetch backed off for BEL" in caplog.text
-  assert "90" in caplog.text
+  assert "HTTP 429 / AB1004 TooManyRequests" in caplog.text
+  assert "cooldown=90s" in caplog.text
+  assert runner._symbol_fetch_cooldown_until["BEL"] == now + timedelta(seconds=90)
 
 
 def test_nifty_incremental_fetch_and_lag_warning(monkeypatch, tmp_path, caplog):
@@ -719,3 +739,337 @@ def test_tab3_no_stale_auth_copy():
   tab3_html = index_html[tab3_start:tab3_end if tab3_end >= 0 else len(index_html)]
   assert "Sign in to load" not in tab3_html
   assert "Sign in to view live data" not in tab3_html
+
+
+def test_nano_5k_universe_is_shared_by_runtime_and_runner(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_CAPITAL_PROFILE", "NANO_5K")
+  _setup_isolated_db(monkeypatch, tmp_path)
+  runner = deps._runtime["_daily_runner"]
+  assert tuple(runner.symbols_universe) == NANO_5K_SYMBOLS
+  assert deps._runtime["_symbols_for_profile"] == list(NANO_5K_SYMBOLS)
+  assert market_api.resolve_active_default_symbol() == NANO_5K_SYMBOLS[0]
+
+
+def test_snapshot_mark_prices_fall_back_to_persisted_close_then_entry(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'snapshot_marks.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  ts = datetime(2026, 12, 18, 3, 45, tzinfo=timezone.utc)
+  with runner.SessionLocal() as db:
+    db.add(MarketCandleRecord(
+        symbol="TATASTEEL",
+        interval_minutes=1,
+        timestamp_utc=ts,
+        open=Decimal("108"),
+        high=Decimal("112"),
+        low=Decimal("107"),
+        close=Decimal("110"),
+        volume=100,
+        source="BROKER_API",
+    ))
+    for symbol, entry in (("TATASTEEL", Decimal("100")), ("BEL", Decimal("200"))):
+      db.add(PositionRecord(
+          position_id=f"POS_{symbol}",
+          symbol=symbol,
+          session_date="2026-12-18",
+          status="OPEN",
+          quantity=2,
+          entry_price=entry,
+          initial_stop_price=entry - Decimal("5"),
+          current_stop_price=entry - Decimal("5"),
+          trailing_activation_price=entry + Decimal("5"),
+          highest_price_since_entry=entry,
+          trailing_drop_pct=Decimal("0.10"),
+          entry_fees_inr=Decimal("0.00"),
+          opened_at_utc=ts,
+      ))
+    db.commit()
+    ledger = PortfolioLedger(db, Decimal("5000"))
+    positions = ledger.get_open_positions()
+    marks = build_snapshot_mark_prices(runner, db, positions)
+    snapshot = ledger.take_snapshot(ts, mark_prices=marks)
+
+  assert marks == {"TATASTEEL": Decimal("110"), "BEL": Decimal("200")}
+  assert snapshot.unrealized_pnl_inr == Decimal("20.00")
+
+
+def test_prefetch_requests_are_sequential_and_wall_clock_is_reported(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'sequential_fetch.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+
+  class ProbeProvider:
+      provider_name = "ANGEL_SMARTAPI"
+
+      def __init__(self):
+        self.active = 0
+        self.max_active = 0
+        self.lock = threading.Lock()
+
+      def fetch_1m_candles(self, symbol, start_utc, end_utc):
+        with self.lock:
+          self.active += 1
+          self.max_active = max(self.max_active, self.active)
+        time.sleep(0.01)
+        with self.lock:
+          self.active -= 1
+        return [CandleBar(
+            symbol=symbol,
+            interval_minutes=1,
+            timestamp_utc=start_utc,
+            open=Decimal("100"),
+            high=Decimal("101"),
+            low=Decimal("99"),
+            close=Decimal("100"),
+            volume=100,
+            source="BROKER_API",
+        )]
+
+  provider = ProbeProvider()
+  runner.provider = provider
+  now = datetime(2026, 12, 18, 3, 45, tzinfo=timezone.utc)
+  ist_now = datetime(2026, 12, 18, 9, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+  with runner.SessionLocal() as db:
+    prefetch_incremental_bars(runner, db, ["BEL", "TATAMOTORS"], now, ist_now)
+
+  assert provider.max_active == 1
+  assert runner._last_broker_fetch_ms >= 20
+
+
+def test_tick_latency_uses_direct_compute_and_broker_wall_times(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'direct_latency.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+
+  class DelayedProvider:
+      provider_name = "TEST"
+
+      def fetch_1m_candles(self, symbol, start_utc, end_utc):
+        time.sleep(0.02)
+        bars = []
+        for minute in range(45):
+          bars.append(CandleBar(
+              symbol=symbol,
+              interval_minutes=1,
+              timestamp_utc=start_utc + timedelta(minutes=minute),
+              open=Decimal("100"),
+              high=Decimal("102"),
+              low=Decimal("99"),
+              close=Decimal("101"),
+              volume=1000,
+              source="BROKER_API",
+          ))
+        return bars
+
+  runner.provider = DelayedProvider()
+  runner.enable_options_runner = False
+  result = run_intraday_equity_tick(
+      runner,
+      now_utc=datetime(2026, 12, 18, 4, 30, tzinfo=timezone.utc),
+      symbols=["TATASTEEL"],
+  )
+
+  assert result["broker_fetch_ms"] >= 15
+  assert result["compute_ms"] > 0
+  assert result["broker_fetch_ms"] + result["compute_ms"] <= result["total_tick_ms"]
+  assert result["latency_budget_exceeded"] is (result["compute_ms"] > 500)
+
+
+def test_options_orb_hydrates_persisted_nifty_bars_after_restart(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'nifty_orb_hydration.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  resolver = SimpleNamespace(
+      get_nearest_expiry=lambda _symbol: "22DEC2026",
+      get_contract_by_symbol=lambda _symbol: None,
+  )
+  engine = NiftyOptionsMomentumEngine(resolver=resolver)
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+      options_engine=engine,
+      options_resolver=resolver,
+      enable_options_runner=True,
+  )
+  runner.live_gateway = None
+  now = datetime(2026, 12, 18, 4, 30, tzinfo=timezone.utc)
+  runner._nifty_fetch_cooldown_until = now + timedelta(minutes=5)
+  session_open = ist_datetime(2026, 12, 18, 9, 15)
+  with runner.SessionLocal() as db:
+    for minute in range(15):
+      db.add(MarketCandleRecord(
+          symbol="NIFTY",
+          interval_minutes=1,
+          timestamp_utc=session_open + timedelta(minutes=minute),
+          open=Decimal("25700"),
+          high=Decimal(25700 + minute),
+          low=Decimal(25600 - minute),
+          close=Decimal("25650"),
+          volume=1000,
+          source="BROKER_API",
+      ))
+    db.commit()
+
+  result = runner.job_options_tick(now_utc=now)
+
+  assert result["status"] == "ORB_READY_PAPER"
+  assert result["nifty_bars_count"] == 15
+  assert result["orb_high"] == "25714"
+  assert result["orb_low"] == "25586"
+
+
+def test_meta_ensemble_paper_entry_persists_signal_and_risk_records(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  _setup_isolated_db(monkeypatch, tmp_path)
+  deps._runtime["_daily_runner"].live_gateway = None
+  db_url = f"sqlite:///{tmp_path / 'ensemble_audit.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  decision = SimpleNamespace(
+      approved=True,
+      reason_code="APPROVED",
+      approved_quantity=2,
+      initial_stop_price=Decimal("98"),
+      trailing_activation_price=Decimal("105"),
+      risk_budget_inr=Decimal("100"),
+      estimated_roundtrip_cost_inr=Decimal("1"),
+      cost_to_risk_ratio=Decimal("0.01"),
+      explanation="Approved test entry.",
+  )
+  monkeypatch.setattr(runner.risk_engine, "evaluate_entry_signal", lambda **_kwargs: decision)
+  candidate = SimpleNamespace(
+      ensemble_order_id="ENS_TATASTEEL_AUDIT",
+      side="BUY",
+      reference_price=Decimal("100"),
+      stop_loss_price=Decimal("98"),
+      effective_conviction=Decimal("0.8"),
+      participating_strategies=["VWAP_REVERSION"],
+  )
+  runner.meta_ensemble = SimpleNamespace(
+      evaluate_ensemble=lambda *_args, **_kwargs: [candidate],
+  )
+  start = ist_datetime(2026, 12, 18, 9, 15)
+  bars = [
+      CandleBar(
+          symbol="TATASTEEL",
+          interval_minutes=1,
+          timestamp_utc=start + timedelta(minutes=minute),
+          open=Decimal("100"),
+          high=Decimal("102"),
+          low=Decimal("99"),
+          close=Decimal("101"),
+          volume=1000,
+          source="BROKER_API",
+      )
+      for minute in range(15)
+  ]
+  latest_bar = bars[-1]
+  summary = {"signals_generated": [], "orders_placed": [], "orders_filled": []}
+  with runner.SessionLocal() as db:
+    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital)
+    broker = PaperBroker(db, ledger, runner.cost_engine, runner.risk_engine)
+    evaluate_meta_ensemble_for_symbol(
+        runner,
+        db=db,
+        ledger=ledger,
+        broker=broker,
+        sym="TATASTEEL",
+        session_date="2026-12-18",
+        valid_bars=bars,
+        latest_bar=latest_bar,
+        orb_state=SimpleNamespace(orb_high=Decimal("102"), orb_low=Decimal("99")),
+        regime_state=None,
+        active_tier=SimpleNamespace(
+            enabled_strategies={"VWAP_REVERSION"},
+            max_fee_to_notional_pct=Decimal("0.05"),
+        ),
+        rvol=1.2,
+        latest_atr=Decimal("1"),
+        upper_circuit=None,
+        lower_circuit=None,
+        summary=summary,
+    )
+    signal = db.query(TradeSignalRecord).filter_by(signal_id=candidate.ensemble_order_id).first()
+    risk = db.query(RiskDecisionRecord).filter_by(signal_id=candidate.ensemble_order_id).first()
+    order = db.query(OrderRecord).filter_by(signal_id=candidate.ensemble_order_id).first()
+    position = db.query(PositionRecord).filter_by(symbol="TATASTEEL", status="OPEN").first()
+
+  assert signal is not None and signal.status == "EXECUTED"
+  assert risk is not None and risk.approved is True
+  assert order is not None
+  assert position is not None
+
+
+def test_paper_reconciliation_reports_local_only_without_mock_broker(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  SessionLocal = _setup_isolated_db(monkeypatch, tmp_path)
+  with SessionLocal() as db:
+    owner = UserRecord(
+        email="owner_local_recon@alphatrade.in",
+        password_hash=hash_password("Pass123!"),
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=datetime.now(timezone.utc),
+    )
+    db.add(owner)
+    db.commit()
+    owner_id = db.query(UserRecord).filter_by(email="owner_local_recon@alphatrade.in").first().id
+
+  reconciler = MagicMock()
+  monkeypatch.setattr(orders_api, "_shadow_reconciler", reconciler)
+  monkeypatch.setattr(orders_api, "is_live_mode_authorized", lambda: False)
+  orders_api._daily_runner.live_gateway = None
+  token = create_access_token(user_id=owner_id, email="owner_local_recon@alphatrade.in", role="OWNER")
+  response = TestClient(app).get(
+      "/execution/reconciliation/status",
+      headers={"Authorization": f"Bearer {token}"},
+  )
+
+  assert response.status_code == 200
+  data = response.json()
+  assert data["status"] == "HEALTHY"
+  assert data["reconciliation_status"] == "RECONCILED_OK"
+  assert data["reconciliation_mode"] == "PAPER_LOCAL_ONLY"
+  assert data["discrepancies_count"] == 0
+  assert data["broker_positions_count"] is None
+  assert data["margin_discrepancy_inr"] is None
+  reconciler.reconcile.assert_not_called()
+
+
+def test_unauthorized_live_reconciliation_never_falls_back_to_paper(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  SessionLocal = _setup_isolated_db(monkeypatch, tmp_path)
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "LIVE")
+  monkeypatch.setattr(orders_api, "is_live_mode_authorized", lambda: False)
+  orders_api._daily_runner.live_gateway = None
+  with SessionLocal() as db:
+    owner = UserRecord(
+        email="owner_unauthorized_recon@alphatrade.in",
+        password_hash=hash_password("Pass123!"),
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=datetime.now(timezone.utc),
+    )
+    db.add(owner)
+    db.commit()
+    owner_id = db.query(UserRecord).filter_by(email="owner_unauthorized_recon@alphatrade.in").first().id
+  reconciler = MagicMock()
+  monkeypatch.setattr(orders_api, "_shadow_reconciler", reconciler)
+  token = create_access_token(
+      user_id=owner_id,
+      email="owner_unauthorized_recon@alphatrade.in",
+      role="OWNER",
+  )
+
+  response = TestClient(app).get(
+      "/execution/reconciliation/status",
+      headers={"Authorization": f"Bearer {token}"},
+  )
+
+  assert response.status_code == 200
+  assert response.json()["status"] == "BROKER_UNAVAILABLE"
+  reconciler.reconcile.assert_not_called()

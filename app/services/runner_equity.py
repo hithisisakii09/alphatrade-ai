@@ -5,9 +5,7 @@ from decimal import Decimal
 import inspect
 import logging
 import os
-import threading
 import time as timemod
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from app.backtest.engine import EventDrivenBacktester
@@ -89,9 +87,7 @@ def skip_no_credentials(runner, session_date: str, dt_ist: datetime) -> dict[str
 
 
 def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_ist: datetime) -> dict[str, list[CandleBar]]:
-  """Fetch symbols in a bounded worker pool, isolated per symbol and persisted in the main DB session."""
-  fetch_elapsed_ms = 0.0
-  fetch_results_lock = threading.Lock()
+  """Fetch symbols sequentially, then validate and persist them in the main DB session."""
   candidates: list[str] = []
   cooldowns = getattr(runner, "_symbol_fetch_cooldown_until", None)
   if cooldowns is None:
@@ -107,8 +103,7 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
       continue
     candidates.append(sym)
 
-  def fetch_one(sym: str) -> tuple[str, list[CandleBar] | None, Exception | None]:
-    fetch_start = timemod.perf_counter()
+  def fetch_one(sym: str) -> tuple[list[CandleBar] | None, Exception | None]:
     try:
       cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
       fetch_start_utc = (
@@ -117,7 +112,7 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
           else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
       )
       if fetch_start_utc > ts:
-        return sym, [], None
+        return [], None
       fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
       if "symbol_token" in fetch_params:
         raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=2)
@@ -125,20 +120,9 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
         raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=2)
       else:
         raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
-      valid = [
-          bar
-          for bar in raw_bars
-          if runner.validator.validate_bar(bar)[0]
-          and sym not in runner.validator.quarantined_symbols
-      ]
-      return sym, valid, None
+      return raw_bars, None
     except Exception as exc:
-      return sym, None, exc
-    finally:
-      nonlocal fetch_elapsed_ms
-      elapsed = (timemod.perf_counter() - fetch_start) * 1000.0
-      with fetch_results_lock:
-        fetch_elapsed_ms += elapsed
+      return None, exc
 
   fetched: dict[str, list[CandleBar]] = {}
   if not candidates:
@@ -149,10 +133,12 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
     text = str(exc)
     code = ""
     lower = text.lower()
-    if "429" in text:
-      code = "HTTP 429 / TooManyRequests"
+    if "ab1004" in lower and "429" in text:
+      code = "HTTP 429 / AB1004 TooManyRequests"
     elif "ab1004" in lower:
-      code = "AB1004 / TooManyRequests"
+      code = "AB1004 TooManyRequests"
+    elif "429" in text:
+      code = "HTTP 429 TooManyRequests"
     elif "403" in text:
       code = "HTTP 403"
     elif "401" in text:
@@ -161,56 +147,73 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
       code = "HTTP/TCP timeout"
     return code or type(exc).__name__
 
-  with ThreadPoolExecutor(max_workers=min(2, len(candidates)), thread_name_prefix="alphatrade_candle") as pool:
-    futures = {}
-    for stagger_index, sym in enumerate(candidates):
-      if stagger_index:
-        timemod.sleep(0.15)
-      futures[pool.submit(fetch_one, sym)] = sym
-    for future in as_completed(futures):
-      sym = futures[future]
-      try:
-        _, bars, error = future.result()
-      except Exception as exc:
-        bars, error = None, exc
-      if error is not None:
-        cooldowns[sym] = ts + timedelta(seconds=90)
-        logger.warning(
-            "Candle fetch backed off for %s: %s; cooldown=%ss",
-            sym,
-            describe_fetch_error(error),
-            90,
-        )
-        continue
-      if bars:
-        runner.candle_cache.update_bars(sym, bars)
-        existing_ts = {
-            r.timestamp_utc
-            for r in db.query(MarketCandleRecord)
-            .filter(
-                MarketCandleRecord.symbol == sym,
-                MarketCandleRecord.interval_minutes == 1,
-            )
-            .all()
-        }
-        for bar in bars:
-          if bar.timestamp_utc not in existing_ts:
-            db.add(MarketCandleRecord(
-                symbol=sym,
-                interval_minutes=1,
-                timestamp_utc=bar.timestamp_utc,
-                open=bar.open,
-                high=bar.high,
-                low=bar.low,
-                close=bar.close,
-                volume=bar.volume,
-                source="BROKER_API",
-            ))
-            existing_ts.add(bar.timestamp_utc)
-        fetched[sym] = bars
+  fetch_started = timemod.perf_counter()
+  raw_results = {sym: fetch_one(sym) for sym in candidates}
+  runner._last_broker_fetch_ms = (timemod.perf_counter() - fetch_started) * 1000.0
+
+  for sym, (raw_bars, error) in raw_results.items():
+    if error is not None:
+      cooldowns[sym] = ts + timedelta(seconds=90)
+      logger.warning(
+          "Candle fetch backed off for %s: %s; cooldown=%ss",
+          sym,
+          describe_fetch_error(error),
+          90,
+      )
+      continue
+    valid_bars = [
+        bar
+        for bar in raw_bars or []
+        if runner.validator.validate_bar(bar)[0]
+        and sym not in runner.validator.quarantined_symbols
+    ]
+    if valid_bars:
+      runner.candle_cache.update_bars(sym, valid_bars)
+      existing_ts = {
+          r.timestamp_utc
+          for r in db.query(MarketCandleRecord)
+          .filter(
+              MarketCandleRecord.symbol == sym,
+              MarketCandleRecord.interval_minutes == 1,
+          )
+          .all()
+      }
+      for bar in valid_bars:
+        if bar.timestamp_utc not in existing_ts:
+          db.add(MarketCandleRecord(
+              symbol=sym,
+              interval_minutes=1,
+              timestamp_utc=bar.timestamp_utc,
+              open=bar.open,
+              high=bar.high,
+              low=bar.low,
+              close=bar.close,
+              volume=bar.volume,
+              source="BROKER_API",
+          ))
+          existing_ts.add(bar.timestamp_utc)
+      fetched[sym] = valid_bars
   db.commit()
-  runner._last_broker_fetch_ms = round(fetch_elapsed_ms, 2)
   return fetched
+
+
+def build_snapshot_mark_prices(runner, db: Any, positions: list[PositionRecord]) -> dict[str, Decimal]:
+  mark_prices: dict[str, Decimal] = {}
+  for position in positions:
+    price = runner.candle_cache.get_latest_price(position.symbol)
+    if price is None:
+      latest_candle = (
+          db.query(MarketCandleRecord)
+          .filter(
+              MarketCandleRecord.symbol == position.symbol,
+              MarketCandleRecord.interval_minutes == 1,
+          )
+          .order_by(MarketCandleRecord.timestamp_utc.desc())
+          .first()
+      )
+      price = latest_candle.close if latest_candle is not None else position.entry_price
+    mark_prices[position.symbol] = to_decimal(price)
+  return mark_prices
 
 
 def run_intraday_equity_tick(
@@ -220,6 +223,7 @@ def run_intraday_equity_tick(
     symbols: list[str] | None = None,
 ) -> dict[str, Any]:
   start_perf = timemod.perf_counter()
+  runner._last_broker_fetch_ms = 0.0
   ts = now_utc or datetime.now(timezone.utc)
   dt_ist = to_ist(ts)
   session_date = dt_ist.strftime("%Y-%m-%d")
@@ -332,6 +336,7 @@ def run_intraday_equity_tick(
     if custom_bars_by_symbol is None:
       prefetch_incremental_bars(runner, db, list(target_symbols), ts, dt_ist)
 
+    compute_started = timemod.perf_counter()
     for sym in target_symbols:
       try:
         # 1. Ingest 1m candles with Live Incremental Caching
@@ -714,6 +719,7 @@ def run_intraday_equity_tick(
                 orb_state=orb_state,
                 regime_state=regime_state,
                 active_tier=active_tier,
+                rvol=rvol,
                 latest_atr=None,
                 upper_circuit=upper_circuit,
                 lower_circuit=lower_circuit,
@@ -732,12 +738,9 @@ def run_intraday_equity_tick(
     summary["open_positions_count"] = len(ledger.get_open_positions())
 
     # Live Mark-to-Market valuation, cash balance & equity snapshot
-    mark_prices = {
-        sym: runner.candle_cache.get_latest_price(sym)
-        for sym in target_symbols
-        if runner.candle_cache.get_latest_price(sym) is not None
-    }
+    mark_prices = build_snapshot_mark_prices(runner, db, ledger.get_open_positions())
     snap = ledger.take_snapshot(ts, mark_prices=mark_prices)
+    compute_ms = (timemod.perf_counter() - compute_started) * 1000.0
     summary["live_cash_inr"] = str(snap.cash_balance_inr)
     summary["deployed_exposure_inr"] = str(snap.deployed_exposure_inr)
     summary["unrealized_pnl_inr"] = str(snap.unrealized_pnl_inr)
@@ -745,10 +748,9 @@ def run_intraday_equity_tick(
     summary["candle_cache_stats"] = runner.candle_cache.get_cache_stats()
 
     # Latency Telemetry Tracking
-    elapsed_ms = (timemod.perf_counter() - start_perf) * 1000.0
-    total_tick_ms = round(elapsed_ms, 2)
-    broker_fetch_ms = round(float(getattr(runner, "_last_broker_fetch_ms", 0.0)), 2)
-    compute_ms = round(max(0.0, elapsed_ms - broker_fetch_ms), 2)
+    total_tick_ms = (timemod.perf_counter() - start_perf) * 1000.0
+    broker_fetch_ms = float(getattr(runner, "_last_broker_fetch_ms", 0.0))
+    assert broker_fetch_ms + compute_ms <= total_tick_ms
     summary["latency_ms"] = total_tick_ms
     summary["total_tick_ms"] = total_tick_ms
     summary["broker_fetch_ms"] = broker_fetch_ms
@@ -806,6 +808,7 @@ def evaluate_meta_ensemble_for_symbol(
     orb_state: Any,
     regime_state: Any,
     active_tier: Any,
+    rvol: Decimal | float | None,
     latest_atr: Decimal | None,
     upper_circuit: Decimal | None,
     lower_circuit: Decimal | None,
@@ -853,7 +856,62 @@ def evaluate_meta_ensemble_for_symbol(
         bar_volume=latest_bar.volume,
         max_fee_to_notional_pct=active_tier.max_fee_to_notional_pct,
     )
+    signal_id = ens_ord.ensemble_order_id
+    signal_vwap = compute_session_vwap(valid_bars) or ref_price
+    signal_rvol = Decimal(str(rvol)) if rvol is not None else Decimal("0.0000")
+    signal_rec = db.query(TradeSignalRecord).filter_by(signal_id=signal_id).first()
+    if signal_rec is None:
+      signal_rec = TradeSignalRecord(
+          signal_id=signal_id,
+          symbol=sym,
+          session_date=session_date,
+          timestamp_utc=latest_bar.timestamp_utc,
+          direction="LONG",
+          signal_price=ref_price,
+          orb_high=getattr(orb_state, "orb_high", None) or ref_price,
+          orb_low=getattr(orb_state, "orb_low", None) or ref_price,
+          vwap=signal_vwap,
+          rvol=signal_rvol,
+          status="PROPOSED",
+          explanation=(
+              f"Meta-ensemble BUY; conviction={ens_ord.effective_conviction}; "
+              f"strategies={', '.join(parts) or 'unspecified'}; "
+              f"RVOL={'unavailable' if rvol is None else signal_rvol}."
+          ),
+      )
+      db.add(signal_rec)
+      db.flush()
+      summary["signals_generated"].append({
+          "signal_id": signal_id,
+          "symbol": sym,
+          "price": str(ref_price),
+          "orb_high": str(getattr(orb_state, "orb_high", None) or ref_price),
+      })
+
+    risk_rec = db.query(RiskDecisionRecord).filter_by(signal_id=signal_id).first()
+    if risk_rec is None:
+      db.add(RiskDecisionRecord(
+          signal_id=signal_id,
+          symbol=sym,
+          timestamp_utc=latest_bar.timestamp_utc,
+          approved=risk_dec.approved,
+          reason_code=risk_dec.reason_code,
+          approved_quantity=risk_dec.approved_quantity,
+          initial_stop_price=risk_dec.initial_stop_price,
+          trailing_activation_price=risk_dec.trailing_activation_price,
+          risk_budget_inr=risk_dec.risk_budget_inr,
+          estimated_roundtrip_cost_inr=risk_dec.estimated_roundtrip_cost_inr,
+          cost_to_risk_ratio=risk_dec.cost_to_risk_ratio,
+          explanation=risk_dec.explanation,
+      ))
+    signal_rec.status = (
+        "APPROVED"
+        if risk_dec.approved and risk_dec.approved_quantity > 0
+        else f"REJECTED_{risk_dec.reason_code}"
+    )
+    db.flush()
     if not risk_dec.approved or risk_dec.approved_quantity <= 0:
+      db.commit()
       continue
 
     idem_key = f"ENSEMBLE_{ens_ord.ensemble_order_id}"
@@ -893,6 +951,7 @@ def evaluate_meta_ensemble_for_symbol(
         lower_circuit=lower_circuit,
     )
     if fill:
+      signal_rec.status = "EXECUTED"
       summary["orders_filled"].append({
           "order_id": order.order_id,
           "fill_id": fill.fill_id,

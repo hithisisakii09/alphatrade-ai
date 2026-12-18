@@ -27,6 +27,7 @@ from app.core.execution_guard import (
     is_live_mode_authorized,
 )
 from app.core.money import round_paise, to_decimal
+from app.core.universe import NANO_5K_SYMBOLS
 from app.data.cache import LiveCandleCache
 from app.data.instruments import InstrumentRegistry
 from app.data.models import CandleBar
@@ -136,25 +137,14 @@ class ScheduledDailyRunner:
     self.capital_router = CapitalTierRouter(worm_logger=self.worm_logger)
     self._protective_slm_orders: dict[str, str] = {}
     self.validator = CandleIngestionValidator()
-    # NANO_5K profile targets low-price NSE stocks affordable with ₹5,000 capital.
-    # Stocks selected are typically priced below ₹300/share allowing 10–25 shares
-    # within the ₹4,000 max-deployed budget (80% of ₹5,000).
-    _NANO_5K_LOW_PRICE_SYMBOLS: list[str] = [
-        "TATASTEEL",   # ~₹140-180/share  → 22-28 shares at ₹4,000 budget
-        "NTPC",        # ~₹320-380/share  → 10-12 shares
-        "POWERGRID",   # ~₹290-320/share  → 12-13 shares
-        "BEL",         # ~₹280-310/share  → 12-14 shares (Nifty 50, highly liquid)
-        "WIPRO",       # ~₹260-300/share  → 13-15 shares
-        "ITC",         # ~₹440-470/share  → 8-9 shares
-    ]
     if symbols_universe is not None:
       self.symbols_universe = symbols_universe
     elif self.config.active_risk_profile == "NANO_5K":
-      self.symbols_universe = _NANO_5K_LOW_PRICE_SYMBOLS
+      self.symbols_universe = list(NANO_5K_SYMBOLS)
       logger.info(
           "NANO_5K profile active: restricting universe to %d low-price symbols: %s",
-          len(_NANO_5K_LOW_PRICE_SYMBOLS),
-          ", ".join(_NANO_5K_LOW_PRICE_SYMBOLS),
+          len(NANO_5K_SYMBOLS),
+          ", ".join(NANO_5K_SYMBOLS),
       )
     else:
       self.symbols_universe = [
