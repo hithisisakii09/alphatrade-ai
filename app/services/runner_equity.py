@@ -5,6 +5,7 @@ from decimal import Decimal
 import inspect
 import logging
 import os
+import threading
 import time as timemod
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
@@ -89,6 +90,8 @@ def skip_no_credentials(runner, session_date: str, dt_ist: datetime) -> dict[str
 
 def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_ist: datetime) -> dict[str, list[CandleBar]]:
   """Fetch symbols in a bounded worker pool, isolated per symbol and persisted in the main DB session."""
+  fetch_elapsed_ms = 0.0
+  fetch_results_lock = threading.Lock()
   candidates: list[str] = []
   cooldowns = getattr(runner, "_symbol_fetch_cooldown_until", None)
   if cooldowns is None:
@@ -105,6 +108,7 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
     candidates.append(sym)
 
   def fetch_one(sym: str) -> tuple[str, list[CandleBar] | None, Exception | None]:
+    fetch_start = timemod.perf_counter()
     try:
       cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
       fetch_start_utc = (
@@ -130,13 +134,39 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
       return sym, valid, None
     except Exception as exc:
       return sym, None, exc
+    finally:
+      nonlocal fetch_elapsed_ms
+      elapsed = (timemod.perf_counter() - fetch_start) * 1000.0
+      with fetch_results_lock:
+        fetch_elapsed_ms += elapsed
 
   fetched: dict[str, list[CandleBar]] = {}
   if not candidates:
+    runner._last_broker_fetch_ms = 0.0
     return fetched
 
-  with ThreadPoolExecutor(max_workers=min(3, len(candidates)), thread_name_prefix="alphatrade_candle") as pool:
-    futures = {pool.submit(fetch_one, sym): sym for sym in candidates}
+  def describe_fetch_error(exc: Exception) -> str:
+    text = str(exc)
+    code = ""
+    lower = text.lower()
+    if "429" in text:
+      code = "HTTP 429 / TooManyRequests"
+    elif "ab1004" in lower:
+      code = "AB1004 / TooManyRequests"
+    elif "403" in text:
+      code = "HTTP 403"
+    elif "401" in text:
+      code = "HTTP 401"
+    elif "timeout" in lower:
+      code = "HTTP/TCP timeout"
+    return code or type(exc).__name__
+
+  with ThreadPoolExecutor(max_workers=min(2, len(candidates)), thread_name_prefix="alphatrade_candle") as pool:
+    futures = {}
+    for stagger_index, sym in enumerate(candidates):
+      if stagger_index:
+        timemod.sleep(0.15)
+      futures[pool.submit(fetch_one, sym)] = sym
     for future in as_completed(futures):
       sym = futures[future]
       try:
@@ -145,7 +175,12 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
         bars, error = None, exc
       if error is not None:
         cooldowns[sym] = ts + timedelta(seconds=90)
-        logger.warning("Candle fetch backed off for %s (using cache): %s", sym, error)
+        logger.warning(
+            "Candle fetch backed off for %s: %s; cooldown=%ss",
+            sym,
+            describe_fetch_error(error),
+            90,
+        )
         continue
       if bars:
         runner.candle_cache.update_bars(sym, bars)
@@ -174,6 +209,7 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
             existing_ts.add(bar.timestamp_utc)
         fetched[sym] = bars
   db.commit()
+  runner._last_broker_fetch_ms = round(fetch_elapsed_ms, 2)
   return fetched
 
 
@@ -210,10 +246,15 @@ def run_intraday_equity_tick(
   if ist_time >= eod_time:
     liq_res = runner.job_eod_liquidation(ts)
     elapsed_ms = round((timemod.perf_counter() - start_perf) * 1000.0, 2)
+    broker_fetch_ms = 0.0
+    compute_ms = elapsed_ms
     runner.total_ticks_executed += 1
     runner.recent_tick_latencies.append({
         "timestamp_ist": dt_ist.isoformat(),
         "latency_ms": elapsed_ms,
+        "total_tick_ms": elapsed_ms,
+        "broker_fetch_ms": broker_fetch_ms,
+        "compute_ms": compute_ms,
         "symbols_evaluated": 0,
         "signals": 0,
         "orders": len(liq_res.get("positions_closed", [])) if isinstance(liq_res, dict) else 0,
@@ -705,13 +746,22 @@ def run_intraday_equity_tick(
 
     # Latency Telemetry Tracking
     elapsed_ms = (timemod.perf_counter() - start_perf) * 1000.0
-    summary["latency_ms"] = round(elapsed_ms, 2)
-    summary["latency_budget_exceeded"] = elapsed_ms > 500.0
+    total_tick_ms = round(elapsed_ms, 2)
+    broker_fetch_ms = round(float(getattr(runner, "_last_broker_fetch_ms", 0.0)), 2)
+    compute_ms = round(max(0.0, elapsed_ms - broker_fetch_ms), 2)
+    summary["latency_ms"] = total_tick_ms
+    summary["total_tick_ms"] = total_tick_ms
+    summary["broker_fetch_ms"] = broker_fetch_ms
+    summary["compute_ms"] = compute_ms
+    summary["latency_budget_exceeded"] = compute_ms > 500.0
 
     runner.total_ticks_executed += 1
     runner.recent_tick_latencies.append({
         "timestamp_ist": dt_ist.isoformat(),
-        "latency_ms": round(elapsed_ms, 2),
+        "latency_ms": total_tick_ms,
+        "total_tick_ms": total_tick_ms,
+        "broker_fetch_ms": broker_fetch_ms,
+        "compute_ms": compute_ms,
         "symbols_evaluated": summary["symbols_evaluated"],
         "signals": len(summary["signals_generated"]),
         "orders": len(summary["orders_placed"]),
@@ -719,10 +769,12 @@ def run_intraday_equity_tick(
     if len(runner.recent_tick_latencies) > 100:
       runner.recent_tick_latencies.pop(0)
 
-    if elapsed_ms > 500.0:
+    if compute_ms > 500.0:
       logger.warning(
-          "Intraday tick evaluation exceeded 500ms budget: %.2f ms (symbols: %d)",
-          elapsed_ms,
+          "Intraday tick compute exceeded 500ms internal SLA: compute=%.2f ms broker=%.2f ms total=%.2f ms (symbols: %d)",
+          compute_ms,
+          broker_fetch_ms,
+          total_tick_ms,
           summary["symbols_evaluated"],
       )
 

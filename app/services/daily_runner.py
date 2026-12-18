@@ -363,19 +363,40 @@ class ScheduledDailyRunner:
 
   def get_telemetry_summary(self) -> dict[str, Any]:
     """Returns rolling latency distribution and execution telemetry."""
-    latencies = [x["latency_ms"] for x in self.recent_tick_latencies]
-    avg_lat = round(sum(latencies) / len(latencies), 2) if latencies else None
-    max_lat = max(latencies) if latencies else None
-    p95_idx = int(len(latencies) * 0.95)
-    p95_lat = round(sorted(latencies)[p95_idx], 2) if latencies else None
+    def summarize(values: list[float]) -> tuple[float | None, float | None, float | None]:
+      if not values:
+        return None, None, None
+      ordered = sorted(values)
+      return (
+          round(sum(values) / len(values), 2),
+          round(max(values), 2),
+          round(ordered[min(len(values) - 1, int(len(values) * 0.95))], 2),
+      )
+    def field_values(field: str, fallback: str) -> list[float]:
+      return [float(s[field] if s.get(field) is not None else s.get(fallback, 0.0)) for s in self.recent_tick_latencies]
+    ta, tm, tp = summarize(field_values("total_tick_ms", "latency_ms"))
+    ba, bm, bp = summarize(field_values("broker_fetch_ms", "broker_fetch_ms"))
+    ca, cm, cp = summarize(field_values("compute_ms", "compute_ms"))
     return {
         "total_ticks_executed": self.total_ticks_executed,
-        "recent_ticks_tracked": len(latencies),
-        "avg_latency_ms": avg_lat,
-        "max_latency_ms": max_lat,
-        "p95_latency_ms": p95_lat,
+        "recent_ticks_tracked": len(self.recent_tick_latencies),
+        "total_tick_ms": ta,
+        "broker_fetch_ms": ba,
+        "compute_ms": ca,
+        "avg_total_tick_ms": ta,
+        "avg_broker_fetch_ms": ba,
+        "avg_compute_ms": ca,
+        "p95_total_tick_ms": tp,
+        "p95_broker_fetch_ms": bp,
+        "p95_compute_ms": cp,
+        "max_total_tick_ms": tm,
+        "max_broker_fetch_ms": bm,
+        "max_compute_ms": cm,
+        "avg_latency_ms": ta,
+        "max_latency_ms": tm,
+        "p95_latency_ms": tp,
         "latency_budget_ms": 500.0,
-        "budget_compliant": max_lat <= 500.0 if max_lat is not None else None,
+        "budget_compliant": cm <= 500.0 if cm is not None else None,
         "recent_latencies": self.recent_tick_latencies[-10:],
     }
 
@@ -771,8 +792,6 @@ class ScheduledDailyRunner:
 
   def _execute_pending_etf_action_locked(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
     return runner_etf.execute_pending_etf_action_locked(self, *args, **kwargs)
-
-
 
 if __name__ == "__main__":
   res = run_benchmark_simulation()

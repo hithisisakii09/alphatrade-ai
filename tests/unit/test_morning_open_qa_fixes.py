@@ -594,3 +594,128 @@ def test_per_symbol_error_isolation_keeps_other_symbols(monkeypatch, tmp_path):
       )
   assert "TATASTEEL" in fetched
   assert "BEL" not in fetched
+
+
+def test_bel_instrument_master_token_and_warning_handling(monkeypatch, tmp_path, caplog):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'bel_isolation.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+
+  class BelProvider:
+      provider_name = "ANGEL_SMARTAPI"
+      def fetch_1m_candles(self, symbol, start_utc, end_utc, **kwargs):
+          raise RuntimeError("HTTP 429 TooManyRequests AB1004")
+
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+  )
+  runner.provider = BelProvider()
+  now = datetime(2026, 12, 18, 3, 45, tzinfo=timezone.utc)
+  ist_now = datetime(2026, 12, 18, 9, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+  with runner.SessionLocal() as db:
+      fetched = prefetch_incremental_bars(runner, db, ["BEL"], now, ist_now)
+  assert "BEL" not in fetched
+  assert "Candle fetch backed off for BEL" in caplog.text
+  assert "90" in caplog.text
+
+
+def test_nifty_incremental_fetch_and_lag_warning(monkeypatch, tmp_path, caplog):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'nifty_incremental.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  resolver = SimpleNamespace(
+      get_nearest_expiry=lambda _symbol: "22DEC2026",
+      get_contract_by_symbol=lambda _symbol: None,
+  )
+  engine = NiftyOptionsMomentumEngine(resolver=resolver)
+
+  class NiftyProvider:
+      provider_name = "ANGEL_SMARTAPI"
+      def __init__(self):
+          self.requested_start = None
+      def fetch_1m_candles(self, symbol, start_utc, end_utc, symbol_token=None, max_retries=2):
+          self.requested_start = start_utc
+          ts = end_utc - timedelta(minutes=5)
+          return [CandleBar(
+              symbol="NIFTY",
+              interval_minutes=1,
+              timestamp_utc=ts,
+              open=Decimal("25700"),
+              high=Decimal("25750"),
+              low=Decimal("25680"),
+              close=Decimal("25720"),
+              volume=1000,
+              source="BROKER_API",
+          )]
+
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+      options_engine=engine,
+      options_resolver=resolver,
+      enable_options_runner=True,
+  )
+  provider = NiftyProvider()
+  runner.provider = provider
+  runner.live_gateway = None
+  now = datetime(2026, 12, 18, 4, 35, tzinfo=timezone.utc)
+  runner.candle_cache.update_bars("NIFTY", [CandleBar(
+      symbol="NIFTY",
+      interval_minutes=1,
+      timestamp_utc=now - timedelta(minutes=6),
+      open=Decimal("25700"),
+      high=Decimal("25750"),
+      low=Decimal("25680"),
+      close=Decimal("25720"),
+      volume=1000,
+      source="BROKER_API",
+  )])
+  result = runner.job_options_tick(now_utc=now)
+  assert provider.requested_start == (now - timedelta(minutes=7))
+  assert result["status"] in ("ORB_READY_PAPER", "ORB_FORMING", "NO_NIFTY_DATA")
+  assert "NIFTY candle lag warning" in caplog.text
+
+
+def test_split_tick_latency_fields_and_internal_sla(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'latency.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+  )
+  runner.recent_tick_latencies = [
+      {
+          "timestamp_ist": "2026-12-18T10:00:00+05:30",
+          "latency_ms": 2000.0,
+          "total_tick_ms": 2000.0,
+          "broker_fetch_ms": 1800.0,
+          "compute_ms": 200.0,
+      },
+      {
+          "timestamp_ist": "2026-12-18T10:01:00+05:30",
+          "latency_ms": 3000.0,
+          "total_tick_ms": 3000.0,
+          "broker_fetch_ms": 2200.0,
+          "compute_ms": 800.0,
+      },
+  ]
+  telemetry = runner.get_telemetry_summary()
+  assert telemetry["total_tick_ms"] == 2500.0
+  assert telemetry["broker_fetch_ms"] == 2000.0
+  assert telemetry["compute_ms"] == 500.0
+  assert telemetry["max_compute_ms"] == 800.0
+  assert telemetry["budget_compliant"] is False
+
+
+def test_tab3_no_stale_auth_copy():
+  index_html = pathlib.Path("frontend/index.html").read_text(encoding="utf-8")
+  tab3_start = index_html.find('<section id="view-orders"')
+  tab3_end = index_html.find('<section id="view-risk"', tab3_start)
+  tab3_html = index_html[tab3_start:tab3_end if tab3_end >= 0 else len(index_html)]
+  assert "Sign in to load" not in tab3_html
+  assert "Sign in to view live data" not in tab3_html

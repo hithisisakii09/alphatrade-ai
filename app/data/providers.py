@@ -11,6 +11,7 @@ import os
 import struct
 import threading
 import time
+import json
 from typing import Protocol
 import httpx
 
@@ -168,7 +169,21 @@ class AngelSmartAPIDataProvider:
     return
 
   def resolve_symbol_token(self, symbol: str) -> str | None:
-    return ANGEL_SYMBOL_TOKENS.get(symbol.upper())
+    name = symbol.upper()
+    try:
+      config_path = os.path.join(
+          os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+          "config",
+          "instruments.json",
+      )
+      with open(config_path, "r", encoding="utf-8") as handle:
+        instrument = (json.load(handle).get(name) or {})
+      token = instrument.get("token")
+      if token:
+        return str(token)
+    except Exception as exc:
+      logger.warning("Instrument master lookup failed for %s: %s", name, exc)
+    return ANGEL_SYMBOL_TOKENS.get(name)
 
   def login(self, password: str | None = None) -> str:
     """Authenticates via Angel One login API using clientcode, password/MPIN, and TOTP."""
