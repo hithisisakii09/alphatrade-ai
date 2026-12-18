@@ -19,6 +19,7 @@ from app.api.deps import (
     require_api_key,
     require_owner,
     get_tenant_user_id,
+    get_portfolio_ledger_scope,
     is_live_mode_authorized,
     round_paise,
     to_decimal,
@@ -114,16 +115,24 @@ def get_positions(request: Request):
 
 
 @router.post("/positions/{symbol}/exit", dependencies=[Depends(require_owner)])
-def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_ASAP"):
+def exit_position_by_symbol(
+    symbol: str,
+    request: Request,
+    reason: str = "AUTONOMOUS_MANUAL_EXIT_ASAP",
+):
   """Autonomously closes an open position at latest market price, immediately credits wallet margin, and allows cycling to the next trade."""
   sym_upper = symbol.strip().upper()
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   now_utc = datetime.now(timezone.utc)
   dt_ist = to_ist(now_utc)
   session_date = dt_ist.strftime("%Y-%m-%d")
+  tenant_uid = get_tenant_user_id(request)
 
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
+    ledger = PortfolioLedger(
+        db, prof.reference_capital, user_id=ledger_user_id, include_legacy_positions=include_legacy
+    )
     broker = PaperBroker(
         db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
     )
@@ -164,7 +173,10 @@ def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_A
       )
 
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
+    ledger = PortfolioLedger(
+        db, prof.reference_capital, user_id=ledger_user_id, include_legacy_positions=include_legacy
+    )
     broker = PaperBroker(
         db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
     )
@@ -205,16 +217,23 @@ def exit_position_by_symbol(symbol: str, reason: str = "AUTONOMOUS_MANUAL_EXIT_A
 
 
 @router.post("/positions/exit-all", dependencies=[Depends(require_owner)])
-def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
+def exit_all_positions(
+    request: Request,
+    reason: str = "AUTONOMOUS_EXIT_ALL_ASAP",
+):
   """Autonomously closes all open positions at market price to immediately free 100% of capital for new trades."""
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   now_utc = datetime.now(timezone.utc)
   dt_ist = to_ist(now_utc)
   session_date = dt_ist.strftime("%Y-%m-%d")
   results = []
+  tenant_uid = get_tenant_user_id(request)
 
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
+    ledger = PortfolioLedger(
+        db, prof.reference_capital, user_id=ledger_user_id, include_legacy_positions=include_legacy
+    )
     broker = PaperBroker(
         db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
     )
@@ -262,7 +281,10 @@ def exit_all_positions(reason: str = "AUTONOMOUS_EXIT_ALL_ASAP"):
     )
 
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
+    ledger = PortfolioLedger(
+        db, prof.reference_capital, user_id=ledger_user_id, include_legacy_positions=include_legacy
+    )
     broker = PaperBroker(
         db, ledger, _daily_runner.cost_engine, _daily_runner.risk_engine, notification_service=_daily_runner.notification_service
     )
@@ -313,11 +335,16 @@ def get_portfolio(request: Request):
       raise HTTPException(status_code=503, detail="Live broker balance unavailable.") from exc
 
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
+    ledger = PortfolioLedger(
+        db, prof.reference_capital, user_id=ledger_user_id, include_legacy_positions=include_legacy
+    )
     unrealized = ledger.get_daily_unrealized_pnl()
     cash_bal = ledger.get_cash_balance()
     deployed = ledger.get_deployed_exposure()
-    net_equity = cash_bal + deployed + unrealized
+    net_equity = PortfolioLedger.calculate_net_equity(
+        cash_bal, deployed, unrealized, ledger.get_open_position_entry_fees()
+    )
     reconciled, msg = ledger.reconcile()
 
     if rms is not None:

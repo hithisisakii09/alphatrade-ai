@@ -11,6 +11,7 @@ from app.api.deps import (
     _daily_runner,
     _SessionLocal,
     get_tenant_user_id,
+    get_portfolio_ledger_scope,
     to_decimal,
     IntradayMarginStressEngine,
     PortfolioLedger,
@@ -27,7 +28,10 @@ def get_risk_status(request: Request):
   tenant_uid = get_tenant_user_id(request)
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
+    ledger = PortfolioLedger(
+        db, prof.reference_capital, user_id=ledger_user_id, include_legacy_positions=include_legacy
+    )
     reconciled, msg = ledger.reconcile()
     active_tier = (
         _daily_runner.capital_router.get_active_tier()
@@ -60,11 +64,16 @@ def get_portfolio_var_endpoint(
   tenant_uid = get_tenant_user_id(request)
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital, user_id=tenant_uid)
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
+    ledger = PortfolioLedger(
+        db, prof.reference_capital, user_id=ledger_user_id, include_legacy_positions=include_legacy
+    )
     cash_bal = ledger.get_cash_balance()
     deployed = ledger.get_deployed_exposure()
     unrealized = ledger.get_daily_unrealized_pnl()
-    total_eq = cash_bal + deployed + unrealized
+    total_eq = PortfolioLedger.calculate_net_equity(
+        cash_bal, deployed, unrealized, ledger.get_open_position_entry_fees()
+    )
     holdings: dict[str, Decimal] = {}
 
     if symbols:
@@ -73,11 +82,7 @@ def get_portfolio_var_endpoint(
       for s in sym_list:
         holdings[s] = equal_weight
     else:
-      pq = db.query(PositionRecord).filter(PositionRecord.status == "OPEN")
-      if tenant_uid is not None:
-        pq = pq.filter(PositionRecord.user_id == tenant_uid)
-      open_positions = pq.all()
-      for p in open_positions:
+      for p in ledger.get_open_positions():
         notional = to_decimal(p.quantity) * to_decimal(p.entry_price)
         holdings[p.symbol] = holdings.get(p.symbol, Decimal("0")) + notional
 

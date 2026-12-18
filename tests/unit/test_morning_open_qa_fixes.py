@@ -190,6 +190,79 @@ def test_owner_sees_null_user_id_rows_while_user_is_scoped(monkeypatch, tmp_path
   assert r_user_risk.json()["open_positions_count"] == 0
 
 
+def test_snapshot_portfolio_and_var_share_owner_legacy_position_scope(monkeypatch, tmp_path):
+  SessionLocal = _setup_isolated_db(monkeypatch, tmp_path)
+  now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+  with SessionLocal() as db:
+    owner = UserRecord(
+        email="owner_snapshot_parity@alphatrade.in",
+        password_hash=hash_password("Pass123!"),
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=now,
+    )
+    db.add(owner)
+    db.flush()
+    owner_id = owner.id
+    ledger = PortfolioLedger(
+        db, Decimal("5000.00"), user_id=owner_id, include_legacy_positions=True
+    )
+    ledger.record_ledger_movement(
+        timestamp_utc=now,
+        entry_type="BUY_DEBIT",
+        amount_inr=Decimal("-100.00"),
+        symbol="TATAMOTORS",
+        reference_id="TEST_FILL",
+        description="Isolated snapshot parity test",
+    )
+    db.add(PositionRecord(
+        position_id="POS_LEGACY_PARITY",
+        symbol="TATAMOTORS",
+        session_date=now.date().isoformat(),
+        status="OPEN",
+        quantity=1,
+        entry_price=Decimal("100.00"),
+        initial_stop_price=Decimal("90.00"),
+        current_stop_price=Decimal("90.00"),
+        trailing_activation_price=Decimal("110.00"),
+        trailing_drop_pct=Decimal("0.0150"),
+        highest_price_since_entry=Decimal("100.00"),
+        entry_fees_inr=Decimal("0.00"),
+        exit_fees_inr=Decimal("0.00"),
+        realized_pnl_inr=Decimal("0.00"),
+        unrealized_pnl_inr=Decimal("0.00"),
+        opened_at_utc=now,
+        user_id=None,
+    ))
+    for index in range(20):
+      close = Decimal("100.00") + Decimal(index) / Decimal("10")
+      db.add(MarketCandleRecord(
+          symbol="TATAMOTORS",
+          interval_minutes=1,
+          timestamp_utc=now - timedelta(minutes=20 - index),
+          open=close,
+          high=close + Decimal("0.50"),
+          low=close - Decimal("0.50"),
+          close=close,
+          volume=1000,
+          source="TEST",
+      ))
+    db.commit()
+    snapshot = ledger.take_snapshot(now, mark_prices={"TATAMOTORS": Decimal("110.00")})
+    expected_equity = str(snapshot.net_equity_inr)
+
+  headers = {
+      "Authorization": f"Bearer {create_access_token(user_id=owner_id, email='owner_snapshot_parity@alphatrade.in', role='OWNER')}"
+  }
+  client = TestClient(app)
+  portfolio = client.get("/portfolio", headers=headers)
+  portfolio_var = client.get("/risk/var?lookback_bars=10", headers=headers)
+  assert portfolio.status_code == 200
+  assert portfolio_var.status_code == 200
+  assert portfolio.json()["net_equity_inr"] == expected_equity
+  assert portfolio_var.json()["total_equity_inr"] == expected_equity
+
+
 def test_frontend_latency_sparkline_and_shadow_audit_guards():
   app_js = pathlib.Path("frontend/assets/app.js").read_text(encoding="utf-8")
   charts_js = pathlib.Path("frontend/assets/charts.js").read_text(encoding="utf-8")
@@ -929,6 +1002,17 @@ def test_meta_ensemble_paper_entry_persists_signal_and_risk_records(monkeypatch,
   db_url = f"sqlite:///{tmp_path / 'ensemble_audit.db'}"
   cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
   runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  with runner.SessionLocal() as db:
+    owner = UserRecord(
+        email="owner_ensemble_audit@alphatrade.in",
+        password_hash=hash_password("Pass123!"),
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=datetime.now(timezone.utc),
+    )
+    db.add(owner)
+    db.commit()
+    owner_id = owner.id
   decision = SimpleNamespace(
       approved=True,
       reason_code="APPROVED",
@@ -970,7 +1054,7 @@ def test_meta_ensemble_paper_entry_persists_signal_and_risk_records(monkeypatch,
   latest_bar = bars[-1]
   summary = {"signals_generated": [], "orders_placed": [], "orders_filled": []}
   with runner.SessionLocal() as db:
-    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital)
+    ledger = PortfolioLedger(db, runner.risk_profile.reference_capital, user_id=owner_id)
     broker = PaperBroker(db, ledger, runner.cost_engine, runner.risk_engine)
     evaluate_meta_ensemble_for_symbol(
         runner,
@@ -1001,6 +1085,7 @@ def test_meta_ensemble_paper_entry_persists_signal_and_risk_records(monkeypatch,
   assert signal is not None and signal.status == "EXECUTED"
   assert risk is not None and risk.approved is True
   assert order is not None
+  assert order.user_id == owner_id
   assert position is not None
 
 

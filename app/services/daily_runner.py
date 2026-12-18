@@ -20,6 +20,7 @@ from app.core.database import (
     PositionRecord,
     RiskDecisionRecord,
     TradeSignalRecord,
+    UserRecord,
     init_db,
 )
 from app.core.execution_guard import (
@@ -501,7 +502,14 @@ class ScheduledDailyRunner:
   def _job_eod_liquidation_locked(self, ts: datetime, dt_ist: datetime, session_date: str) -> dict[str, Any]:
     closed: list[dict[str, str]] = []
     with self.SessionLocal() as db:
-      ledger = PortfolioLedger(db, self.risk_profile.reference_capital)
+      owner_rec = db.query(UserRecord).filter(UserRecord.role == "OWNER").first()
+      owner_uid = int(owner_rec.id) if owner_rec is not None else None
+      ledger = PortfolioLedger(
+          db,
+          self.risk_profile.reference_capital,
+          user_id=owner_uid,
+          include_legacy_positions=owner_uid is not None,
+      )
       broker = PaperBroker(
           db, ledger, self.cost_engine, self.risk_engine, notification_service=self.notification_service
       )

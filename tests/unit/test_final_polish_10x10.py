@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 from app.core.clock import ist_datetime
 from app.core.config import load_app_config
+from app.core.database import UserRecord
 from app.data.models import CandleBar
 from app.data.option_chain import OptionContract
 from app.services.daily_runner import ScheduledDailyRunner
@@ -157,6 +158,15 @@ def test_meta_ensemble_gating_respects_capital_tier_in_intraday_tick(monkeypatch
       symbols_universe=["RELIANCE"],
       meta_ensemble=mock_ens,
   )
+  with runner_growth.SessionLocal() as db:
+    db.add(UserRecord(
+        email="owner_ens_test@alphatrade.local",
+        password_hash="test-hash",
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=bars[-1].timestamp_utc,
+    ))
+    db.commit()
   res_growth = runner_growth._job_intraday_tick_locked(
       now_utc=bars[-1].timestamp_utc,
       custom_bars_by_symbol={"RELIANCE": bars},

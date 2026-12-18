@@ -1,13 +1,20 @@
 """Integration tests for ScheduledDailyRunner APScheduler jobs and runner API endpoint."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from fastapi.testclient import TestClient
 
 from app.core.clock import ist_datetime
-from app.core.database import MarketCandleRecord
+from app.core.database import (
+    FillRecord,
+    MarketCandleRecord,
+    OrderRecord,
+    PositionRecord,
+    UserRecord,
+)
 from app.main import app
 from app.services.daily_runner import ScheduledDailyRunner, generate_realistic_session_bars
+from app.data.models import CandleBar
 
 
 def test_scheduled_daily_runner_jobs_and_lifecycle():
@@ -93,6 +100,17 @@ def test_intraday_tick_breakout_execution_and_eod_liquidation(tmp_path=None):
   runner = ScheduledDailyRunner(database_url=test_db)
   # Ensure no live gateway in paper-mode integration test to prevent Angel One calls
   runner.live_gateway = None
+  with runner.SessionLocal() as db:
+    owner = UserRecord(
+        email="owner_runner_test@alphatrade.local",
+        password_hash="test-hash",
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=datetime.now(timezone.utc),
+    )
+    db.add(owner)
+    db.commit()
+    owner_id = owner.id
 
   # Live RVOL requires an actual prior-session same-time baseline.
   with runner.SessionLocal() as db:
@@ -127,6 +145,10 @@ def test_intraday_tick_breakout_execution_and_eod_liquidation(tmp_path=None):
   assert len(summary["orders_placed"]) == 1
   assert len(summary["orders_filled"]) == 1
   assert summary["open_positions_count"] == 1
+  with runner.SessionLocal() as db:
+    assert db.query(OrderRecord).filter(OrderRecord.side == "BUY").first().user_id == owner_id
+    assert db.query(FillRecord).filter(FillRecord.side == "BUY").first().user_id == owner_id
+    assert db.query(PositionRecord).filter(PositionRecord.status == "OPEN").first().user_id == owner_id
 
   # Test forced EOD liquidation window at 15:00 IST
   liq_time = ist_datetime(2026, 11, 10, 15, 0)
@@ -134,6 +156,84 @@ def test_intraday_tick_breakout_execution_and_eod_liquidation(tmp_path=None):
   assert liq_summary["status"] == "EOD_LIQUIDATION_WINDOW"
   assert len(liq_summary["liquidation_result"]["positions_closed"]) == 1
   assert liq_summary["liquidation_result"]["positions_closed"][0]["symbol"] == "RELIANCE"
+
+
+def test_open_position_outside_universe_is_refreshed_and_eod_liquidated(tmp_path):
+  test_db = f"sqlite:///{tmp_path / 'open_position_refresh.db'}"
+  runner = ScheduledDailyRunner(database_url=test_db, enable_intraday_poll=False)
+  runner.live_gateway = None
+  runner.symbols_universe = ["TATASTEEL"]
+  now_utc = ist_datetime(2026, 11, 10, 14, 59)
+  with runner.SessionLocal() as db:
+    owner = UserRecord(
+        email="owner_refresh_test@alphatrade.local",
+        password_hash="test-hash",
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=now_utc,
+    )
+    db.add(owner)
+    db.flush()
+    db.add(PositionRecord(
+        position_id="POS_LEGACY_OUTSIDE_UNIVERSE",
+        user_id=None,
+        symbol="TATAMOTORS",
+        session_date="2026-11-10",
+        status="OPEN",
+        quantity=1,
+        entry_price=Decimal("100.00"),
+        initial_stop_price=Decimal("90.00"),
+        current_stop_price=Decimal("90.00"),
+        trailing_activation_price=Decimal("110.00"),
+        trailing_activated=False,
+        highest_price_since_entry=Decimal("100.00"),
+        trailing_drop_pct=Decimal("0.0150"),
+        entry_fees_inr=Decimal("0.00"),
+        exit_fees_inr=Decimal("0.00"),
+        realized_pnl_inr=Decimal("0.00"),
+        unrealized_pnl_inr=Decimal("0.00"),
+        opened_at_utc=now_utc - timedelta(hours=1),
+    ))
+    db.commit()
+
+  class MarkProvider:
+      provider_name = "TEST"
+
+      def __init__(self):
+        self.fetched_symbols = []
+
+      def fetch_1m_candles(self, symbol, start_utc, end_utc, max_retries=0):
+        self.fetched_symbols.append(symbol)
+        stamp = end_utc.replace(second=0, microsecond=0)
+        close = Decimal("105.00") if stamp.hour == 9 and stamp.minute == 30 else Decimal("100.00")
+        return [CandleBar(
+            symbol=symbol,
+            interval_minutes=1,
+            timestamp_utc=stamp,
+            open=close,
+            high=close + Decimal("0.50"),
+            low=close - Decimal("0.50"),
+            close=close,
+            volume=1000,
+            source="TEST",
+        )]
+
+  provider = MarkProvider()
+  runner.provider = provider
+  tick = runner.job_intraday_tick(now_utc=now_utc)
+  assert tick["status"] == "SUCCESS"
+  assert "TATAMOTORS" in provider.fetched_symbols
+  assert runner.candle_cache.get_latest_price("TATAMOTORS") == Decimal("100.00")
+
+  eod_time = ist_datetime(2026, 11, 10, 15, 0)
+  eod = runner.job_intraday_tick(now_utc=eod_time)
+  assert eod["status"] == "EOD_LIQUIDATION_WINDOW"
+  assert provider.fetched_symbols.count("TATAMOTORS") == 2
+  assert runner.candle_cache.get_latest_price("TATAMOTORS") == Decimal("105.00")
+  assert eod["liquidation_result"]["positions_closed"][0]["symbol"] == "TATAMOTORS"
+  with runner.SessionLocal() as db:
+    position = db.query(PositionRecord).filter_by(position_id="POS_LEGACY_OUTSIDE_UNIVERSE").first()
+    assert position.status == "CLOSED"
 
 
 def test_tick_latency_profiling_and_telemetry_summary(tmp_path=None):
