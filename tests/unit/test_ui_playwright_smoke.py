@@ -31,21 +31,21 @@ def _seed_smoke_db(db_url: str) -> None:
   _, SessionLocal = init_db(db_url)
   now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
   with SessionLocal() as db:
-    base_px = Decimal("1250.00")
-    for i in range(50):
-      ts = now - timedelta(minutes=50 - i)
-      px = base_px + Decimal(str((i % 7) - 3))
-      db.add(
-          MarketCandleRecord(
-              symbol="RELIANCE",
-              timestamp_utc=ts,
-              open=px - Decimal("1"),
-              high=px + Decimal("2"),
-              low=px - Decimal("2"),
-              close=px,
-              volume=1500 + i * 25,
-          )
-      )
+    for symbol, base_px in (("RELIANCE", Decimal("1250.00")), ("TATASTEEL", Decimal("162.50"))):
+      for i in range(50):
+        ts = now - timedelta(minutes=50 - i)
+        px = base_px + Decimal(str((i % 7) - 3))
+        db.add(
+            MarketCandleRecord(
+                symbol=symbol,
+                timestamp_utc=ts,
+                open=px - Decimal("1"),
+                high=px + Decimal("2"),
+                low=px - Decimal("2"),
+                close=px,
+                volume=1500 + i * 25,
+            )
+        )
     for i in range(3):
       db.add(
           PortfolioSnapshotRecord(

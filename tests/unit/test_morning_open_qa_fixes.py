@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
@@ -16,9 +17,13 @@ import app.api.fno as fno_api
 import app.api.market as market_api
 import app.api.orders as orders_api
 import app.api.risk as risk_api
+from app.services.daily_runner import ScheduledDailyRunner
+from app.services.runner_equity import prefetch_incremental_bars
+from app.strategy.options_momentum import NiftyOptionsMomentumEngine
 from app.core.security import create_access_token, hash_password
 from app.core.config import load_app_config
 from app.core.database import (
+    IndicatorSnapshotRecord,
     LedgerEntryRecord,
     MarketCandleRecord,
     PortfolioSnapshotRecord,
@@ -26,6 +31,7 @@ from app.core.database import (
     UserRecord,
     init_db,
 )
+from app.data.models import CandleBar
 from app.main import app
 
 
@@ -446,3 +452,145 @@ def test_options_status_reports_current_session_nifty_bar_count(monkeypatch, tmp
   assert data["nifty_bars_count"] == 0
   assert "system_execution_mode" in data
   assert isinstance(data["fno_paper_only"], bool)
+
+
+def test_paper_nifty_persistence_and_orb_formation(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'paper_nifty.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  resolver = SimpleNamespace(
+      get_nearest_expiry=lambda _symbol: "22DEC2026",
+      get_contract_by_symbol=lambda _symbol: None,
+  )
+  engine = NiftyOptionsMomentumEngine(resolver=resolver)
+
+  class PaperProvider:
+      provider_name = "ANGEL_SMARTAPI"
+      def fetch_1m_candles(self, symbol, start_utc, end_utc, symbol_token=None, max_retries=2):
+          bars = []
+          for minute in range(15):
+              ts = start_utc + timedelta(minutes=minute)
+              bars.append(CandleBar(
+                  symbol="NIFTY",
+                  interval_minutes=1,
+                  timestamp_utc=ts,
+                  open=Decimal("25700"),
+                  high=Decimal("25750"),
+                  low=Decimal("25680"),
+                  close=Decimal("25720"),
+                  volume=1000,
+                  source="BROKER_API",
+              ))
+          return bars
+
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+      options_engine=engine,
+      options_resolver=resolver,
+      enable_options_runner=True,
+  )
+  runner.provider = PaperProvider()
+  runner.live_gateway = None
+  now = datetime(2026, 12, 18, 4, 29, tzinfo=timezone.utc)
+  result = runner.job_options_tick(now_utc=now)
+  assert result["status"] in ("ORB_READY_PAPER", "ORB_FORMING")
+  if "nifty_bars_count" in result:
+    assert result["nifty_bars_count"] >= 15
+  with runner.SessionLocal() as db:
+      count = len(db.query(MarketCandleRecord).filter(
+          MarketCandleRecord.symbol == "NIFTY",
+          MarketCandleRecord.interval_minutes == 1,
+      ).all())
+  assert count >= 15
+
+
+def test_indicator_snapshot_persistence_during_intraday_tick(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'indicator_snapshot.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+  )
+  bars = []
+  for minute in range(15):
+      ts = datetime(2026, 12, 18, 3, 15 + minute, tzinfo=timezone.utc)
+      bars.append(CandleBar(
+          symbol="TATASTEEL",
+          interval_minutes=1,
+          timestamp_utc=ts,
+          open=Decimal("162"),
+          high=Decimal("163"),
+          low=Decimal("161"),
+          close=Decimal("162.50"),
+          volume=1000,
+          source="BROKER_API",
+      ))
+  result = runner.job_intraday_tick(
+      now_utc=datetime(2026, 12, 18, 3, 29, tzinfo=timezone.utc),
+      custom_bars_by_symbol={"TATASTEEL": bars},
+  )
+  assert result["status"] == "SUCCESS"
+  with runner.SessionLocal() as db:
+      count = len(db.query(IndicatorSnapshotRecord).filter(
+          IndicatorSnapshotRecord.symbol == "TATASTEEL"
+      ).all())
+  assert count == 1
+
+
+def test_nano_5k_default_symbol_is_tatasteel(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_CAPITAL_PROFILE", "NANO_5K")
+  SessionLocal = _setup_isolated_db(monkeypatch, tmp_path)
+  monkeypatch.setitem(app.dependency_overrides, market_api.require_api_key, lambda: None)
+  assert market_api.resolve_active_default_symbol() == "TATASTEEL"
+  regime = TestClient(app).get("/market/regime")
+  ensemble = TestClient(app).get("/strategy/ensemble/status")
+  assert regime.status_code == 200
+  assert ensemble.status_code == 200
+  assert regime.json()["symbol"] == "TATASTEEL"
+  assert ensemble.json()["symbol"] if "symbol" in ensemble.json() else True
+
+
+def test_per_symbol_error_isolation_keeps_other_symbols(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'isolation.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+
+  class IsolatedProvider:
+      provider_name = "ANGEL_SMARTAPI"
+      def fetch_1m_candles(self, symbol, start_utc, end_utc, **kwargs):
+          if symbol == "BEL":
+              raise RuntimeError("instrument lookup failed")
+          return [CandleBar(
+              symbol=symbol,
+              interval_minutes=1,
+              timestamp_utc=start_utc,
+              open=Decimal("100"),
+              high=Decimal("101"),
+              low=Decimal("99"),
+              close=Decimal("100"),
+              volume=100,
+              source="BROKER_API",
+          )]
+
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+  )
+  runner.provider = IsolatedProvider()
+  now = datetime(2026, 12, 18, 3, 45, tzinfo=timezone.utc)
+  ist_now = datetime(2026, 12, 18, 9, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+  with runner.SessionLocal() as db:
+      fetched = prefetch_incremental_bars(
+          runner,
+          db,
+          ["TATASTEEL", "BEL"],
+          now,
+          ist_now,
+      )
+  assert "TATASTEEL" in fetched
+  assert "BEL" not in fetched

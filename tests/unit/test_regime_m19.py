@@ -100,7 +100,7 @@ def test_insufficient_bars_returns_neutral_fallback():
         f"Expected NEUTRAL fallback, got {state.regime.value}"
     )
     assert state.confidence < 0.5, "Confidence should be low for untrained model"
-    print(f"[PASS] Insufficient bars → NEUTRAL (confidence={state.confidence:.3f})")
+    print(f"[PASS] Insufficient bars -> NEUTRAL (confidence={state.confidence:.3f})")
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +241,7 @@ def test_api_regime_endpoint():
     assert body["data_status"] == "NO_DATA"
     assert sum(dist.values()) == 0.0
 
-    print(f"[PASS] API /market/regime → {body['regime']} (confidence={body['confidence']})")
+    print(f"[PASS] API /market/regime -> {body['regime']} (confidence={body['confidence']})")
 
 
 # ---------------------------------------------------------------------------

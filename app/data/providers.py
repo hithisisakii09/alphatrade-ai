@@ -91,6 +91,7 @@ ANGEL_SYMBOL_TOKENS: dict[str, str] = {
     "ASIANPAINT": "236",
     "ULTRACEMCO": "11532",
     "BEL": "383",
+    "NIFTY": "99926000",
 }
 
 
@@ -140,7 +141,7 @@ class AngelSmartAPIDataProvider:
     self.refresh_token: str | None = None
     self._rate_limiter = _RateLimiter(min_interval_sec=0.5)
     self._rate_limit_until: float = 0.0
-    self._client = httpx.Client(timeout=15.0)
+    self._client = httpx.Client(timeout=8.0)
     self.cache_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         ".cache",
@@ -148,7 +149,7 @@ class AngelSmartAPIDataProvider:
 
   def _get_client(self) -> httpx.Client:
     if not hasattr(self, "_client") or self._client is None or self._client.is_closed:
-      self._client = httpx.Client(timeout=15.0)
+      self._client = httpx.Client(timeout=8.0)
     return self._client
 
   def close(self) -> None:
@@ -247,7 +248,7 @@ class AngelSmartAPIDataProvider:
       start_utc: datetime,
       end_utc: datetime,
       symbol_token: str | None = None,
-      max_retries: int = 3,
+      max_retries: int = 2,
   ) -> list[CandleBar]:
     """Fetches 1-minute historical candles from Angel One getCandleData."""
     assert_safe_execution_mode()

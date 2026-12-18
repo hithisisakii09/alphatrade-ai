@@ -26,6 +26,17 @@ from app.api.deps import (
 router = APIRouter(tags=["Market"])
 
 
+def resolve_active_default_symbol(session=None) -> str:
+  runner = _runtime.get("_daily_runner")
+  universe = getattr(runner, "symbols_universe", None) if runner is not None else None
+  if universe:
+    return str(universe[0]).upper()
+  profile = str(getattr(_cfg, "active_risk_profile", "")).upper()
+  if profile == "NANO_5K":
+    return "TATASTEEL"
+  return "RELIANCE"
+
+
 @router.get("/health")
 def get_health():
   runner = _runtime.get("_daily_runner")
@@ -113,7 +124,8 @@ def get_strategy_status():
 
 
 @router.get("/strategy/ensemble/status", dependencies=[Depends(require_api_key)])
-def get_strategy_ensemble_status(symbol: str = "RELIANCE"):
+def get_strategy_ensemble_status(symbol: str | None = None):
+  symbol = (symbol or resolve_active_default_symbol()).upper()
   with _SessionLocal() as session:
     recs = (
         session.query(MarketCandleRecord)
@@ -140,7 +152,8 @@ def get_strategy_ensemble_status(symbol: str = "RELIANCE"):
 
 
 @router.get("/strategy/ensemble/signals", dependencies=[Depends(require_api_key)])
-def get_strategy_ensemble_signals(symbol: str = "RELIANCE", lookback_bars: int = Query(default=60, ge=10, le=5000)):
+def get_strategy_ensemble_signals(symbol: str | None = None, lookback_bars: int = Query(default=60, ge=10, le=5000)):
+  symbol = (symbol or resolve_active_default_symbol()).upper()
   with _SessionLocal() as session:
     recs = (
         session.query(MarketCandleRecord)
@@ -211,8 +224,9 @@ def get_order_book_depth_endpoint(symbol: str):
 
 
 @router.get("/market/regime", dependencies=[Depends(require_api_key)])
-def get_market_regime(symbol: str = "RELIANCE", lookback_bars: int = Query(default=60, ge=10, le=5000)):
+def get_market_regime(symbol: str | None = None, lookback_bars: int = Query(default=60, ge=10, le=5000)):
   """M19 — HMM Volatility Regime: classify current market regime from recent 1-min candle bars."""
+  symbol = (symbol or resolve_active_default_symbol()).upper()
   with _SessionLocal() as session:
     recs = (
         session.query(MarketCandleRecord)

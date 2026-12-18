@@ -192,13 +192,63 @@ def run_options_tick(
     if not is_live_mode_authorized() and custom_nifty_bars is None and runner.provider is not None:
       try:
         start_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
-        raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
+        fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
+        if "symbol_token" in fetch_params:
+          raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000", max_retries=2)
+        elif "max_retries" in fetch_params:
+          raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, max_retries=2)
+        else:
+          raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
         valid_nifty = [b for b in raw_nifty if runner.validator.validate_bar(b)[0]]
         if valid_nifty:
           runner.candle_cache.update_bars("NIFTY", valid_nifty)
+          with runner.SessionLocal() as db:
+            existing_ts = {
+                r.timestamp_utc
+                for r in db.query(MarketCandleRecord)
+                .filter(
+                    MarketCandleRecord.symbol == "NIFTY",
+                    MarketCandleRecord.interval_minutes == 1,
+                )
+                .all()
+            }
+            for bar in valid_nifty:
+              if bar.timestamp_utc not in existing_ts:
+                db.add(MarketCandleRecord(
+                    symbol="NIFTY",
+                    interval_minutes=1,
+                    timestamp_utc=bar.timestamp_utc,
+                    open=bar.open,
+                    high=bar.high,
+                    low=bar.low,
+                    close=bar.close,
+                    volume=bar.volume,
+                    source="BROKER_API",
+                ))
+                existing_ts.add(bar.timestamp_utc)
+            db.commit()
       except Exception as exc:
-        logger.debug("Paper NIFTY candle fetch skipped: %s", exc)
-    return {"status": "OPTIONS_NOT_CONFIGURED"}
+        logger.warning("Paper NIFTY candle fetch/persistence failed: %s", exc)
+    elif custom_nifty_bars:
+      runner.candle_cache.update_bars("NIFTY", custom_nifty_bars)
+
+    nifty_bars = runner.candle_cache.get_bars("NIFTY")
+    if not nifty_bars:
+      return {"status": "NO_NIFTY_DATA"}
+
+    if not runner.options_engine.orb_formed:
+      runner.options_engine.update_opening_range([
+          {"timestamp_utc": bar.timestamp_utc, "high": bar.high, "low": bar.low}
+          for bar in nifty_bars
+      ])
+    if not runner.options_engine.orb_formed:
+      return {"status": "ORB_FORMING"}
+    return {
+        "status": "ORB_READY_PAPER",
+        "nifty_bars_count": len(nifty_bars),
+        "orb_high": str(runner.options_engine.orb_high),
+        "orb_low": str(runner.options_engine.orb_low),
+    }
   if runner.risk_engine.kill_switch_active:
     return {"status": "KILL_SWITCH_ACTIVE", "reason": runner.risk_engine.kill_switch_reason}
 

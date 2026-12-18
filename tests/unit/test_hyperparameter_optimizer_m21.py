@@ -211,7 +211,7 @@ def test_gp_surrogate_predictions():
     )
     # Mean near training should be close to 0.0
     assert abs(mu_near) < 0.5, f"GP mean near training should be ~0.0, got {mu_near:.4f}"
-    print(f"  [PASS] test_gp_surrogate_predictions (mu_near={mu_near:.4f}, σ_near={sigma_near:.6f}, σ_far={sigma_far:.6f})")
+    print(f"  [PASS] test_gp_surrogate_predictions (mu_near={mu_near:.4f}, sigma_near={sigma_near:.6f}, sigma_far={sigma_far:.6f})")
 
 
 # ---------------------------------------------------------------------------
