@@ -32,9 +32,11 @@ class FeedWatchdog:
     self.on_recovery_callback = on_recovery_callback
     self.calendar = calendar or NSECalendar()
     self.last_tick_time_utc: datetime | None = datetime.now(timezone.utc)
+    self.started_at_utc: datetime = datetime.now(timezone.utc)
     self.is_stalled: bool = False
     self.stall_event_count: int = 0
     self.last_alert_time_utc: datetime | None = None
+    self.active_symbols: list[str] = []
     self.symbol_last_bar_utc: dict[str, datetime] = {}
     self.symbol_lag_threshold_seconds: int = 300
     self._lock = threading.Lock()
@@ -64,6 +66,11 @@ class FeedWatchdog:
     t = dt_ist.time()
     return time(9, 15) <= t < time(15, 30)
 
+  def register_active_symbols(self, symbols: list[str]) -> None:
+    """Registers active universe symbols so missing bars after grace period flag stale."""
+    with self._lock:
+      self.active_symbols = [str(s).upper() for s in symbols if s]
+
   def record_symbol_bar(self, symbol: str, bar_ts_utc: datetime) -> None:
     """Tracks the latest ingested bar timestamp per active symbol."""
     with self._lock:
@@ -72,15 +79,22 @@ class FeedWatchdog:
         self.symbol_last_bar_utc[symbol] = bar_ts_utc
 
   def _get_stale_symbols(self, ts: datetime) -> list[dict[str, Any]]:
-    """Returns active symbols with >5 min lag during 09:15-15:25 IST."""
+    """Returns active symbols with >5 min lag (or never ingested after grace period) during 09:15-15:25 IST."""
     dt_ist = to_ist(ts)
     t = dt_ist.time()
     if not (time(9, 15) <= t < time(15, 25)):
       return []
     stale: list[dict[str, Any]] = []
     with self._lock:
-      items = list(self.symbol_last_bar_utc.items())
-    for sym, last_bar in items:
+      bar_map = dict(self.symbol_last_bar_utc)
+      symbols = list(dict.fromkeys([*self.active_symbols, *bar_map.keys()]))
+      uptime = max(0.0, (ts - self.started_at_utc).total_seconds())
+    for sym in symbols:
+      last_bar = bar_map.get(sym)
+      if last_bar is None:
+        if uptime > self.staleness_threshold_seconds:
+          stale.append({"symbol": sym, "lag_seconds": None, "last_bar_utc": None})
+        continue
       lag = max(0.0, (ts - last_bar).total_seconds())
       if lag > self.symbol_lag_threshold_seconds:
         stale.append({"symbol": sym, "lag_seconds": round(lag, 1), "last_bar_utc": last_bar.isoformat()})

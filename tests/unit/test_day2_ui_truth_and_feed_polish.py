@@ -32,6 +32,27 @@ def test_watchdog_flags_stale_active_symbol_during_market_hours():
   assert snap["stale_symbols"][0]["symbol"] == "RELIANCE"
 
 
+def test_watchdog_flags_registered_symbol_with_no_bars_after_grace_period():
+  wd = FeedWatchdog(staleness_threshold_seconds=180)
+  now_ist = datetime(2026, 12, 21, 12, 30, 0, tzinfo=IST)
+  now_utc = now_ist.astimezone(timezone.utc)
+  wd.started_at_utc = now_utc - timedelta(seconds=240)
+  wd.register_active_symbols(["TATASTEEL", "NTPC"])
+  wd.record_tick(now_utc - timedelta(seconds=10))
+
+  snap = wd.get_health_snapshot(now_utc)
+  assert snap["status"] == "STALE_SYMBOLS"
+  assert snap["is_healthy"] is False
+  assert {s["symbol"] for s in snap["stale_symbols"]} == {"TATASTEEL", "NTPC"}
+
+
+def test_assets_serve_no_cache_header():
+  client = TestClient(app)
+  resp = client.get("/assets/app.js")
+  assert resp.status_code == 200
+  assert resp.headers.get("cache-control") == "no-cache"
+
+
 def test_health_includes_git_sha_build_stamp_and_symbol_freshness():
   client = TestClient(app)
   resp = client.get("/health")
@@ -159,3 +180,6 @@ def test_frontend_day2_truth_guards():
   assert "NOT TRIGGERED" in app_js
   assert "No active child order execution slices." in app_js
   assert "L2 depth: not subscribed" in app_js
+  assert "?v=20261221b" in html
+  assert 'value="RELIANCE"' not in html
+  assert "replace(/\\.\\d+(?=[+-]|$)/, '')" in app_js

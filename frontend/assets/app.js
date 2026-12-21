@@ -885,7 +885,7 @@ if (cData) {
     });
     sel.value = mergedSyms.includes(prevVal) ? prevVal : mergedSyms[0];
   }
-  ['regime-symbol-select', 'streaming-symbol-select'].forEach(selectId => {
+  ['regime-symbol-select', 'streaming-symbol-select', 'ensemble-symbol-select'].forEach(selectId => {
     const sEl = document.getElementById(selectId);
     const list = equitySyms.length > 0 ? equitySyms : ['TATASTEEL'];
     const eSig = list.join(',');
@@ -1031,7 +1031,7 @@ if (runnerData) {
             <tr>
               <td><code>${escapeHtml(j.id)}</code></td>
               <td><strong>${escapeHtml(j.name)}</strong></td>
-              <td>${escapeHtml(j.next_run_time ? j.next_run_time.split('.')[0] : 'Pending')}</td>
+              <td>${escapeHtml(j.next_run_time ? j.next_run_time.replace(/\.\d+(?=[+-]|$)/, '') : 'Pending')}</td>
               <td><span class="pill ok">${escapeHtml(j.trigger)}</span></td>
             </tr>
           `).join('');

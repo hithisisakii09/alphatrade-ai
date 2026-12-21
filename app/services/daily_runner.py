@@ -197,6 +197,7 @@ class ScheduledDailyRunner:
         on_recovery_callback=_on_feed_recovered,
         calendar=self.calendar,
     )
+    self.watchdog.register_active_symbols(self.symbols_universe)
     if getattr(self.risk_engine, "notification_service", None) is None:
       self.risk_engine.notification_service = self.notification_service
 
