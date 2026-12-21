@@ -29,6 +29,7 @@ from app.data.providers import ProviderAuthenticationError
 from app.data.validator import aggregate_1m_to_nm
 from app.execution.gateway import BrokerOrderRequest
 from app.execution.paper_broker import PaperBroker
+from app.services import runner_options
 from app.market.indicators import (
     compute_atr_series,
     compute_ema_series,
@@ -43,6 +44,7 @@ from app.portfolio.ledger import PortfolioLedger
 from app.strategy.etf_dual_momentum import ETFS
 
 logger = logging.getLogger(__name__)
+MAX_SYMBOLS_PER_TICK = 4
 
 
 def has_provider_credentials(runner) -> bool:
@@ -103,6 +105,13 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
       continue
     candidates.append(sym)
 
+  def staleness_key(sym: str) -> tuple[bool, float]:
+    cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
+    return cached_last_ts is not None, cached_last_ts.timestamp() if cached_last_ts else 0.0
+
+  candidates.sort(key=staleness_key)
+  candidates = candidates[:MAX_SYMBOLS_PER_TICK]
+
   def fetch_one(sym: str) -> tuple[list[CandleBar] | None, Exception | None]:
     try:
       cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
@@ -147,18 +156,34 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
       code = "HTTP/TCP timeout"
     return code or type(exc).__name__
 
+  def is_rate_limit_cooldown_error(exc: Exception) -> bool:
+    return "rate-limit cooldown active" in f"{describe_fetch_error(exc)} {exc}".lower()
+
   fetch_started = timemod.perf_counter()
-  raw_results = {sym: fetch_one(sym) for sym in candidates}
+  raw_results: dict[str, tuple[list[CandleBar] | None, Exception | None]] = {}
+  for sym in candidates:
+    raw_results[sym] = fetch_one(sym)
+    error = raw_results[sym][1]
+    if error is not None and is_rate_limit_cooldown_error(error):
+      break
   runner._last_broker_fetch_ms = (timemod.perf_counter() - fetch_started) * 1000.0
 
   for sym, (raw_bars, error) in raw_results.items():
     if error is not None:
-      cooldowns[sym] = ts + timedelta(seconds=90)
+      if is_rate_limit_cooldown_error(error):
+        logger.info(
+            "Deferring %s and remaining candle fetches until provider cooldown clears.",
+            sym,
+        )
+        continue
+      error_description = describe_fetch_error(error)
+      cooldown_seconds = 30 if "429" in error_description or "too many requests" in error_description.lower() else 90
+      cooldowns[sym] = ts + timedelta(seconds=cooldown_seconds)
       logger.warning(
           "Candle fetch backed off for %s: %s; cooldown=%ss",
           sym,
-          describe_fetch_error(error),
-          90,
+          error_description,
+          cooldown_seconds,
       )
       continue
     valid_bars = [
@@ -380,8 +405,23 @@ def run_intraday_equity_tick(
 
     nifty_strongly_bearish = is_nifty_bearish_for_tick(runner, custom_bars_by_symbol)
 
+    prefetched_nifty_bars = None
+    nifty_broker_fetch_ms = 0.0
+    if (
+        runner.enable_options_runner
+        and custom_bars_by_symbol is None
+        and runner.live_gateway is None
+        and not is_live_mode_authorized()
+    ):
+      try:
+        prefetched_nifty_bars = runner_options.prefetch_nifty_candles(runner, ts)
+        nifty_broker_fetch_ms = float(getattr(runner, "_last_nifty_fetch_ms", 0.0))
+      except Exception as nifty_err:
+        logger.warning("NIFTY prefetch before equity ingestion failed: %s", nifty_err)
+
     if custom_bars_by_symbol is None:
       prefetch_incremental_bars(runner, db, list(target_symbols), ts, dt_ist)
+      runner._last_broker_fetch_ms += nifty_broker_fetch_ms
 
     compute_started = timemod.perf_counter()
     for sym in target_symbols:
@@ -840,7 +880,10 @@ def run_intraday_equity_tick(
 
     if runner.enable_options_runner and custom_bars_by_symbol is None:
       try:
-        summary["options_tick"] = runner.job_options_tick(now_utc=ts)
+        summary["options_tick"] = runner.job_options_tick(
+            now_utc=ts,
+            custom_nifty_bars=prefetched_nifty_bars,
+        )
       except Exception as opt_err:
         logger.warning("Options runner tick failed: %s", opt_err)
         summary["options_tick"] = {"status": "ERROR", "error": str(opt_err)}

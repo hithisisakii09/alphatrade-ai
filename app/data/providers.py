@@ -140,7 +140,7 @@ class AngelSmartAPIDataProvider:
     self.jwt_token = jwt_token or os.environ.get("ANGEL_JWT_TOKEN")
     self.feed_token: str | None = None
     self.refresh_token: str | None = None
-    self._rate_limiter = _RateLimiter(min_interval_sec=0.45)
+    self._rate_limiter = _RateLimiter(min_interval_sec=2.0)
     self._rate_limit_until: float = 0.0
     self._client = httpx.Client(timeout=8.0)
     self.cache_dir = os.path.join(
@@ -315,9 +315,9 @@ class AngelSmartAPIDataProvider:
         resp = client.post(url, json=payload, headers=headers)
         if resp.status_code == 429 or (resp.status_code == 403 and "exceeding access rate" in resp.text.lower()):
           if attempt < max_retries - 1:
-            time.sleep(min(1.5, 0.5 * (2**attempt)))
+            time.sleep(min(3.0, 1.2 * (2**attempt)))
             continue
-          self._rate_limit_until = time.time() + 45.0
+          self._rate_limit_until = time.time() + 15.0
           raise ProviderDataError(f"Angel SmartAPI rate limit (429) exhausted after {max_retries} attempts.")
         if resp.status_code == 401:
           if self.password and not reauthenticated:
