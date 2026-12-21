@@ -3,6 +3,7 @@
 from datetime import datetime, time, timezone
 from app.core.clock import to_ist
 import os
+import subprocess
 from fastapi import APIRouter, Depends, Query
 from app.market.microstructure import analyze_order_book
 from app.market.regime import VolatilityRegimeClassifier
@@ -24,6 +25,32 @@ from app.api.deps import (
 )
 
 router = APIRouter(tags=["Market"])
+
+try:
+  _GIT_SHA = (
+      subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, timeout=2)
+      .decode("utf-8")
+      .strip()
+      or "unknown"
+  )
+except Exception:
+  _GIT_SHA = os.environ.get("RENDER_GIT_COMMIT", "unknown")[:7]
+
+
+def _get_symbol_freshness_summary(runner) -> dict[str, dict]:
+  summary: dict[str, dict] = {}
+  if runner is None or getattr(runner, "candle_cache", None) is None:
+    return summary
+  now_utc = datetime.now(timezone.utc)
+  universe = list(getattr(runner, "symbols_universe", []) or [])
+  for sym in universe:
+    last_ts = runner.candle_cache.get_last_timestamp(sym)
+    if last_ts is not None:
+      lag = round(max(0.0, (now_utc - last_ts).total_seconds()), 1)
+      summary[sym] = {"last_bar_utc": last_ts.isoformat(), "lag_seconds": lag, "stale": lag > 300.0}
+    else:
+      summary[sym] = {"last_bar_utc": None, "lag_seconds": None, "stale": True}
+  return summary
 
 
 def resolve_active_default_symbol(session=None) -> str:
@@ -68,6 +95,8 @@ def get_health():
   return {
       "status": "OK" if watchdog_health.get("is_healthy", True) else "DEGRADED",
       "version": "2.0.0",
+      "git_sha": _GIT_SHA,
+      "build_stamp": f"2.0.0+{_GIT_SHA}",
       "execution_mode": mode,
       "fno_paper_only": fno_paper_only,
       "data_provider": data_provider,
@@ -76,6 +105,7 @@ def get_health():
       "db_dialect": db_dialect,
       "alerts_configured": alerts_configured,
       "watchdog": watchdog_health,
+      "symbol_freshness": _get_symbol_freshness_summary(runner),
   }
 
 

@@ -342,15 +342,20 @@ class ScheduledDailyRunner:
     return self.scheduler.running
 
   def get_jobs_summary(self) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": j.id,
-            "name": j.name,
-            "next_run_time": str(getattr(j, "next_run_time", None)),
-            "trigger": str(j.trigger),
-        }
-        for j in self.scheduler.get_jobs()
-    ]
+    result: list[dict[str, Any]] = []
+    for j in self.scheduler.get_jobs():
+      nrt = getattr(j, "next_run_time", None)
+      if nrt is not None:
+        nrt_str = to_ist(nrt).isoformat()
+      else:
+        nrt_str = "None"
+      result.append({
+          "id": j.id,
+          "name": j.name,
+          "next_run_time": nrt_str,
+          "trigger": str(j.trigger),
+      })
+    return result
 
   def get_telemetry_summary(self) -> dict[str, Any]:
     """Returns rolling latency distribution and execution telemetry."""

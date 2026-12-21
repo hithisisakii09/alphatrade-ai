@@ -87,31 +87,40 @@ def get_positions(request: Request):
     if tenant_uid is not None:
       q = q.filter(PositionRecord.user_id == tenant_uid)
     positions = q.order_by(PositionRecord.id.desc()).limit(100).all()
-    return {
-        "positions": [
-            {
-                "position_id": p.position_id,
-                "symbol": p.symbol,
-                "session_date": p.session_date,
-                "status": p.status,
-                "quantity": p.quantity,
-                "entry_price": str(p.entry_price),
-                "exit_price": str(p.exit_price) if p.exit_price is not None else None,
-                "initial_stop_price": str(p.initial_stop_price),
-                "current_stop_price": str(p.current_stop_price),
-                "trailing_activation_price": str(p.trailing_activation_price),
-                "trailing_activated": p.trailing_activated,
-                "highest_price_since_entry": str(p.highest_price_since_entry),
-                "realized_pnl_inr": str(p.realized_pnl_inr),
-                "exit_reason": p.exit_reason,
-                "opened_at_utc": format_utc_timestamp(p.opened_at_utc),
-                "opened_at_ist": format_ist_timestamp(p.opened_at_utc) or "Unavailable",
-                "closed_at_utc": format_utc_timestamp(p.closed_at_utc),
-                "closed_at_ist": format_ist_timestamp(p.closed_at_utc) or "—",
-            }
-            for p in positions
-        ]
-    }
+    pos_rows = []
+    for p in positions:
+      entry_fees = to_decimal(p.entry_fees_inr)
+      exit_fees = to_decimal(p.exit_fees_inr)
+      if entry_fees == Decimal("0.00") and p.status == "CLOSED" and p.exit_price is not None:
+        gross_closed = (to_decimal(p.exit_price) - to_decimal(p.entry_price)) * Decimal(p.quantity)
+        implied_entry = round_paise(gross_closed - to_decimal(p.realized_pnl_inr) - exit_fees)
+        if implied_entry > Decimal("0.00"):
+          entry_fees = implied_entry
+      total_fees = round_paise(entry_fees + exit_fees)
+      pos_rows.append({
+          "position_id": p.position_id,
+          "symbol": p.symbol,
+          "session_date": p.session_date,
+          "status": p.status,
+          "quantity": p.quantity,
+          "entry_price": str(p.entry_price),
+          "exit_price": str(p.exit_price) if p.exit_price is not None else None,
+          "initial_stop_price": str(p.initial_stop_price),
+          "current_stop_price": str(p.current_stop_price),
+          "trailing_activation_price": str(p.trailing_activation_price),
+          "trailing_activated": p.trailing_activated,
+          "highest_price_since_entry": str(p.highest_price_since_entry),
+          "realized_pnl_inr": str(p.realized_pnl_inr),
+          "entry_fees_inr": str(entry_fees),
+          "exit_fees_inr": str(exit_fees),
+          "total_fees_inr": str(total_fees),
+          "exit_reason": p.exit_reason,
+          "opened_at_utc": format_utc_timestamp(p.opened_at_utc),
+          "opened_at_ist": format_ist_timestamp(p.opened_at_utc) or "Unavailable",
+          "closed_at_utc": format_utc_timestamp(p.closed_at_utc),
+          "closed_at_ist": format_ist_timestamp(p.closed_at_utc) or "—",
+      })
+    return {"positions": pos_rows}
 
 
 @router.post("/positions/{symbol}/exit", dependencies=[Depends(require_owner)])
@@ -378,14 +387,30 @@ def get_portfolio_summary(request: Request):
 def get_portfolio_snapshots(request: Request, limit: int = Query(default=150, ge=1, le=1000)):
   tenant_uid = get_tenant_user_id(request)
   with _SessionLocal() as db:
+    ledger_user_id, include_legacy = get_portfolio_ledger_scope(db, tenant_uid)
     q = db.query(PortfolioSnapshotRecord)
     if tenant_uid is not None:
       q = q.filter(PortfolioSnapshotRecord.user_id == tenant_uid)
-    snaps = (
-        q.order_by(PortfolioSnapshotRecord.id.desc())
-        .limit(limit)
-        .all()
-    )
+    elif ledger_user_id is not None:
+      snaps = q.filter(PortfolioSnapshotRecord.user_id == ledger_user_id).order_by(PortfolioSnapshotRecord.id.desc()).limit(limit).all()
+      if include_legacy and len(snaps) < limit:
+        legacy_snaps = (
+            db.query(PortfolioSnapshotRecord)
+            .filter(("user_id", None))
+            .order_by(PortfolioSnapshotRecord.id.desc())
+            .limit(limit - len(snaps))
+            .all()
+        )
+        snaps.extend(legacy_snaps)
+        snaps.sort(key=lambda s: s.id, reverse=True)
+    else:
+      snaps = q.order_by(PortfolioSnapshotRecord.id.desc()).limit(limit).all()
+    if tenant_uid is not None:
+      snaps = (
+          q.order_by(PortfolioSnapshotRecord.id.desc())
+          .limit(limit)
+          .all()
+      )
     return {
         "count": len(snaps),
         "snapshots": [

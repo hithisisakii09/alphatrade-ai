@@ -318,7 +318,9 @@ class AngelSmartAPIDataProvider:
             time.sleep(min(3.0, 1.2 * (2**attempt)))
             continue
           self._rate_limit_until = time.time() + 15.0
-          raise ProviderDataError(f"Angel SmartAPI rate limit (429) exhausted after {max_retries} attempts.")
+          raise ProviderDataError(
+              f"[{datetime.now(timezone.utc).isoformat()}] Angel SmartAPI rate limit (429) exhausted after {max_retries} attempts."
+          )
         if resp.status_code == 401:
           if self.password and not reauthenticated:
             reauthenticated = True

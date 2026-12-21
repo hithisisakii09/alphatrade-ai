@@ -323,7 +323,6 @@ class PaperBroker:
 
     pos.realized_pnl_inr = round_paise(to_decimal(pos.realized_pnl_inr) + leg_net_pnl)
     pos.exit_fees_inr = round_paise(to_decimal(pos.exit_fees_inr) + to_decimal(fill.total_fees_inr))
-    pos.entry_fees_inr = round_paise(max(Decimal("0.00"), to_decimal(pos.entry_fees_inr) - prorated_entry_fees))
     remaining_qty = orig_qty - sell_qty
 
     if remaining_qty <= 0:
@@ -335,6 +334,7 @@ class PaperBroker:
       self.db.flush()
       self.ledger.register_closed_position(pos)
     else:
+      pos.entry_fees_inr = round_paise(max(Decimal("0.00"), to_decimal(pos.entry_fees_inr) - prorated_entry_fees))
       pos.quantity = remaining_qty
       self.db.flush()
     return pos

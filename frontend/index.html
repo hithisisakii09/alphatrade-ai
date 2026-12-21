@@ -210,9 +210,6 @@
       <span id="badge-fno-mode" class="badge paper" style="display:none;">F&amp;O: PAPER ONLY</span>
     </div>
     <div class="header-zone-right">
-      <button id="btn-run-tick-header" class="badge"
-        style="cursor:pointer; background:rgba(29,78,216,0.28); border:1px solid rgba(96,165,250,0.45); color:#EFF6FF;"
-        title="Run 1-minute market evaluation tick">&#x26a1; Run 1m Tick</button>
       <span id="badge-auth" class="badge paper" style="cursor:pointer;"
         aria-live="polite" aria-label="Authentication Status">🔒 SIGN IN / REGISTER</span>
       <span id="badge-account" class="badge" style="cursor:pointer;"
@@ -366,21 +363,21 @@
 
       <!-- M19: Hidden Markov Model Volatility Regime Monitor -->
       <div class="section-card" style="margin-bottom:1.5rem;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <h2>HMM Volatility Regime Monitor</h2>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <h2 style="margin:0;">HMM Volatility Regime Monitor</h2>
           <span id="regime-stale-badge" class="pill warn" role="status" style="display:none;"></span>
-          <div>
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.5rem; max-width:100%;">
             <select id="regime-symbol-select"
-              style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem;">
+              style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; max-width:100%;">
               <option value="TATASTEEL" selected>TATASTEEL</option>
-              <option value="RELIANCE">RELIANCE</option>
-              <option value="SBIN">SBIN</option>
-              <option value="TCS">TCS</option>
-              <option value="HDFCBANK">HDFCBANK</option>
-              <option value="INFY">INFY</option>
+              <option value="NTPC">NTPC</option>
+              <option value="POWERGRID">POWERGRID</option>
+              <option value="BEL">BEL</option>
+              <option value="WIPRO">WIPRO</option>
+              <option value="ITC">ITC</option>
             </select>
             <button id="btn-refresh-regime" class="tab-btn active"
-              style="padding:0.3rem 0.8rem; font-size:0.8rem; margin-left:0.5rem;">🔄 Refresh Regime</button>
+              style="padding:0.3rem 0.8rem; font-size:0.8rem;">🔄 Refresh Regime</button>
           </div>
         </div>
         <p style="color:var(--muted); font-size:0.85rem; margin-bottom:1rem;">
@@ -432,9 +429,12 @@
           <div style="display:flex; align-items:center; gap:0.5rem;">
             <select id="streaming-symbol-select"
               style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; background:var(--bg); color:var(--text);">
-              <option value="RELIANCE" selected>RELIANCE (2885)</option>
-              <option value="TCS">TCS (11536)</option>
-              <option value="INFY">INFY (1594)</option>
+              <option value="TATASTEEL" selected>TATASTEEL (3499)</option>
+              <option value="NTPC">NTPC (11630)</option>
+              <option value="POWERGRID">POWERGRID (14977)</option>
+              <option value="BEL">BEL (383)</option>
+              <option value="WIPRO">WIPRO (3787)</option>
+              <option value="ITC">ITC (1660)</option>
             </select>
             <button class="action-btn" id="btn-refresh-streaming"
               style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
@@ -982,6 +982,7 @@
                 <th>Trailing Act</th>
                 <th>Trailing Peak</th>
                 <th>Trailing Activated</th>
+                <th>Fees (₹)</th>
                 <th>Realized P&amp;L</th>
                 <th>Exit Reason</th>
                 <th>Action</th>
@@ -989,7 +990,7 @@
             </thead>
             <tbody id="positions-tbody">
               <tr>
-                <td colspan="14" style="text-align:center; color:var(--muted);">Sign in to view live data.</td>
+                <td colspan="15" style="text-align:center; color:var(--muted);">Sign in to view live data.</td>
               </tr>
             </tbody>
           </table>
@@ -1261,13 +1262,13 @@
       <div class="kpi-grid">
         <div class="card">
           <h3>Active Exit Engine</h3>
-          <div class="val">INTRADAY_V2</div>
-          <div class="sub">1.25% Stop • +2.50% Trail Activation • 0.75% Trail Drop</div>
+          <div id="kpi-exit-mode" class="val">--</div>
+          <div id="sub-exit-engine" class="sub">Loading risk profile parameters...</div>
         </div>
         <div class="card">
           <h3>Daily Loss Kill Switch</h3>
           <div id="kpi-kill-switch" class="val"><span class="pill ok">STANDBY (INACTIVE)</span></div>
-          <div class="sub">Max daily loss cap: 1.5% (-₹1,500 on 100K)</div>
+          <div id="sub-kill-switch-cap" class="sub">Max daily loss cap: 1.5%</div>
         </div>
         <div class="card">
           <h3>Feed Watchdog (Dead-Man)</h3>
@@ -1281,8 +1282,8 @@
         </div>
         <div class="card">
           <h3>Cost-to-Risk Gate</h3>
-          <div class="val">&le; 15.0% of 1R</div>
-          <div class="sub">Rejects breakouts when fees + slippage exceed 15% edge</div>
+          <div id="kpi-cost-to-risk" class="val">--</div>
+          <div id="sub-cost-to-risk" class="sub">Rejects breakouts when fees + slippage exceed 1R cap</div>
         </div>
         <div class="card">
           <h3>Time Gate Windows</h3>
@@ -1483,8 +1484,8 @@
       <div class="kpi-grid">
         <div class="card">
           <h3>Total Real 1m Candles</h3>
-          <div id="kpi-total-candles" class="val">5,923</div>
-          <div class="sub">Across 13 NIFTY 100 Constituents</div>
+          <div id="kpi-total-candles" class="val">--</div>
+          <div id="sub-total-candles" class="sub">Sign in to view candle inventory</div>
         </div>
         <div class="card">
           <h3>Backtest Execution Engine</h3>
@@ -1782,7 +1783,7 @@
       </div>
 
       <div class="section-card">
-        <h2>Asymmetric +25% Profit Target Blueprint (₹1,000 Wallet)</h2>
+        <h2>Asymmetric +25% Profit Target Blueprint</h2>
         <div class="table-container">
           <table>
             <thead>

@@ -35,6 +35,8 @@ class FeedWatchdog:
     self.is_stalled: bool = False
     self.stall_event_count: int = 0
     self.last_alert_time_utc: datetime | None = None
+    self.symbol_last_bar_utc: dict[str, datetime] = {}
+    self.symbol_lag_threshold_seconds: int = 300
     self._lock = threading.Lock()
 
   def record_tick(self, tick_time_utc: datetime | None = None) -> None:
@@ -61,6 +63,28 @@ class FeedWatchdog:
     dt_ist = to_ist(ts)
     t = dt_ist.time()
     return time(9, 15) <= t < time(15, 30)
+
+  def record_symbol_bar(self, symbol: str, bar_ts_utc: datetime) -> None:
+    """Tracks the latest ingested bar timestamp per active symbol."""
+    with self._lock:
+      prev = self.symbol_last_bar_utc.get(symbol)
+      if prev is None or bar_ts_utc > prev:
+        self.symbol_last_bar_utc[symbol] = bar_ts_utc
+
+  def _get_stale_symbols(self, ts: datetime) -> list[dict[str, Any]]:
+    """Returns active symbols with >5 min lag during 09:15-15:25 IST."""
+    dt_ist = to_ist(ts)
+    t = dt_ist.time()
+    if not (time(9, 15) <= t < time(15, 25)):
+      return []
+    stale: list[dict[str, Any]] = []
+    with self._lock:
+      items = list(self.symbol_last_bar_utc.items())
+    for sym, last_bar in items:
+      lag = max(0.0, (ts - last_bar).total_seconds())
+      if lag > self.symbol_lag_threshold_seconds:
+        stale.append({"symbol": sym, "lag_seconds": round(lag, 1), "last_bar_utc": last_bar.isoformat()})
+    return stale
 
   def _compute_elapsed_seconds(self, ts: datetime, last_tick: datetime | None) -> float:
     if last_tick is None:
@@ -89,16 +113,19 @@ class FeedWatchdog:
           "last_tick_time": last_tick.isoformat() if last_tick else None,
       }
     elapsed = self._compute_elapsed_seconds(ts, last_tick)
+    stale_symbols = self._get_stale_symbols(ts)
     is_stalled_now = stalled or elapsed > self.staleness_threshold_seconds
+    status_str = "FEED_STALLED" if is_stalled_now else ("STALE_SYMBOLS" if stale_symbols else "HEALTHY")
     return {
-        "status": "FEED_STALLED" if is_stalled_now else "HEALTHY",
-        "is_healthy": not is_stalled_now,
+        "status": status_str,
+        "is_healthy": not is_stalled_now and not stale_symbols,
         "active_window": True,
         "seconds_since_last_tick": (
             round(elapsed, 2) if elapsed != float("inf") else 999999.0
         ),
         "staleness_threshold_seconds": self.staleness_threshold_seconds,
         "last_tick_time": last_tick.isoformat() if last_tick else None,
+        "stale_symbols": stale_symbols,
     }
 
   def check_health(self, now_utc: datetime | None = None) -> dict[str, Any]:
@@ -175,11 +202,14 @@ class FeedWatchdog:
           "last_tick_time": last_tick.isoformat() if last_tick else None,
       }
 
+    stale_symbols = self._get_stale_symbols(ts)
+    status_str = "STALE_SYMBOLS" if stale_symbols else "HEALTHY"
     return {
-        "status": "HEALTHY",
-        "is_healthy": True,
+        "status": status_str,
+        "is_healthy": not stale_symbols,
         "active_window": True,
         "seconds_since_last_tick": round(elapsed, 2),
         "staleness_threshold_seconds": self.staleness_threshold_seconds,
         "last_tick_time": last_tick.isoformat() if last_tick else None,
+        "stale_symbols": stale_symbols,
     }
