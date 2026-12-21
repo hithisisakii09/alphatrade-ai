@@ -78,13 +78,19 @@ def test_analytics_reconciles_zero_entry_fees_and_returns_none_profit_factor_on_
 
 
 def test_portfolio_snapshots_owner_includes_legacy_null_rows(monkeypatch, tmp_path):
+  from app.core.config import load_app_config
+
   db_url = f"sqlite:///{tmp_path / 'snaps_day2.db'}"
   monkeypatch.setenv("ALPHATRADE_DATABASE_URL", db_url)
   monkeypatch.setenv("ALPHATRADE_JWT_SECRET", "test-jwt-secret-at-least-32-chars-long-1234")
-  deps._runtime.clear()
-  deps.initialize_runtime()
-  SessionLocal = deps._runtime["_SessionLocal"]
+  eng, SessionLocal = init_db(db_url)
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="STANDARD_RESEARCH_100K", database_url=db_url)
+  monkeypatch.setitem(deps._runtime, "_SessionLocal", SessionLocal)
+  monkeypatch.setitem(deps._runtime, "_cfg", cfg)
+  monkeypatch.setitem(deps._runtime, "_engine", eng)
   monkeypatch.setattr(deps, "_SessionLocal", SessionLocal)
+  import app.api.orders as orders_api
+  monkeypatch.setattr(orders_api, "_SessionLocal", SessionLocal)
 
   from app.core.database import PortfolioSnapshotRecord
   now = datetime.now(timezone.utc)
