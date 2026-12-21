@@ -247,9 +247,20 @@ def get_order_book_depth_endpoint(symbol: str):
   if book is None:
     return {"status": "NOT_SUBSCRIBED", "symbol": sym, "token": None,  # nosec B105
             "book": None, "microstructure": None}
+  try:
+    microstructure = analyze_order_book(book.get_snapshot()).to_dict()
+  except ValueError as exc:
+    return {
+        "status": "UNAVAILABLE",
+        "symbol": sym,
+        "token": token,
+        "reason": str(exc),
+        "book": book.to_dict(),
+        "microstructure": None,
+    }
   return {"status": "ACTIVE", "symbol": sym, "token": token,
           "book": book.to_dict(),
-          "microstructure": analyze_order_book(book.get_snapshot()).to_dict()}
+          "microstructure": microstructure}
 
 
 

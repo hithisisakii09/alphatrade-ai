@@ -109,6 +109,9 @@ class BinaryPacketParser:
 
   DEPTH_ENTRY_FORMAT = "<hqqh"
   DEPTH_ENTRY_SIZE = struct.calcsize(DEPTH_ENTRY_FORMAT)  # 20 bytes
+  SNAPQUOTE_DEPTH_OFFSET = 147  # 123B header + 24B (LTT, OI, OI change%) in Angel SnapQuote
+  SNAPQUOTE_MIN_SIZE = SNAPQUOTE_DEPTH_OFFSET + (10 * DEPTH_ENTRY_SIZE)  # 347 bytes
+  MAX_REASONABLE_DEPTH_PRICE = Decimal("1000000.00")
 
   @classmethod
   def parse_packet(cls, buffer: bytes) -> StreamingTickPacket:
@@ -184,20 +187,35 @@ class BinaryPacketParser:
     asks: list[OrderBookLevel] = []
 
     # Parse 5-depth ladders if mode is SnapQuote (Mode 3)
-    offset = cls.HEADER_SIZE
-    if mode == SUBSCRIPTION_MODE_SNAPQUOTE and len(buffer) >= (cls.HEADER_SIZE + (10 * cls.DEPTH_ENTRY_SIZE)):
+    if mode == SUBSCRIPTION_MODE_SNAPQUOTE and len(buffer) >= cls.SNAPQUOTE_MIN_SIZE:
+      offset = cls.SNAPQUOTE_DEPTH_OFFSET
+    elif mode == SUBSCRIPTION_MODE_SNAPQUOTE and len(buffer) >= (cls.HEADER_SIZE + (10 * cls.DEPTH_ENTRY_SIZE)):
+      offset = cls.HEADER_SIZE
+    else:
+      offset = None
+
+    if offset is not None:
       for i in range(10):
         flag, depth_qty, depth_price_p, ord_cnt = struct.unpack_from(cls.DEPTH_ENTRY_FORMAT, buffer, offset)
         offset += cls.DEPTH_ENTRY_SIZE
+        if depth_qty <= 0 or depth_price_p <= 0:
+          continue
 
         price_dec = _paise_to_decimal(depth_price_p)
+        if price_dec <= Decimal("0.00") or price_dec > cls.MAX_REASONABLE_DEPTH_PRICE:
+          continue
+
         lvl = OrderBookLevel(price=price_dec, quantity=depth_qty, orders_count=ord_cnt)
         if i < 5:
-          if depth_qty > 0 and price_dec > Decimal("0.00"):
+          if flag == 1:
             bids.append(lvl)
         else:
-          if depth_qty > 0 and price_dec > Decimal("0.00"):
+          if flag in (0, 2):
             asks.append(lvl)
+
+      if bids and asks and max(b.price for b in bids) >= min(a.price for a in asks):
+        bids.clear()
+        asks.clear()
 
     return StreamingTickPacket(
         subscription_mode=mode,
@@ -293,6 +311,11 @@ class LiveOrderBook:
       self.last_quantity = tick.last_traded_quantity
       self.volume_today = tick.volume_traded_today
 
+      if tick.bids and tick.asks:
+        best_bid = max(b.price for b in tick.bids)
+        best_ask = min(a.price for a in tick.asks)
+        if best_bid >= best_ask:
+          return
       if tick.bids:
         # Sort descending by price
         self.bids = sorted(tick.bids, key=lambda x: x.price, reverse=True)[:5]
@@ -661,7 +684,14 @@ class AngelSmartWebSocketClient:
           "x-feed-token": self.feed_token,
       }
       try:
-        with connect(self.WS_URL, additional_headers=headers, open_timeout=10.0, close_timeout=2.0) as ws:
+        with connect(
+            self.WS_URL,
+            additional_headers=headers,
+            open_timeout=10.0,
+            close_timeout=2.0,
+            ping_interval=None,
+            ping_timeout=None,
+        ) as ws:
           self.handler.ws_connected = True
           backoff = 1.0
           if self.handler.token_to_symbol:
@@ -672,6 +702,9 @@ class AngelSmartWebSocketClient:
               msg = ws.recv(timeout=5.0)
               if isinstance(msg, bytes):
                 self.handler.handle_binary_frame(msg)
+              elif isinstance(msg, str):
+                # Angel sends text "pong" heartbeat replies; ignore cleanly.
+                pass
             except TimeoutError:
               pass
             if time.monotonic() - last_ping >= 25.0:

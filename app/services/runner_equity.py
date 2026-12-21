@@ -91,6 +91,9 @@ def skip_no_credentials(runner, session_date: str, dt_ist: datetime) -> dict[str
 
 def persist_completed_ws_bar(runner, bar: CandleBar, db=None) -> bool:
   """Validates a completed WebSocket 1m bar, updates cache + watchdog, and persists to market_candles."""
+  bar_ist = to_ist(bar.timestamp_utc)
+  if (bar_ist.hour, bar_ist.minute) < (9, 15) or (bar_ist.hour, bar_ist.minute) >= (15, 30):
+    return False
   if not runner.validator.validate_bar(bar)[0]:
     return False
   if bar.symbol in runner.validator.quarantined_symbols:
