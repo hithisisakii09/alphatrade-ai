@@ -250,6 +250,81 @@ def _persist_nifty_bars(runner, bars: list[CandleBar]) -> None:
     db.commit()
 
 
+def prefetch_nifty_candles(runner, now_utc: datetime) -> list[CandleBar]:
+  """Fetch and persist NIFTY bars before equity symbols consume provider capacity."""
+  ts = now_utc
+  dt_ist = to_ist(ts)
+  session_date = dt_ist.strftime("%Y-%m-%d")
+  nifty_bars = _session_nifty_bars(
+      runner,
+      session_date,
+      hydrate=not runner.options_engine.orb_formed,
+  )
+  runner._last_nifty_fetch_ms = 0.0
+  cooldown_until = getattr(runner, "_nifty_fetch_cooldown_until", None)
+  if (
+      runner.live_gateway is None
+      and not is_live_mode_authorized()
+      and runner.provider is not None
+      and (cooldown_until is None or ts >= cooldown_until)
+  ):
+    fetch_started = timemod.perf_counter()
+    try:
+      cached_last_nifty = nifty_bars[-1].timestamp_utc if nifty_bars else None
+      start_utc = (
+          cached_last_nifty - timedelta(minutes=1)
+          if cached_last_nifty is not None
+          else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+      )
+      fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
+      if "symbol_token" in fetch_params:
+        raw_nifty = runner.provider.fetch_1m_candles(
+            "NIFTY", start_utc, ts, symbol_token="99926000", max_retries=2
+        )
+      elif "max_retries" in fetch_params:
+        raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, max_retries=2)
+      else:
+        raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
+      valid_nifty = [bar for bar in raw_nifty if runner.validator.validate_bar(bar)[0]]
+      if valid_nifty:
+        latest_nifty = max(bar.timestamp_utc for bar in valid_nifty)
+        lag_seconds = (ts - latest_nifty).total_seconds()
+        if lag_seconds > 120:
+          logger.warning(
+              "NIFTY candle lag warning: latest=%s, now=%s, lag=%.1fs",
+              latest_nifty.isoformat(),
+              ts.isoformat(),
+              lag_seconds,
+          )
+        _persist_nifty_bars(runner, valid_nifty)
+    except Exception as exc:
+      text = str(exc)
+      lower_text = text.lower()
+      rate_limited = any(
+          marker in lower_text
+          for marker in ("rate-limit cooldown active", "429", "too many requests", "ab1004")
+      )
+      cooldown_seconds = 1 if rate_limited else 90
+      code = "AB1004/TooManyRequests" if "ab1004" in text.lower() else (
+          "HTTP 429" if "429" in text else (
+              "HTTP 401" if "401" in text else (
+                  "HTTP 403" if "403" in text else type(exc).__name__
+              )
+          )
+      )
+      logger.warning(
+          "Paper NIFTY candle fetch/persistence failed: symbol=NIFTY error=%s cooldown=%ss detail=%s",
+          code,
+          cooldown_seconds,
+          text,
+      )
+      runner._nifty_fetch_cooldown_until = ts + timedelta(seconds=cooldown_seconds)
+    finally:
+      runner._last_nifty_fetch_ms = (timemod.perf_counter() - fetch_started) * 1000.0
+    nifty_bars = _session_nifty_bars(runner, session_date)
+  return nifty_bars
+
+
 def run_options_tick(
     runner,
     now_utc: datetime | None = None,
@@ -263,64 +338,13 @@ def run_options_tick(
 
   if runner.options_engine is None or runner.options_resolver is None:
     return {"status": "OPTIONS_NOT_CONFIGURED"}
-  nifty_bars = _session_nifty_bars(
-      runner,
-      session_date,
-      hydrate=not runner.options_engine.orb_formed,
+  nifty_bars = (
+      prefetch_nifty_candles(runner, ts)
+      if custom_nifty_bars is None
+      else _session_nifty_bars(runner, session_date)
   )
   if runner.live_gateway is None:
-    # Decouple live NIFTY candle ingestion from live-order gateway in PAPER mode
-    nifty_cooldown_until = getattr(runner, "_nifty_fetch_cooldown_until", None)
-    if (
-        not is_live_mode_authorized()
-        and custom_nifty_bars is None
-        and runner.provider is not None
-        and (nifty_cooldown_until is None or ts >= nifty_cooldown_until)
-    ):
-      try:
-        cached_last_nifty = nifty_bars[-1].timestamp_utc if nifty_bars else None
-        start_utc = (
-            cached_last_nifty - timedelta(minutes=1)
-            if cached_last_nifty is not None
-            else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
-        )
-        fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
-        if "symbol_token" in fetch_params:
-          raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000", max_retries=2)
-        elif "max_retries" in fetch_params:
-          raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, max_retries=2)
-        else:
-          raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
-        valid_nifty = [b for b in raw_nifty if runner.validator.validate_bar(b)[0]]
-        if valid_nifty:
-          latest_nifty = max(b.timestamp_utc for b in valid_nifty)
-          lag_seconds = (ts - latest_nifty).total_seconds()
-          if lag_seconds > 120:
-            logger.warning(
-                "NIFTY candle lag warning: latest=%s, now=%s, lag=%.1fs",
-                latest_nifty.isoformat(),
-                ts.isoformat(),
-                lag_seconds,
-            )
-          _persist_nifty_bars(runner, valid_nifty)
-        nifty_bars = _session_nifty_bars(runner, session_date)
-      except Exception as exc:
-        text = str(exc)
-        code = "AB1004/TooManyRequests" if "ab1004" in text.lower() else (
-            "HTTP 429" if "429" in text else (
-                "HTTP 401" if "401" in text else (
-                    "HTTP 403" if "403" in text else type(exc).__name__
-                )
-            )
-        )
-        logger.warning(
-            "Paper NIFTY candle fetch/persistence failed: symbol=NIFTY error=%s cooldown=%ss detail=%s",
-            code,
-            90,
-            text,
-        )
-        runner._nifty_fetch_cooldown_until = ts + timedelta(seconds=90)
-    elif custom_nifty_bars:
+    if custom_nifty_bars:
       runner.candle_cache.update_bars("NIFTY", custom_nifty_bars)
       nifty_bars = _session_nifty_bars(runner, session_date)
 

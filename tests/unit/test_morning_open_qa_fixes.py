@@ -12,6 +12,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 import app.api.deps as deps
@@ -19,6 +20,7 @@ import app.api.fno as fno_api
 import app.api.market as market_api
 import app.api.orders as orders_api
 import app.api.risk as risk_api
+import app.data.providers as provider_module
 from app.services.daily_runner import ScheduledDailyRunner
 from app.services.runner_equity import (
     build_snapshot_mark_prices,
@@ -44,6 +46,7 @@ from app.core.database import (
 )
 from app.core.universe import NANO_5K_SYMBOLS
 from app.data.models import CandleBar
+from app.data.providers import AngelSmartAPIDataProvider, ProviderDataError
 from app.execution.paper_broker import PaperBroker
 from app.main import app
 from app.portfolio.ledger import PortfolioLedger
@@ -710,8 +713,169 @@ def test_bel_instrument_master_token_and_warning_handling(monkeypatch, tmp_path,
   assert "BEL" not in fetched
   assert "Candle fetch backed off for BEL" in caplog.text
   assert "HTTP 429 / AB1004 TooManyRequests" in caplog.text
-  assert "cooldown=90s" in caplog.text
-  assert runner._symbol_fetch_cooldown_until["BEL"] == now + timedelta(seconds=90)
+  assert "cooldown=30s" in caplog.text
+  assert runner._symbol_fetch_cooldown_until["BEL"] == now + timedelta(seconds=30)
+
+
+def test_angel_rate_limit_pacing_retries_and_global_cooldown(monkeypatch):
+  provider = AngelSmartAPIDataProvider(api_key="TEST_KEY", jwt_token="test-token")
+  assert provider._rate_limiter.min_interval >= 2.0
+
+  class RateLimitedResponse:
+    status_code = 429
+    text = "TooManyRequests"
+
+  class RateLimitedClient:
+    def post(self, *_args, **_kwargs):
+      return RateLimitedResponse()
+
+  sleeps = []
+  monkeypatch.setattr(provider_module.time, "sleep", sleeps.append)
+  monkeypatch.setattr(provider, "_get_client", lambda: RateLimitedClient())
+  monkeypatch.setattr(provider._rate_limiter, "wait", lambda: None)
+
+  with pytest.raises(ProviderDataError, match="rate limit"):
+    provider.fetch_1m_candles(
+        "RELIANCE",
+        datetime(2026, 12, 18, 3, 45, tzinfo=timezone.utc),
+        datetime(2026, 12, 18, 4, 0, tzinfo=timezone.utc),
+        symbol_token="2885",
+        max_retries=4,
+    )
+
+  assert sleeps == [1.2, 2.4, 3.0]
+  assert 0 < provider._rate_limit_until - time.time() <= 20.0
+
+
+def test_prefetch_rate_limit_cooldown_skips_remaining_symbols(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'rate_limit_cooldown_skip.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+
+  class CoolingProvider:
+    provider_name = "ANGEL_SMARTAPI"
+
+    def __init__(self):
+      self.calls = []
+
+    def fetch_1m_candles(self, symbol, _start_utc, _end_utc, **_kwargs):
+      self.calls.append(symbol)
+      raise RuntimeError("Angel SmartAPI rate-limit cooldown active.")
+
+  provider = CoolingProvider()
+  runner.provider = provider
+  now = datetime(2026, 12, 18, 4, 0, tzinfo=timezone.utc)
+  ist_now = datetime(2026, 12, 18, 9, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+
+  with runner.SessionLocal() as db:
+    fetched = prefetch_incremental_bars(
+        runner,
+        db,
+        ["TATASTEEL", "NTPC", "BEL"],
+        now,
+        ist_now,
+    )
+
+  assert fetched == {}
+  assert provider.calls == ["TATASTEEL"]
+  assert runner._symbol_fetch_cooldown_until == {}
+
+
+def test_prefetch_candidates_prioritize_stalest_symbol(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'stale_candidate_order.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+
+  class RecordingProvider:
+    provider_name = "TEST"
+
+    def __init__(self):
+      self.calls = []
+
+    def fetch_1m_candles(self, symbol, _start_utc, _end_utc, **_kwargs):
+      self.calls.append(symbol)
+      return []
+
+  provider = RecordingProvider()
+  runner.provider = provider
+  now = datetime(2026, 12, 18, 4, 0, tzinfo=timezone.utc)
+  for symbol, minutes_old in (("TATASTEEL", 1), ("WIPRO", 3), ("NTPC", 5)):
+    runner.candle_cache.update_bars(
+        symbol,
+        [CandleBar(
+            symbol=symbol,
+            interval_minutes=1,
+            timestamp_utc=now - timedelta(minutes=minutes_old),
+            open=Decimal("100"),
+            high=Decimal("101"),
+            low=Decimal("99"),
+            close=Decimal("100"),
+            volume=100,
+            source="TEST",
+        )],
+    )
+  ist_now = datetime(2026, 12, 18, 9, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+
+  with runner.SessionLocal() as db:
+    prefetch_incremental_bars(
+        runner,
+        db,
+        ["TATASTEEL", "WIPRO", "NTPC", "BEL"],
+        now,
+        ist_now,
+    )
+
+  assert provider.calls == ["BEL", "NTPC", "WIPRO", "TATASTEEL"]
+
+
+def test_prefetch_caps_symbols_per_tick_after_staleness_sort(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'candidate_cap.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+
+  class RecordingProvider:
+    provider_name = "TEST"
+
+    def __init__(self):
+      self.calls = []
+
+    def fetch_1m_candles(self, symbol, _start_utc, _end_utc, **_kwargs):
+      self.calls.append(symbol)
+      return []
+
+  provider = RecordingProvider()
+  runner.provider = provider
+  now = datetime(2026, 12, 18, 4, 0, tzinfo=timezone.utc)
+  for symbol, minutes_old in (("TATASTEEL", 1), ("WIPRO", 3), ("NTPC", 5)):
+    runner.candle_cache.update_bars(
+        symbol,
+        [CandleBar(
+            symbol=symbol,
+            interval_minutes=1,
+            timestamp_utc=now - timedelta(minutes=minutes_old),
+            open=Decimal("100"),
+            high=Decimal("101"),
+            low=Decimal("99"),
+            close=Decimal("100"),
+            volume=100,
+            source="TEST",
+        )],
+    )
+  ist_now = datetime(2026, 12, 18, 9, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+
+  with runner.SessionLocal() as db:
+    prefetch_incremental_bars(
+        runner,
+        db,
+        ["TATASTEEL", "WIPRO", "NTPC", "BEL", "ITC", "TATAMOTORS"],
+        now,
+        ist_now,
+    )
+
+  assert provider.calls == ["BEL", "ITC", "TATAMOTORS", "NTPC"]
 
 
 def test_nifty_incremental_fetch_and_lag_warning(monkeypatch, tmp_path, caplog):
@@ -770,6 +934,101 @@ def test_nifty_incremental_fetch_and_lag_warning(monkeypatch, tmp_path, caplog):
   assert provider.requested_start == (now - timedelta(minutes=7))
   assert result["status"] in ("ORB_READY_PAPER", "ORB_FORMING", "NO_NIFTY_DATA")
   assert "NIFTY candle lag warning" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        "Angel SmartAPI rate-limit cooldown active.",
+        "HTTP 429 TooManyRequests AB1004",
+    ],
+)
+def test_nifty_rate_limit_cooldown_uses_short_retry_skip(monkeypatch, tmp_path, caplog, error_text):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'nifty_rate_limit_cooldown.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  resolver = SimpleNamespace(
+      get_nearest_expiry=lambda _symbol: "22DEC2026",
+      get_contract_by_symbol=lambda _symbol: None,
+  )
+  engine = NiftyOptionsMomentumEngine(resolver=resolver)
+
+  class CoolingProvider:
+    provider_name = "ANGEL_SMARTAPI"
+
+    def fetch_1m_candles(self, *_args, **_kwargs):
+      raise RuntimeError(error_text)
+
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+      options_engine=engine,
+      options_resolver=resolver,
+      enable_options_runner=True,
+  )
+  runner.provider = CoolingProvider()
+  runner.live_gateway = None
+  now = datetime(2026, 12, 18, 4, 30, tzinfo=timezone.utc)
+
+  result = runner.job_options_tick(now_utc=now)
+
+  assert result["status"] == "NO_NIFTY_DATA"
+  assert runner._nifty_fetch_cooldown_until == now + timedelta(seconds=1)
+  assert "cooldown=1s" in caplog.text
+
+
+def test_intraday_fetches_nifty_before_equity_and_reuses_prefetch(monkeypatch, tmp_path):
+  monkeypatch.setenv("ALPHATRADE_EXECUTION_MODE", "PAPER")
+  db_url = f"sqlite:///{tmp_path / 'nifty_before_equity.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  resolver = SimpleNamespace(
+      get_nearest_expiry=lambda _symbol: "22DEC2026",
+      get_contract_by_symbol=lambda _symbol: None,
+  )
+  runner = ScheduledDailyRunner(
+      config=cfg,
+      database_url=db_url,
+      enable_intraday_poll=False,
+      options_engine=NiftyOptionsMomentumEngine(resolver=resolver),
+      options_resolver=resolver,
+      enable_options_runner=True,
+  )
+  runner.live_gateway = None
+
+  class OrderedProvider:
+    provider_name = "TEST"
+
+    def __init__(self):
+      self.calls = []
+
+    def fetch_1m_candles(self, symbol, start_utc, _end_utc, **_kwargs):
+      self.calls.append(symbol)
+      count = 15 if symbol == "NIFTY" else 45
+      return [
+          CandleBar(
+              symbol=symbol,
+              interval_minutes=1,
+              timestamp_utc=start_utc + timedelta(minutes=minute),
+              open=Decimal("100"),
+              high=Decimal("101"),
+              low=Decimal("99"),
+              close=Decimal("100"),
+              volume=1000,
+              source="TEST",
+          )
+          for minute in range(count)
+      ]
+
+  provider = OrderedProvider()
+  runner.provider = provider
+  result = runner.job_intraday_tick(
+      now_utc=ist_datetime(2026, 12, 18, 10, 5),
+      symbols=["TATASTEEL"],
+  )
+
+  assert provider.calls == ["NIFTY", "TATASTEEL"]
+  assert result["options_tick"]["status"] == "ORB_READY_PAPER"
 
 
 def test_split_tick_latency_fields_and_internal_sla(monkeypatch, tmp_path):
