@@ -337,6 +337,7 @@ def initialize_runtime() -> None:
     # Meta Strategy Ensemble
     _meta_ensemble = MetaStrategyEnsemble()
     _daily_runner.meta_ensemble = _meta_ensemble
+    _daily_runner.streaming_handler = _streaming_handler
 
     # Recovery, Compliance, Preflight, Options Singletons
     _recovery_mgr = HotStateSnapshotManager(

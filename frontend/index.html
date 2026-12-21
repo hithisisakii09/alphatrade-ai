@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/assets/styles.css" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261221b" />
 </head>
 
 <body>
@@ -345,9 +345,11 @@
             <select id="market-chart-symbol"
               style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem;">
               <option value="TATASTEEL" selected>TATASTEEL</option>
-              <option value="RELIANCE">RELIANCE</option>
-              <option value="TCS">TCS</option>
-              <option value="INFY">INFY</option>
+              <option value="NTPC">NTPC</option>
+              <option value="POWERGRID">POWERGRID</option>
+              <option value="BEL">BEL</option>
+              <option value="WIPRO">WIPRO</option>
+              <option value="ITC">ITC</option>
               <option value="NIFTY">NIFTY</option>
             </select>
             <button id="btn-refresh-candles" class="tab-btn active"
@@ -506,10 +508,11 @@
             <select id="ensemble-symbol-select"
               style="padding:0.3rem 0.6rem; border-radius:4px; border:1px solid var(--border); font-size:0.85rem; background:var(--bg); color:var(--text);">
               <option value="TATASTEEL" selected>TATASTEEL</option>
-              <option value="RELIANCE">RELIANCE</option>
-              <option value="TCS">TCS</option>
-              <option value="INFY">INFY</option>
-              <option value="HDFCBANK">HDFCBANK</option>
+              <option value="NTPC">NTPC</option>
+              <option value="POWERGRID">POWERGRID</option>
+              <option value="BEL">BEL</option>
+              <option value="WIPRO">WIPRO</option>
+              <option value="ITC">ITC</option>
             </select>
             <button class="action-btn" id="btn-refresh-ensemble"
               style="background:var(--navy); color:#fff; border-color:var(--navy); padding:0.4rem 0.8rem; font-size:0.82rem;">
@@ -1832,9 +1835,9 @@
     </section>
   </main>
 
-  <script defer src="/assets/api.js"></script>
-  <script defer src="/assets/charts.js"></script>
-  <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/api.js?v=20261221b"></script>
+  <script defer src="/assets/charts.js?v=20261221b"></script>
+  <script defer src="/assets/app.js?v=20261221b"></script>
 </body>
 
 </html>

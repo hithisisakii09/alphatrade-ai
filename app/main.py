@@ -77,6 +77,13 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 _assets_dir = Path(__file__).resolve().parents[1] / "frontend" / "assets"
 if _assets_dir.is_dir():
+  @app.middleware("http")
+  async def assets_no_cache_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/assets/"):
+      response.headers["Cache-Control"] = "no-cache"
+    return response
+
   app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="frontend-assets")
 
 if __name__ == "__main__":

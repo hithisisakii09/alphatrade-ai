@@ -149,16 +149,8 @@ class ScheduledDailyRunner:
       )
     else:
       self.symbols_universe = [
-          "RELIANCE",
-          "TCS",
-          "INFY",
-          "HDFCBANK",
-          "ICICIBANK",
-          "SBIN",
-          "BHARTIARTL",
-          "ITC",
-          "LT",
-          "AXISBANK",
+          "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK",
+          "SBIN", "BHARTIARTL", "ITC", "LT", "AXISBANK",
       ]
     self.prev_daily_closes: dict[str, Decimal] = {}
     self.candle_cache = LiveCandleCache(orb_minutes=self.config.strategy.opening_range_minutes)
@@ -172,6 +164,8 @@ class ScheduledDailyRunner:
     self._no_creds_logged_date: str | None = None
     self.recent_tick_latencies: list[dict[str, Any]] = []
     self.total_ticks_executed: int = 0
+    self.streaming_handler: Any = None
+    self.ws_client: Any = None
 
     if enable_intraday_poll is not None:
       self.enable_intraday_poll = enable_intraday_poll
@@ -197,6 +191,7 @@ class ScheduledDailyRunner:
         on_recovery_callback=_on_feed_recovered,
         calendar=self.calendar,
     )
+    self.watchdog.register_active_symbols(self.symbols_universe)
     if getattr(self.risk_engine, "notification_service", None) is None:
       self.risk_engine.notification_service = self.notification_service
 
@@ -329,9 +324,14 @@ class ScheduledDailyRunner:
     if not self.scheduler.running:
       self.scheduler.start()
       self._is_active = True
+      if self.enable_intraday_poll and self.streaming_handler is not None:
+        from app.services.runner_equity import ensure_websocket_streaming
+        ensure_websocket_streaming(self)
       logger.info("ScheduledDailyRunner started with %d intraday cron jobs.", len(self.scheduler.get_jobs()))
 
   def stop(self, wait: bool = False) -> None:
+    if getattr(self, "ws_client", None) is not None:
+      self.ws_client.stop()
     if self.scheduler.running:
       self.scheduler.shutdown(wait=wait)
       self._is_active = False
