@@ -25,7 +25,8 @@ from app.reporting.reports import generate_daily_report
 from app.core.execution_guard import is_live_mode_authorized
 from app.core.money import round_paise, to_decimal
 from app.data.models import CandleBar
-from app.data.providers import ProviderAuthenticationError
+from app.data.providers import ANGEL_SYMBOL_TOKENS, ProviderAuthenticationError
+from app.data.streaming import AngelSmartWebSocketClient
 from app.data.validator import aggregate_1m_to_nm
 from app.execution.gateway import BrokerOrderRequest
 from app.execution.paper_broker import PaperBroker
@@ -88,8 +89,111 @@ def skip_no_credentials(runner, session_date: str, dt_ist: datetime) -> dict[str
   }
 
 
+def persist_completed_ws_bar(runner, bar: CandleBar, db=None) -> bool:
+  """Validates a completed WebSocket 1m bar, updates cache + watchdog, and persists to market_candles."""
+  if not runner.validator.validate_bar(bar)[0]:
+    return False
+  if bar.symbol in runner.validator.quarantined_symbols:
+    return False
+  runner.candle_cache.update_bars(bar.symbol, [bar])
+  if getattr(runner, "watchdog", None) is not None:
+    runner.watchdog.record_symbol_bar(bar.symbol, bar.timestamp_utc)
+
+  def _write_bar(session) -> None:
+    exists = session.query(MarketCandleRecord).filter(
+        MarketCandleRecord.symbol == bar.symbol,
+        MarketCandleRecord.interval_minutes == 1,
+        MarketCandleRecord.timestamp_utc == bar.timestamp_utc,
+    ).first()
+    if exists is None:
+      session.add(MarketCandleRecord(
+          symbol=bar.symbol,
+          timestamp_utc=bar.timestamp_utc,
+          open=bar.open,
+          high=bar.high,
+          low=bar.low,
+          close=bar.close,
+          volume=bar.volume,
+          interval_minutes=1,
+          source=bar.source,
+      ))
+      session.commit()
+
+  if db is not None:
+    _write_bar(db)
+  else:
+    with runner.SessionLocal() as own_db:
+      _write_bar(own_db)
+  return True
+
+
+def ensure_websocket_streaming(runner, db=None, connect_client: bool = True) -> list[str]:
+  """Registers NANO_5K + NIFTY + open-position symbols on streaming_handler and starts Angel WS."""
+  sh = getattr(runner, "streaming_handler", None)
+  if sh is None:
+    return []
+
+  open_syms: list[str] = []
+  if db is not None:
+    open_syms = [p.symbol for p in db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()]
+  else:
+    try:
+      with runner.SessionLocal() as own_db:
+        open_syms = [p.symbol for p in own_db.query(PositionRecord).filter(PositionRecord.status == "OPEN").all()]
+    except Exception:
+      open_syms = []
+
+  target_syms = list(dict.fromkeys([*(getattr(runner, "symbols_universe", []) or []), "NIFTY", *open_syms]))
+  registered: list[str] = []
+  for sym in target_syms:
+    sym_u = str(sym).strip().upper()
+    token = ANGEL_SYMBOL_TOKENS.get(sym_u)
+    if not token and hasattr(runner.provider, "resolve_symbol_token"):
+      try:
+        token = runner.provider.resolve_symbol_token(sym_u)
+      except Exception:
+        token = None
+    if token:
+      sh.register_instrument(sym_u, str(token))
+      registered.append(sym_u)
+
+  if sh.on_bar_completed is None:
+    sh.on_bar_completed = lambda bar: persist_completed_ws_bar(runner, bar)
+
+  if connect_client and os.environ.get("ALPHATRADE_TESTING") != "1" and has_provider_credentials(runner):
+    prov = runner.provider
+    if getattr(prov, "provider_name", "") == "ANGEL_SMARTAPI":
+      ws_client = getattr(runner, "ws_client", None)
+      if ws_client is None or not ws_client.is_running:
+        try:
+          if not getattr(prov, "jwt_token", None) or not getattr(prov, "feed_token", None):
+            if getattr(prov, "password", None):
+              prov.login()
+          if getattr(prov, "jwt_token", None) and getattr(prov, "feed_token", None):
+            ws_client = AngelSmartWebSocketClient(
+                handler=sh,
+                api_key=prov.api_key,
+                client_code=prov.client_code,
+                jwt_token=prov.jwt_token,
+                feed_token=prov.feed_token,
+            )
+            runner.ws_client = ws_client
+            ws_client.start()
+            logger.info("AngelSmartWebSocketClient started for %d instruments.", len(registered))
+        except Exception as exc:
+          logger.warning("AngelSmartWebSocketClient startup deferred: %s", exc)
+
+  return registered
+
+
 def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_ist: datetime) -> dict[str, list[CandleBar]]:
-  """Fetch symbols sequentially, then validate and persist them in the main DB session."""
+  """Flushes completed WS bars and uses REST getCandleData only for startup backfill or WS fallback."""
+  sh = getattr(runner, "streaming_handler", None)
+  if sh is not None and hasattr(sh, "bar_aggregator"):
+    for flushed_bar in sh.bar_aggregator.flush_stale_buckets(ts):
+      persist_completed_ws_bar(runner, flushed_bar, db=db)
+
+  ws_active = bool(sh is not None and getattr(sh, "ws_connected", False))
   candidates: list[str] = []
   cooldowns = getattr(runner, "_symbol_fetch_cooldown_until", None)
   if cooldowns is None:
@@ -102,6 +206,12 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
       continue
     cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
     if cached_last_ts is not None and (ts - cached_last_ts) < timedelta(seconds=55):
+      continue
+    if (
+        ws_active
+        and cached_last_ts is not None
+        and sh.bar_aggregator.is_symbol_fresh(sym, ts, max_lag_seconds=120.0)
+    ):
       continue
     candidates.append(sym)
 
@@ -423,6 +533,8 @@ def run_intraday_equity_tick(
         logger.warning("NIFTY prefetch before equity ingestion failed: %s", nifty_err)
 
     if custom_bars_by_symbol is None:
+      if getattr(runner, "streaming_handler", None) is not None and not runner.streaming_handler.books:
+        ensure_websocket_streaming(runner, db=db)
       prefetch_incremental_bars(runner, db, list(target_symbols), ts, dt_ist)
       runner._last_broker_fetch_ms += nifty_broker_fetch_ms
 

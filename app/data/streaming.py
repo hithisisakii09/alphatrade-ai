@@ -9,16 +9,19 @@ Conforms strictly to institutional market data standards:
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+import json
 import struct
 import threading
 import logging
 import time
 from typing import Any, Callable
 
+from app.core.clock import to_ist
 from app.core.execution_guard import assert_safe_execution_mode
 from app.core.money import round_price, to_decimal
+from app.data.models import CandleBar
 from app.market.microstructure import OrderBookDepth, OrderBookLevel
 
 
@@ -323,6 +326,155 @@ class LiveOrderBook:
       }
 
 
+@dataclass
+class _ActiveMinuteBucket:
+  symbol: str
+  minute_ts: datetime
+  open: Decimal
+  high: Decimal
+  low: Decimal
+  close: Decimal
+  volume: int = 0
+
+
+class LiveBarAggregator:
+  """Thread-safe 1-minute UTC OHLCV bar builder from live WebSocket ticks."""
+
+  def __init__(self, source: str = "ANGEL_WS"):
+    self.source = source
+    self._lock = threading.Lock()
+    self._active: dict[str, _ActiveMinuteBucket] = {}
+    self._last_completed_minute: dict[str, datetime] = {}
+    self._last_seq: dict[str, int] = {}
+    self._last_tick_ts: dict[str, datetime] = {}
+    self._last_cum_volume: dict[str, int] = {}
+
+  def process_tick(self, symbol: str, tick: StreamingTickPacket) -> CandleBar | None:
+    """Ingests a tick and returns a completed CandleBar when the minute rolls over."""
+    sym = symbol.strip().upper()
+    price = round_price(tick.last_traded_price)
+    if price <= Decimal("0.00"):
+      return None
+
+    tick_ts = tick.exchange_timestamp_utc
+    if tick_ts.tzinfo is None:
+      tick_ts = tick_ts.replace(tzinfo=timezone.utc)
+    else:
+      tick_ts = tick_ts.astimezone(timezone.utc)
+    minute_ts = tick_ts.replace(second=0, microsecond=0)
+
+    with self._lock:
+      last_done = self._last_completed_minute.get(sym)
+      if last_done is not None and minute_ts <= last_done:
+        return None
+
+      prev_ts = self._last_tick_ts.get(sym)
+      if prev_ts is not None and tick_ts < prev_ts:
+        return None
+
+      seq = int(tick.sequence_number or 0)
+      prev_seq = self._last_seq.get(sym, 0)
+      if seq > 0 and prev_seq > 0 and seq <= prev_seq and prev_ts is not None and tick_ts == prev_ts:
+        return None
+
+      if seq > 0:
+        self._last_seq[sym] = seq
+      self._last_tick_ts[sym] = tick_ts
+
+      # Compute exact per-tick volume delta from cumulative volume_traded_today
+      cum_vol = int(tick.volume_traded_today or 0)
+      if cum_vol > 0:
+        prev_cum = self._last_cum_volume.get(sym)
+        if prev_cum is None:
+          vol_delta = max(0, int(tick.last_traded_quantity or 0))
+        elif cum_vol >= prev_cum:
+          vol_delta = cum_vol - prev_cum
+        else:
+          vol_delta = cum_vol
+        self._last_cum_volume[sym] = cum_vol
+      else:
+        vol_delta = max(0, int(tick.last_traded_quantity or 0))
+
+      bucket = self._active.get(sym)
+      completed: CandleBar | None = None
+      if bucket is None:
+        self._active[sym] = _ActiveMinuteBucket(
+            symbol=sym,
+            minute_ts=minute_ts,
+            open=price,
+            high=price,
+            low=price,
+            close=price,
+            volume=vol_delta,
+        )
+      elif minute_ts > bucket.minute_ts:
+        completed = CandleBar(
+            symbol=sym,
+            timestamp_utc=bucket.minute_ts,
+            open=bucket.open,
+            high=bucket.high,
+            low=bucket.low,
+            close=bucket.close,
+            volume=bucket.volume,
+            interval_minutes=1,
+            source=self.source,
+        )
+        self._last_completed_minute[sym] = bucket.minute_ts
+        self._active[sym] = _ActiveMinuteBucket(
+            symbol=sym,
+            minute_ts=minute_ts,
+            open=price,
+            high=price,
+            low=price,
+            close=price,
+            volume=vol_delta,
+        )
+      else:
+        if price > bucket.high:
+          bucket.high = price
+        if price < bucket.low:
+          bucket.low = price
+        bucket.close = price
+        bucket.volume += vol_delta
+
+      return completed
+
+  def flush_stale_buckets(self, now_utc: datetime | None = None) -> list[CandleBar]:
+    """Finalizes any active minute buckets whose minute has already elapsed."""
+    ts = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    current_minute = ts.replace(second=0, microsecond=0)
+    flushed: list[CandleBar] = []
+    with self._lock:
+      for sym in list(self._active.keys()):
+        bucket = self._active[sym]
+        if bucket.minute_ts < current_minute:
+          flushed.append(CandleBar(
+              symbol=sym,
+              timestamp_utc=bucket.minute_ts,
+              open=bucket.open,
+              high=bucket.high,
+              low=bucket.low,
+              close=bucket.close,
+              volume=bucket.volume,
+              interval_minutes=1,
+              source=self.source,
+          ))
+          self._last_completed_minute[sym] = bucket.minute_ts
+          del self._active[sym]
+    return flushed
+
+  def get_last_tick_utc(self, symbol: str) -> datetime | None:
+    with self._lock:
+      return self._last_tick_ts.get(symbol.strip().upper())
+
+  def is_symbol_fresh(self, symbol: str, now_utc: datetime | None = None, max_lag_seconds: float = 90.0) -> bool:
+    ts = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    last_ts = self.get_last_tick_utc(symbol)
+    if last_ts is None:
+      return False
+    return (ts - last_ts).total_seconds() <= max_lag_seconds
+
+
 class StreamingFeedHandler:
   """High-throughput WebSocket streaming feed handler managing live subscriptions."""
 
@@ -332,9 +484,15 @@ class StreamingFeedHandler:
     self.token_to_symbol: dict[str, str] = {}
     self.symbol_to_token: dict[str, str] = {}
     self.callbacks: list[Callable[[StreamingTickPacket, OrderBookDepth], None]] = []
+    self.bar_aggregator = LiveBarAggregator()
+    self.on_bar_completed: Callable[[CandleBar], None] | None = None
 
     # Operational telemetry
     self.is_connected: bool = True
+    self.ws_connected: bool = False
+    self.reconnect_count: int = 0
+    self.last_tick_utc: datetime | None = None
+    self.last_tick_by_symbol: dict[str, datetime] = {}
     self.total_frames_processed: int = 0
     self.total_bytes_processed: int = 0
     self.dropped_frames: int = 0
@@ -344,11 +502,13 @@ class StreamingFeedHandler:
 
   def register_instrument(self, symbol: str, token: str) -> None:
     """Registers an instrument token for live tracking."""
+    sym = symbol.strip().upper()
+    tok = str(token).strip()
     with self._lock:
-      self.token_to_symbol[token] = symbol
-      self.symbol_to_token[symbol] = token
-      if token not in self.books:
-        self.books[token] = LiveOrderBook(symbol=symbol, token=token)
+      self.token_to_symbol[tok] = sym
+      self.symbol_to_token[sym] = tok
+      if tok not in self.books:
+        self.books[tok] = LiveOrderBook(symbol=sym, token=tok)
 
   def add_tick_callback(self, cb: Callable[[StreamingTickPacket, OrderBookDepth], None]) -> None:
     """Registers an asynchronous callback to receive real-time tick and depth events."""
@@ -356,9 +516,11 @@ class StreamingFeedHandler:
       self.callbacks.append(cb)
 
   def handle_binary_frame(self, frame_bytes: bytes, arrival_time: float | None = None) -> StreamingTickPacket:
-    """Parses binary frame, updates local order book, and dispatches callbacks."""
+    """Parses binary frame, updates local order book, aggregates 1m bars, and dispatches callbacks."""
     t_start = arrival_time or time.time()
     packet = BinaryPacketParser.parse_packet(frame_bytes)
+    completed_bar: CandleBar | None = None
+    bar_cb: Callable[[CandleBar], None] | None = None
 
     with self._lock:
       self.total_frames_processed += 1
@@ -371,13 +533,23 @@ class StreamingFeedHandler:
 
       book.update_from_tick(packet)
       depth_snapshot = book.get_snapshot()
+      self.last_tick_utc = packet.exchange_timestamp_utc
+      self.last_tick_by_symbol[book.symbol] = packet.exchange_timestamp_utc
       callbacks_snapshot = list(self.callbacks)
+      bar_cb = self.on_bar_completed
+      completed_bar = self.bar_aggregator.process_tick(book.symbol, packet)
 
       # Profile processing latency (ms)
       latency_ms = (time.time() - t_start) * 1000.0
       self._latencies_ms.append(latency_ms)
       if len(self._latencies_ms) > 10000:
         self._latencies_ms = self._latencies_ms[-5000:]
+
+    if completed_bar is not None and bar_cb is not None:
+      try:
+        bar_cb(completed_bar)
+      except Exception:
+        logging.getLogger(__name__).warning("Completed bar callback failed", exc_info=True)
 
     # Dispatch callbacks outside lock using thread-safe snapshot
     for cb in callbacks_snapshot:
@@ -403,15 +575,115 @@ class StreamingFeedHandler:
       else:
         p50 = p95 = p99 = 0.0
 
+      last_tick_iso = self.last_tick_utc.isoformat() if self.last_tick_utc else None
+      last_tick_ist = to_ist(self.last_tick_utc).isoformat() if self.last_tick_utc else None
       return {
           "is_connected": self.is_connected,
+          "ws_connected": self.ws_connected,
+          "reconnect_count": self.reconnect_count,
           "subscribed_instruments_count": len(self.books),
+          "subscribed_symbols": list(self.symbol_to_token.keys()),
           "total_frames_processed": self.total_frames_processed,
           "total_bytes_processed": self.total_bytes_processed,
           "throughput_frames_per_sec": round(fps, 2),
           "dropped_frames": self.dropped_frames,
+          "last_tick_utc": last_tick_iso,
+          "last_tick_ist": last_tick_ist,
           "latency_p50_ms": round(p50, 4),
           "latency_p95_ms": round(p95, 4),
           "latency_p99_ms": round(p99, 4),
           "timestamp_utc": datetime.now(timezone.utc).isoformat(),
       }
+
+
+class AngelSmartWebSocketClient:
+  """Background Angel SmartAPI WebSocket v2 client streaming binary ticks into StreamingFeedHandler."""
+
+  WS_URL = "wss://smartapisocket.angelone.in/smart-stream"
+
+  def __init__(
+      self,
+      handler: StreamingFeedHandler,
+      api_key: str,
+      client_code: str,
+      jwt_token: str,
+      feed_token: str,
+      mode: int = SUBSCRIPTION_MODE_SNAPQUOTE,
+  ):
+    self.handler = handler
+    self.api_key = api_key
+    self.client_code = client_code
+    self.jwt_token = jwt_token
+    self.feed_token = feed_token
+    self.mode = mode
+    self._stop_event = threading.Event()
+    self._thread: threading.Thread | None = None
+    self._logger = logging.getLogger(__name__)
+
+  @property
+  def is_running(self) -> bool:
+    return self._thread is not None and self._thread.is_alive() and not self._stop_event.is_set()
+
+  def start(self) -> None:
+    if self.is_running:
+      return
+    self._stop_event.clear()
+    self._thread = threading.Thread(target=self._run_loop, name="angel-ws-stream", daemon=True)
+    self._thread.start()
+
+  def stop(self) -> None:
+    self._stop_event.set()
+    self.handler.ws_connected = False
+    if self._thread is not None and self._thread.is_alive():
+      self._thread.join(timeout=2.0)
+
+  def build_subscribe_payload(self) -> str:
+    tokens = list(self.handler.token_to_symbol.keys())
+    return json.dumps({
+        "correlationID": "alphatrade_ws_1",
+        "action": 1,
+        "params": {
+            "mode": self.mode,
+            "tokenList": [{"exchangeType": EXCHANGE_NSE_CM, "tokens": tokens}],
+        },
+    })
+
+  def _run_loop(self) -> None:
+    from websockets.sync.client import connect
+
+    backoff = 1.0
+    while not self._stop_event.is_set():
+      auth = self.jwt_token if self.jwt_token.startswith("Bearer ") else f"Bearer {self.jwt_token}"
+      headers = {
+          "Authorization": auth,
+          "x-api-key": self.api_key,
+          "x-client-code": self.client_code,
+          "x-feed-token": self.feed_token,
+      }
+      try:
+        with connect(self.WS_URL, additional_headers=headers, open_timeout=10.0, close_timeout=2.0) as ws:
+          self.handler.ws_connected = True
+          backoff = 1.0
+          if self.handler.token_to_symbol:
+            ws.send(self.build_subscribe_payload())
+          last_ping = time.monotonic()
+          while not self._stop_event.is_set():
+            try:
+              msg = ws.recv(timeout=5.0)
+              if isinstance(msg, bytes):
+                self.handler.handle_binary_frame(msg)
+            except TimeoutError:
+              pass
+            if time.monotonic() - last_ping >= 25.0:
+              ws.send("ping")
+              last_ping = time.monotonic()
+      except Exception as exc:
+        self.handler.ws_connected = False
+        if self._stop_event.is_set():
+          break
+        self.handler.reconnect_count += 1
+        self._logger.warning("[%s] Angel WS disconnected (%s); reconnecting in %.1fs", datetime.now(timezone.utc).isoformat(), exc, backoff)
+        self._stop_event.wait(backoff)
+        backoff = min(30.0, backoff * 2.0)
+      else:
+        self.handler.ws_connected = False
