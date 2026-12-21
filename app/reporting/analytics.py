@@ -125,7 +125,14 @@ def compute_trade_analytics(db: Session, session_date: str | None = None, user_i
       }
     s_entry = sector_stats[sec]
     s_entry["trade_count"] += 1
-    total_fees = to_decimal(p.entry_fees_inr) + to_decimal(p.exit_fees_inr)
+    entry_fees = to_decimal(p.entry_fees_inr)
+    exit_fees = to_decimal(p.exit_fees_inr)
+    if entry_fees == Decimal("0.00") and is_closed and p.exit_price is not None:
+      gross_closed = (to_decimal(p.exit_price) - to_decimal(p.entry_price)) * Decimal(p.quantity)
+      implied_entry = round_paise(gross_closed - pnl - exit_fees)
+      if implied_entry > Decimal("0.00"):
+        entry_fees = implied_entry
+    total_fees = entry_fees + exit_fees
     s_entry["fees_inr"] = round_paise(s_entry["fees_inr"] + total_fees)
     s_entry["net_pnl_inr"] = round_paise(s_entry["net_pnl_inr"] + pnl)
     if is_closed:
@@ -155,8 +162,8 @@ def compute_trade_analytics(db: Session, session_date: str | None = None, user_i
         "highest_price": str(p.highest_price_since_entry),
         "exit_reason": p.exit_reason,
         "realized_pnl_inr": str(p.realized_pnl_inr),
-        "entry_fees_inr": str(p.entry_fees_inr),
-        "exit_fees_inr": str(p.exit_fees_inr),
+        "entry_fees_inr": str(entry_fees),
+        "exit_fees_inr": str(exit_fees),
         "total_fees_inr": str(total_fees),
         "mfe_points": analytics["mfe_points"],
         "mfe_r": analytics["mfe_r"],
@@ -173,7 +180,7 @@ def compute_trade_analytics(db: Session, session_date: str | None = None, user_i
   win_rate_pct = round_price((Decimal(total_wins_cnt) / Decimal(closed_cnt)) * Decimal("100")) if closed_cnt > 0 else Decimal("0.00")
   gross_wins_sum = sum(wins, Decimal("0.00"))
   gross_losses_sum = abs(sum(losses, Decimal("0.00")))
-  profit_factor = round_price(gross_wins_sum / gross_losses_sum) if gross_losses_sum > Decimal("0") else (Decimal("999.00") if gross_wins_sum > 0 else Decimal("0.00"))
+  profit_factor = round_price(gross_wins_sum / gross_losses_sum) if gross_losses_sum > Decimal("0") else (None if gross_wins_sum > 0 else Decimal("0.00"))
 
   avg_win = round_paise(gross_wins_sum / Decimal(total_wins_cnt)) if total_wins_cnt > 0 else Decimal("0.00")
   avg_loss = round_paise(gross_losses_sum / Decimal(total_losses_cnt)) if total_losses_cnt > 0 else Decimal("0.00")
@@ -212,7 +219,7 @@ def compute_trade_analytics(db: Session, session_date: str | None = None, user_i
       "winning_trades": total_wins_cnt,
       "losing_trades": total_losses_cnt,
       "win_rate_pct": str(win_rate_pct),
-      "profit_factor": str(profit_factor),
+      "profit_factor": str(profit_factor) if profit_factor is not None else None,
       "avg_win_inr": str(avg_win),
       "avg_loss_inr": str(avg_loss),
       "payoff_ratio": str(payoff_ratio),

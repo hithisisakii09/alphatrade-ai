@@ -346,7 +346,7 @@ class ScheduledDailyRunner:
         {
             "id": j.id,
             "name": j.name,
-            "next_run_time": str(getattr(j, "next_run_time", None)),
+            "next_run_time": to_ist(nrt).isoformat() if (nrt := getattr(j, "next_run_time", None)) is not None else "None",
             "trigger": str(j.trigger),
         }
         for j in self.scheduler.get_jobs()

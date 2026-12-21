@@ -285,41 +285,41 @@ def _evaluate_point(
 
     from app.core.database import BacktestTradeRecord, init_db
     _conn, SessionLocal = init_db("sqlite:///:memory:")
-    with SessionLocal() as db:
-        backtester = EventDrivenBacktester(db, cfg)
-        split_bars: Dict[str, List[CandleBar]] = {}
-        for sym, bars in bars_by_symbol.items():
-            is_part, oos_part = split_bars_chronologically(bars, is_fraction)
-            chosen = oos_part if split_mode == "OOS" else is_part
-            if chosen:
-                split_bars[sym] = chosen
+    try:
+      with SessionLocal() as db:
+          backtester = EventDrivenBacktester(db, cfg)
+          split_bars: Dict[str, List[CandleBar]] = {}
+          for sym, bars in bars_by_symbol.items():
+              is_part, oos_part = split_bars_chronologically(bars, is_fraction)
+              chosen = oos_part if split_mode == "OOS" else is_part
+              if chosen:
+                  split_bars[sym] = chosen
 
-        if not any(split_bars.values()):
-            elapsed = time.time() - t0
-            _conn.close()
-            ci_low, ci_high = Decimal("0.00"), Decimal("0.00")
-            return ParameterEvalResult(
-                point=point, total_trades=0, wins=0, win_rate_pct=Decimal("0.00"),
-                win_rate_ci_lower=ci_low, win_rate_ci_upper=ci_high,
-                profit_factor=Decimal("0.00"), net_expectancy_r=Decimal("0.00"),
-                expectancy_ci_lower_r=Decimal("0.00"), expectancy_ci_upper_r=Decimal("0.00"),
-                sharpe_ratio=Decimal("0.00"), sortino_ratio=Decimal("0.00"),
-                max_drawdown_pct=Decimal("0.00"), avg_cost_to_risk_pct=Decimal("0.00"),
-                t_statistic=Decimal("0.00"), p_value=Decimal("1.00"),
-                rejection_of_null=False, evaluation_time_s=elapsed,
-            )
+          if not any(split_bars.values()):
+              elapsed = time.time() - t0
+              ci_low, ci_high = Decimal("0.00"), Decimal("0.00")
+              return ParameterEvalResult(
+                  point=point, total_trades=0, wins=0, win_rate_pct=Decimal("0.00"),
+                  win_rate_ci_lower=ci_low, win_rate_ci_upper=ci_high,
+                  profit_factor=Decimal("0.00"), net_expectancy_r=Decimal("0.00"),
+                  expectancy_ci_lower_r=Decimal("0.00"), expectancy_ci_upper_r=Decimal("0.00"),
+                  sharpe_ratio=Decimal("0.00"), sortino_ratio=Decimal("0.00"),
+                  max_drawdown_pct=Decimal("0.00"), avg_cost_to_risk_pct=Decimal("0.00"),
+                  t_statistic=Decimal("0.00"), p_value=Decimal("1.00"),
+                  rejection_of_null=False, evaluation_time_s=elapsed,
+              )
 
-        summary = backtester.run_backtest(
-            bars_1m_by_symbol=split_bars,
-            prev_closes_by_symbol=prev_closes,
-            dataset_id=dataset_id,
-        )
-        elapsed = time.time() - t0
+          summary = backtester.run_backtest(
+              bars_1m_by_symbol=split_bars,
+              prev_closes_by_symbol=prev_closes,
+              dataset_id=dataset_id,
+          )
+          elapsed = time.time() - t0
 
-        rows = db.query(BacktestTradeRecord).all()
-        r_multiples: List[Decimal] = [to_decimal(str(r.r_multiple_net)) for r in rows]
-
-    _conn.close()
+          rows = db.query(BacktestTradeRecord).all()
+          r_multiples: List[Decimal] = [to_decimal(str(r.r_multiple_net)) for r in rows]
+    finally:
+      _conn.close()
 
     wins = summary.wins
     total = summary.total_trades

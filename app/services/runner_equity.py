@@ -124,9 +124,9 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
         return [], None
       fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
       if "symbol_token" in fetch_params:
-        raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=2)
+        raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=1)
       elif "max_retries" in fetch_params:
-        raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=2)
+        raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts, max_retries=1)
       else:
         raw_bars = runner.provider.fetch_1m_candles(sym, fetch_start_utc, ts)
       return raw_bars, None
@@ -180,7 +180,8 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
       cooldown_seconds = 30 if "429" in error_description or "too many requests" in error_description.lower() else 90
       cooldowns[sym] = ts + timedelta(seconds=cooldown_seconds)
       logger.warning(
-          "Candle fetch backed off for %s: %s; cooldown=%ss",
+          "[%s] Candle fetch backed off for %s: %s; cooldown=%ss",
+          ts.isoformat(),
           sym,
           error_description,
           cooldown_seconds,
@@ -194,6 +195,8 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
     ]
     if valid_bars:
       runner.candle_cache.update_bars(sym, valid_bars)
+      if getattr(runner, "watchdog", None) is not None:
+        runner.watchdog.record_symbol_bar(sym, valid_bars[-1].timestamp_utc)
       existing_ts = {
           r.timestamp_utc
           for r in db.query(MarketCandleRecord)
@@ -434,7 +437,7 @@ def run_intraday_equity_tick(
 
         valid_bars = runner.candle_cache.get_bars(sym)
         if not valid_bars:
-          logger.warning("Symbol %s skipped: missing bars for this session.", sym)
+          logger.warning("[%s] Symbol %s skipped: missing bars for this session.", ts.isoformat(), sym)
           continue
 
         summary["symbols_evaluated"] += 1

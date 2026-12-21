@@ -279,10 +279,10 @@ def prefetch_nifty_candles(runner, now_utc: datetime) -> list[CandleBar]:
       fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
       if "symbol_token" in fetch_params:
         raw_nifty = runner.provider.fetch_1m_candles(
-            "NIFTY", start_utc, ts, symbol_token="99926000", max_retries=2
+            "NIFTY", start_utc, ts, symbol_token="99926000", max_retries=1
         )
       elif "max_retries" in fetch_params:
-        raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, max_retries=2)
+        raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, max_retries=1)
       else:
         raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
       valid_nifty = [bar for bar in raw_nifty if runner.validator.validate_bar(bar)[0]]
@@ -291,7 +291,8 @@ def prefetch_nifty_candles(runner, now_utc: datetime) -> list[CandleBar]:
         lag_seconds = (ts - latest_nifty).total_seconds()
         if lag_seconds > 120:
           logger.warning(
-              "NIFTY candle lag warning: latest=%s, now=%s, lag=%.1fs",
+              "[%s] NIFTY candle lag warning: latest=%s, now=%s, lag=%.1fs",
+              ts.isoformat(),
               latest_nifty.isoformat(),
               ts.isoformat(),
               lag_seconds,
@@ -313,7 +314,8 @@ def prefetch_nifty_candles(runner, now_utc: datetime) -> list[CandleBar]:
           )
       )
       logger.warning(
-          "Paper NIFTY candle fetch/persistence failed: symbol=NIFTY error=%s cooldown=%ss detail=%s",
+          "[%s] Paper NIFTY candle fetch/persistence failed: symbol=NIFTY error=%s cooldown=%ss detail=%s",
+          ts.isoformat(),
           code,
           cooldown_seconds,
           text,

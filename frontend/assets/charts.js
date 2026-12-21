@@ -462,7 +462,7 @@
       const h = svg.clientHeight || 126;
       _setSvgViewBox(svg, w, h);
       if (!trades || trades.length === 0) {
-        svg.safeContent = `<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">No trades in run ${escapeHtml(runId || '')} to plot.</text>`;
+        svg.safeContent = `<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-size="12">${runId ? `No trades in run ${escapeHtml(runId)} to plot.` : 'No backtest trades to plot yet.'}</text>`;
         return;
       }
       let cum = 0;
