@@ -303,3 +303,69 @@ def test_post_close_ws_bars_not_persisted(tmp_path):
     assert persist_completed_ws_bar(runner, _bar_at(10, 5), db=db) is False  # 15:35 IST -> suppressed
     count = len(db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "TATASTEEL").all())
     assert count == 1
+
+
+def test_ws_bars_not_dropped_by_rest_validator_and_warmup_skips_rest(tmp_path, caplog):
+  db_url = f"sqlite:///{tmp_path / 'ws_rest_race.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  runner.streaming_handler = StreamingFeedHandler()
+  runner.streaming_handler.register_instrument("TATASTEEL", "3499")
+  runner.streaming_handler.ws_connected = True
+
+  # 1. Simulate REST validator already seeing 09:20 IST (03:50 UTC) bar
+  rest_bar = CandleBar(
+      symbol="TATASTEEL",
+      timestamp_utc=datetime(2026, 12, 22, 3, 50, 0, tzinfo=timezone.utc),
+      open=Decimal("160.00"),
+      high=Decimal("161.00"),
+      low=Decimal("159.50"),
+      close=Decimal("160.50"),
+      volume=500,
+      interval_minutes=1,
+      source="BROKER_API",
+  )
+  assert runner.validator.validate_bar(rest_bar)[0] is True
+
+  # Earlier/same-minute ANGEL_WS bar (03:49 UTC = 09:19 IST) MUST still persist
+  ws_bar = CandleBar(
+      symbol="TATASTEEL",
+      timestamp_utc=datetime(2026, 12, 22, 3, 49, 0, tzinfo=timezone.utc),
+      open=Decimal("160.00"),
+      high=Decimal("160.80"),
+      low=Decimal("159.80"),
+      close=Decimal("160.40"),
+      volume=300,
+      interval_minutes=1,
+      source="ANGEL_WS",
+  )
+  with runner.SessionLocal() as db:
+    assert persist_completed_ws_bar(runner, ws_bar, db=db) is True
+
+  # 2. Invalid ANGEL_WS bar MUST log a WARNING with the exact DataQualityEvent type
+  bad_ws_bar = CandleBar(
+      symbol="TATASTEEL",
+      timestamp_utc=datetime(2026, 12, 22, 3, 48, 0, tzinfo=timezone.utc),
+      open=Decimal("160.00"),
+      high=Decimal("160.50"),
+      low=Decimal("159.50"),
+      close=Decimal("160.10"),
+      volume=100,
+      interval_minutes=1,
+      source="ANGEL_WS",
+  )
+  with caplog.at_level("WARNING", logger="app.services.runner_equity"):
+    with runner.SessionLocal() as db:
+      assert persist_completed_ws_bar(runner, bad_ws_bar, db=db) is False
+  assert any("OUT_OF_ORDER_CANDLE" in rec.message for rec in caplog.records)
+
+  # 3. Initial warmup (cached_last_ts is None for BEL) with fresh WS tick skips REST getCandleData
+  mock_provider = MagicMock()
+  mock_provider.provider_name = "ANGEL_SMARTAPI"
+  mock_provider.fetch_1m_candles.return_value = []
+  runner.provider = mock_provider
+  ts_now = datetime(2026, 12, 22, 3, 46, 0, tzinfo=timezone.utc)
+  runner.streaming_handler.last_tick_by_symbol["BEL"] = ts_now - timedelta(seconds=5)
+  with runner.SessionLocal() as db:
+    prefetch_incremental_bars(runner, db, ["BEL"], ts_now, ts_now)
+  assert mock_provider.fetch_1m_candles.call_count == 0
