@@ -462,13 +462,20 @@ class LiveBarAggregator:
 
       return completed
 
-  def flush_stale_buckets(self, now_utc: datetime | None = None) -> list[CandleBar]:
-    """Finalizes any active minute buckets whose minute has already elapsed."""
+  def flush_stale_buckets(
+      self,
+      now_utc: datetime | None = None,
+      symbol: str | None = None,
+  ) -> list[CandleBar]:
+    """Finalizes active minute buckets whose minute has already elapsed (optionally for one symbol)."""
     ts = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     current_minute = ts.replace(second=0, microsecond=0)
+    target_sym = symbol.strip().upper() if symbol else None
     flushed: list[CandleBar] = []
     with self._lock:
       for sym in list(self._active.keys()):
+        if target_sym is not None and sym != target_sym:
+          continue
         bucket = self._active[sym]
         if bucket.minute_ts < current_minute:
           flushed.append(CandleBar(

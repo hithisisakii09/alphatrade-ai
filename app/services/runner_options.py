@@ -264,9 +264,8 @@ def prefetch_nifty_candles(runner, now_utc: datetime) -> list[CandleBar]:
   sh = getattr(runner, "streaming_handler", None)
   if sh is not None and hasattr(sh, "bar_aggregator"):
     from app.services.runner_equity import persist_completed_ws_bar
-    for flushed_bar in sh.bar_aggregator.flush_stale_buckets(ts):
-      if flushed_bar.symbol == "NIFTY":
-        persist_completed_ws_bar(runner, flushed_bar)
+    for flushed_bar in sh.bar_aggregator.flush_stale_buckets(ts, symbol="NIFTY"):
+      persist_completed_ws_bar(runner, flushed_bar)
     nifty_bars = _session_nifty_bars(runner, session_date, hydrate=not runner.options_engine.orb_formed)
     latest_nifty = max((b.timestamp_utc for b in nifty_bars), default=None)
     if (
