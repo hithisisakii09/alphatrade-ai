@@ -94,9 +94,33 @@ def persist_completed_ws_bar(runner, bar: CandleBar, db=None) -> bool:
   bar_ist = to_ist(bar.timestamp_utc)
   if (bar_ist.hour, bar_ist.minute) < (9, 15) or (bar_ist.hour, bar_ist.minute) >= (15, 30):
     return False
-  if not runner.validator.validate_bar(bar)[0]:
+
+  ws_validator = getattr(runner, "_ws_validator", None)
+  if ws_validator is None:
+    from app.data.validator import CandleIngestionValidator
+    ws_validator = CandleIngestionValidator(
+        max_overnight_jump_pct=runner.validator.max_overnight_jump_pct,
+        max_staleness_seconds=runner.validator.max_staleness_seconds,
+    )
+    runner._ws_validator = ws_validator
+
+  is_valid, evs = ws_validator.validate_bar(bar)
+  if not is_valid:
+    details = "; ".join(f"{e.event_type}: {e.details}" for e in evs)
+    logger.warning(
+        "[%s] Rejected ANGEL_WS bar for %s @ %s (%s)",
+        bar.timestamp_utc.isoformat(),
+        bar.symbol,
+        bar.timestamp_utc.isoformat(),
+        details or "validation failed",
+    )
     return False
-  if bar.symbol in runner.validator.quarantined_symbols:
+  if bar.symbol in runner.validator.quarantined_symbols or bar.symbol in ws_validator.quarantined_symbols:
+    logger.warning(
+        "[%s] Skipped ANGEL_WS bar for quarantined symbol %s",
+        bar.timestamp_utc.isoformat(),
+        bar.symbol,
+    )
     return False
   runner.candle_cache.update_bars(bar.symbol, [bar])
   if getattr(runner, "watchdog", None) is not None:
@@ -210,10 +234,17 @@ def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_i
     cached_last_ts = runner.candle_cache.get_last_timestamp(sym)
     if cached_last_ts is not None and (ts - cached_last_ts) < timedelta(seconds=55):
       continue
+    last_ws_tick = getattr(sh, "last_tick_by_symbol", {}).get(sym) if sh is not None else None
+    ws_tick_fresh = bool(
+        last_ws_tick is not None and (ts - last_ws_tick).total_seconds() <= 120.0
+    )
     if (
         ws_active
-        and cached_last_ts is not None
-        and sh.bar_aggregator.is_symbol_fresh(sym, ts, max_lag_seconds=120.0)
+        and sh is not None
+        and (
+            sh.bar_aggregator.is_symbol_fresh(sym, ts, max_lag_seconds=120.0)
+            or ws_tick_fresh
+        )
     ):
       continue
     candidates.append(sym)
