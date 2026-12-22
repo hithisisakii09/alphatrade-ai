@@ -223,6 +223,17 @@
       "sector": "METALS"
     },
     {
+      "symbol": "BEL",
+      "exchange": "NSE",
+      "isin": "INE263A01024",
+      "tick_size": "0.05",
+      "price_band_pct": "10.0",
+      "is_fno": true,
+      "median_daily_turnover_cr": "950.0",
+      "eligible": true,
+      "sector": "DEFENSE"
+    },
+    {
       "symbol": "ILLIQUID_TEST",
       "exchange": "NSE",
       "isin": "INE999Z01011",

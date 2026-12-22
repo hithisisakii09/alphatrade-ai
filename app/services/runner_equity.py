@@ -213,8 +213,56 @@ def ensure_websocket_streaming(runner, db=None, connect_client: bool = True) -> 
   return registered
 
 
+def hydrate_session_equity_bars(runner, db, symbols: list[str], dt_ist: datetime) -> None:
+  """Hydrates today's persisted 1m MarketCandleRecord rows into candle_cache after restarts."""
+  session_date = dt_ist.strftime("%Y-%m-%d")
+  session_open_utc = ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
+  hydrated = getattr(runner, "_hydrated_session_symbols", None)
+  if hydrated is None:
+    hydrated = {}
+    runner._hydrated_session_symbols = hydrated
+
+  for sym in symbols:
+    if hydrated.get(sym) == session_date:
+      continue
+    cached = runner.candle_cache.get_bars(sym)
+    if cached and cached[0].timestamp_utc <= session_open_utc:
+      hydrated[sym] = session_date
+      continue
+    recs = (
+        db.query(MarketCandleRecord)
+        .filter(
+            MarketCandleRecord.symbol == sym,
+            MarketCandleRecord.interval_minutes == 1,
+        )
+        .all()
+    )
+    recs = sorted(
+        (r for r in recs if r.timestamp_utc >= session_open_utc),
+        key=lambda r: r.timestamp_utc,
+    )
+    if recs:
+      db_bars = [
+          CandleBar(
+              symbol=r.symbol,
+              timestamp_utc=r.timestamp_utc,
+              open=to_decimal(r.open),
+              high=to_decimal(r.high),
+              low=to_decimal(r.low),
+              close=to_decimal(r.close),
+              volume=int(r.volume),
+              interval_minutes=1,
+              source=r.source,
+          )
+          for r in recs
+      ]
+      runner.candle_cache.update_bars(sym, db_bars)
+    hydrated[sym] = session_date
+
+
 def prefetch_incremental_bars(runner, db, symbols: list[str], ts: datetime, dt_ist: datetime) -> dict[str, list[CandleBar]]:
   """Flushes completed WS bars and uses REST getCandleData only for startup backfill or WS fallback."""
+  hydrate_session_equity_bars(runner, db, symbols, dt_ist)
   sh = getattr(runner, "streaming_handler", None)
   if sh is not None and hasattr(sh, "bar_aggregator"):
     for flushed_bar in sh.bar_aggregator.flush_stale_buckets(ts):
@@ -725,15 +773,10 @@ def run_intraday_equity_tick(
 
         # 4. Opening Range Formation (09:15 - 09:30 IST)
         orb_state = compute_opening_range(valid_bars, runner.config.strategy.opening_range_minutes)
-        if orb_state is None or not orb_state.is_complete:
-          continue
 
         # 5. Breakout Signal & Entry Evaluation (09:30 to 14:30 IST)
         if ist_time < entry_cutoff and open_pos is None and not runner.risk_engine.kill_switch_active:
           bars_5m = aggregate_1m_to_nm(valid_bars, 5)
-          if not bars_5m:
-            continue
-          latest_5m = bars_5m[-1]
           vwap = compute_session_vwap(valid_bars)
           vwap_std = (
               compute_session_vwap_std(valid_bars, vwap)
@@ -771,7 +814,8 @@ def run_intraday_equity_tick(
             regime_state = clf.predict_current()
 
           sig_eval = None
-          if rvol is not None:
+          if orb_state is not None and orb_state.is_complete and bars_5m and rvol is not None:
+            latest_5m = bars_5m[-1]
             sig_eval = runner.strategy_engine.evaluate_5m_bar(
                 bar_5m=latest_5m,
                 orb_state=orb_state,
@@ -785,6 +829,10 @@ def run_intraday_equity_tick(
                 regime_state=regime_state,
                 exclude_midday_chop=active_tier.exclude_midday_chop if active_tier is not None else None,
             )
+          elif orb_state is None or not orb_state.is_complete:
+            logger.info("Symbol %s ORB skipped: opening range incomplete.", sym)
+          elif not bars_5m:
+            logger.info("Symbol %s ORB skipped: no completed 5m bars.", sym)
           else:
             logger.info("Symbol %s signal skipped: relative-volume baseline unavailable.", sym)
 
@@ -1089,7 +1137,11 @@ def evaluate_meta_ensemble_for_symbol(
         continue
     open_syms = {p.symbol for p in ledger.get_open_positions()}
     ref_price = to_decimal(ens_ord.reference_price)
-    stop_anchor = to_decimal(ens_ord.stop_loss_price) if getattr(ens_ord, "stop_loss_price", None) else orb_state.orb_low
+    stop_anchor = (
+        to_decimal(ens_ord.stop_loss_price)
+        if getattr(ens_ord, "stop_loss_price", None)
+        else (orb_state.orb_low if orb_state is not None else ref_price * Decimal("0.99"))
+    )
     risk_dec = runner.risk_engine.evaluate_entry_signal(
         symbol=sym,
         session_date=session_date,
