@@ -97,6 +97,7 @@ def test_auto_subscription_includes_nano_5k_nifty_and_open_positions(tmp_path):
   db_url = f"sqlite:///{tmp_path / 'ws_sub.db'}"
   cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
   runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  runner.options_engine = MagicMock(orb_formed=True)
   runner.streaming_handler = StreamingFeedHandler()
 
   now = datetime.now(timezone.utc)
@@ -134,6 +135,7 @@ def test_intraday_skips_rest_when_ws_fresh_and_falls_back_when_disconnected(tmp_
   db_url = f"sqlite:///{tmp_path / 'ws_fallback.db'}"
   cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
   runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  runner.options_engine = MagicMock(orb_formed=True)
   runner.streaming_handler = StreamingFeedHandler()
   runner.streaming_handler.register_instrument("TATASTEEL", "3499")
 
@@ -309,6 +311,7 @@ def test_ws_bars_not_dropped_by_rest_validator_and_warmup_skips_rest(tmp_path, c
   db_url = f"sqlite:///{tmp_path / 'ws_rest_race.db'}"
   cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
   runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  runner.options_engine = MagicMock(orb_formed=True)
   runner.streaming_handler = StreamingFeedHandler()
   runner.streaming_handler.register_instrument("TATASTEEL", "3499")
   runner.streaming_handler.ws_connected = True
@@ -369,3 +372,34 @@ def test_ws_bars_not_dropped_by_rest_validator_and_warmup_skips_rest(tmp_path, c
   with runner.SessionLocal() as db:
     prefetch_incremental_bars(runner, db, ["BEL"], ts_now, ts_now)
   assert mock_provider.fetch_1m_candles.call_count == 0
+
+
+def test_prefetch_nifty_does_not_discard_equity_ws_bars(tmp_path):
+  from app.services.runner_options import prefetch_nifty_candles
+
+  db_url = f"sqlite:///{tmp_path / 'ws_nifty_equity.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  runner.options_engine = MagicMock(orb_formed=True)
+  runner.streaming_handler = StreamingFeedHandler()
+  runner.streaming_handler.register_instrument("NIFTY", "99926000")
+  runner.streaming_handler.register_instrument("TATASTEEL", "3499")
+  runner.streaming_handler.register_instrument("BEL", "383")
+  runner.streaming_handler.ws_connected = True
+
+  t_bar = datetime(2026, 12, 22, 4, 5, 20, tzinfo=timezone.utc)
+  runner.streaming_handler.bar_aggregator.process_tick("NIFTY", _make_tick("99926000", t_bar, "25450.00", ltq=0, vol_today=0, seq=1))
+  runner.streaming_handler.bar_aggregator.process_tick("TATASTEEL", _make_tick("3499", t_bar, "161.20", ltq=10, vol_today=1000, seq=2))
+  runner.streaming_handler.bar_aggregator.process_tick("BEL", _make_tick("383", t_bar, "423.50", ltq=5, vol_today=500, seq=3))
+
+  ts_rollover = datetime(2026, 12, 22, 4, 6, 0, tzinfo=timezone.utc)
+  # Running prefetch_nifty_candles first MUST NOT discard TATASTEEL / BEL buckets
+  prefetch_nifty_candles(runner, ts_rollover)
+  with runner.SessionLocal() as db:
+    prefetch_incremental_bars(runner, db, ["TATASTEEL", "BEL"], ts_rollover, ts_rollover)
+    nifty_cnt = len(db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "NIFTY", MarketCandleRecord.source == "ANGEL_WS").all())
+    tata_cnt = len(db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "TATASTEEL", MarketCandleRecord.source == "ANGEL_WS").all())
+    bel_cnt = len(db.query(MarketCandleRecord).filter(MarketCandleRecord.symbol == "BEL", MarketCandleRecord.source == "ANGEL_WS").all())
+  assert nifty_cnt == 1
+  assert tata_cnt == 1
+  assert bel_cnt == 1
