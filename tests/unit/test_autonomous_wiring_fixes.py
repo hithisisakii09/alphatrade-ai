@@ -317,7 +317,7 @@ def test_options_tick_fits_hmm_once_and_rejects_excessive_fee(monkeypatch, tmp_p
       enable_options_runner=True,
   )
   runner.live_gateway = FakeOptionsGateway()
-  monkeypatch.setattr(runner.cost_engine, "estimate_roundtrip_cost", lambda qty, price: (Decimal(qty) * price) * Decimal("0.025"))
+  monkeypatch.setattr(runner.cost_engine, "estimate_fno_option_roundtrip_cost", lambda qty, price: (Decimal(qty) * price) * Decimal("0.025"))
 
   ts = ist_datetime(2026, 11, 10, 9, 40)
   bars = _make_nifty_bars(ist_datetime(2026, 11, 10, 9, 15), count=25, breakout=True)

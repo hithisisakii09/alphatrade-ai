@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import logging
 import os
+import threading
+import time
 from typing import Any
 import uuid
 
@@ -42,6 +44,8 @@ class PaperOptionsQuoteGateway:
       ledger_cash_fn: Any = None,
       http_client: httpx.Client | None = None,
       name: str = "PAPER_OPTIONS_LIVE_QUOTES",
+      quote_cache_ttl_seconds: float = 10.0,
+      min_request_interval_seconds: float = 0.35,
   ):
     assert_paper_mode()
     self.name = name
@@ -51,6 +55,11 @@ class PaperOptionsQuoteGateway:
     self._http = http_client or httpx.Client(timeout=8.0)
     self.fno_paper_mode_only: bool = True
     self._connected: bool = True
+    self._quote_cache_ttl_seconds = float(quote_cache_ttl_seconds)
+    self._min_request_interval_seconds = float(min_request_interval_seconds)
+    self._quote_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+    self._last_request_monotonic: float = 0.0
+    self._quote_lock = threading.Lock()
 
   def connect(self) -> bool:
     self._connected = True
@@ -102,6 +111,17 @@ class PaperOptionsQuoteGateway:
     }
 
   def _fetch_quote(self, mode: str, exchange: str, token: str) -> dict[str, Any] | None:
+    cache_key = (mode, exchange, str(token))
+    now_mono = time.monotonic()
+    with self._quote_lock:
+      cached = self._quote_cache.get(cache_key)
+      if cached is not None and (now_mono - cached[0]) < self._quote_cache_ttl_seconds:
+        return cached[1]
+      wait_s = self._min_request_interval_seconds - (now_mono - self._last_request_monotonic)
+      if wait_s > 0:
+        time.sleep(wait_s)
+      self._last_request_monotonic = time.monotonic()
+
     payload = {"mode": mode, "exchangeTokens": {exchange: [str(token)]}}
     for attempt in range(2):
       headers = self._ensure_auth_headers(force_login=(attempt == 1))
@@ -134,6 +154,8 @@ class PaperOptionsQuoteGateway:
       fetched = data.get("fetched") or []
       if not fetched or not isinstance(fetched[0], dict):
         return None
+      with self._quote_lock:
+        self._quote_cache[cache_key] = (time.monotonic(), fetched[0])
       return fetched[0]
     return None
 

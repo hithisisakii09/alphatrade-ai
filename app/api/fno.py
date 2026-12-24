@@ -129,6 +129,13 @@ def get_options_engine_status():
       margin_error = str(exc)
       logger.warning("Failed to fetch live Angel One margin for /options/status: %s", exc)
 
+  active_tier = _daily_runner.capital_router.get_active_tier() if getattr(_daily_runner, "capital_router", None) is not None else None
+  now_ist_t = to_ist(datetime.now(timezone.utc)).time()
+  from datetime import time as dt_time
+  chop_window_active = bool(
+      (active_tier.exclude_midday_chop if active_tier is not None else True)
+      and dt_time(11, 15) <= now_ist_t < dt_time(13, 30)
+  )
   return {
       "strategy": "NIFTY_WEEKLY_OPTION_ORB_MOMENTUM",
       "execution_mode": fno_policy,
@@ -150,6 +157,9 @@ def get_options_engine_status():
       "last_weekly_sweep": _daily_runner.last_weekly_sweep,
       "active_position": pos_data,
       "trade_history_count": trades_count,
+      "capital_tier": active_tier.to_dict() if active_tier is not None else None,
+      "chop_window_active": chop_window_active,
+      "last_tick_status": getattr(_daily_runner, "_last_options_status", None),
   }
 
 

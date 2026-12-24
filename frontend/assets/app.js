@@ -1207,6 +1207,35 @@ async function refreshOptionsEngineData() {
     const prefix = pnl >= 0 ? '+₹' : '-₹';
     setElText('opt-realized-pnl', prefix + Math.abs(pnl).toFixed(2));
     setElStyle('opt-realized-pnl', 'color', pnl >= 0 ? 'var(--green)' : 'var(--red)');
+    setElText('opt-trades-sub', `${Number(opt.session_trades_count || 0)} / ${Number(opt.max_daily_trades || 2)} trades used today`);
+
+    const gateEl = document.getElementById('opt-gate-summary');
+    if (gateEl) {
+      const ct = opt.capital_tier || {};
+      const tierName = ct.tier_name || 'UNKNOWN';
+      const notionalPct = ct.max_option_notional_pct ? `${(Number(ct.max_option_notional_pct) * 100).toFixed(0)}%` : '—';
+      const feePct = ct.max_fee_to_notional_pct ? `${(Number(ct.max_fee_to_notional_pct) * 100).toFixed(2)}%` : '—';
+      const chopBadge = opt.chop_window_active
+        ? '<span class="pill warn">MIDDAY_CHOP (11:15–13:30 IST)</span>'
+        : '<span class="pill ok">ENTRY WINDOW OPEN</span>';
+      const budgetTxt = opt.trading_budget_inr != null
+        ? `₹${Number(opt.trading_budget_inr).toFixed(2)}`
+        : '— (set on first post-chop tick)';
+      const lastStatus = opt.last_tick_status ? escapeHtml(String(opt.last_tick_status)) : 'No F&O evaluation logged since restart';
+      gateEl.safeContent = `
+        <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; margin-bottom:0.45rem;">
+          <span class="pill info">Tier: ${escapeHtml(tierName)}</span>
+          ${chopBadge}
+          <span class="pill">Notional Cap: ${escapeHtml(notionalPct)}</span>
+          <span class="pill">Fee Cap: ≤ ${escapeHtml(feePct)}</span>
+          <span class="pill">Spread Cap: ≤ 1.50%</span>
+        </div>
+        <div style="font-size:0.82rem; color:var(--muted);">
+          <strong>Budget:</strong> ${escapeHtml(budgetTxt)} &nbsp;|&nbsp;
+          <strong>Trades Used:</strong> ${Number(opt.session_trades_count || 0)} / ${Number(opt.max_daily_trades || 2)} &nbsp;|&nbsp;
+          <strong>Last Tick Status:</strong> <code>${lastStatus}</code>
+        </div>`;
+    }
 
     const container = document.getElementById('opt-position-container');
     if (container) {
@@ -1737,10 +1766,10 @@ async function refreshAllocationAndStress(event) {
       const allocContainer = document.getElementById('alloc-table-container');
       if (nAssets === 0) {
         setElText('alloc-kpi-vol-dr', '—');
-        setElText('alloc-sub-vol-dr', 'No current market data; allocation not calculated.');
+        setElText('alloc-sub-vol-dr', 'Insufficient cross-symbol daily return history for risk parity.');
         setElText('alloc-kpi-parity', '—');
         if (allocContainer) {
-          allocContainer.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">No current market prices available; allocation not calculated.</p>';
+          allocContainer.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">Risk parity skipped: insufficient cross-symbol daily return history in current session (live WebSocket bars are active).</p>';
         }
         renderRiskAllocationChart([]);
       } else {
@@ -2180,11 +2209,17 @@ async function refreshEnsembleTelemetry(event) {
 
       const stratContainer = document.getElementById('ensemble-strategies-container');
       if (stratContainer && statusData.strategies) {
+        const tierStatArbAllowed = window._lastCapitalTier ? Boolean(window._lastCapitalTier.stat_arb_allowed) : false;
         let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Strategy Engine</th><th>Family</th><th>Dynamic Weight</th><th>Regime Alignment</th></tr></thead><tbody>';
         statusData.strategies.forEach(s => {
           const wt = (Number(s.current_weight) * 100).toFixed(1);
+          const isStatArbBlocked = String(s.strategy_id || '').includes('STAT_ARB') && !tierStatArbAllowed;
           let alignPill = '<span class="pill ok">PRIMARY</span>';
-          if (Number(s.current_weight) < 0.20) alignPill = '<span class="pill warn">DEFENSIVE</span>';
+          if (isStatArbBlocked) {
+            alignPill = '<span class="pill warn">DISABLED (TIER)</span>';
+          } else if (Number(s.current_weight) < 0.20) {
+            alignPill = '<span class="pill warn">DEFENSIVE</span>';
+          }
           html += `<tr>
                 <td><strong>${s.strategy_id}</strong></td>
                 <td><code>${s.strategy_type}</code></td>

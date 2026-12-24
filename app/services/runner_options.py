@@ -546,15 +546,24 @@ def run_options_tick(
             continue
         return {"status": "ENTRY_PENDING", "symbol": p_ord.symbol, "broker_order_id": p_ord.order_id}
 
-  ist_time = dt_ist.time()
-  allowed, block_reason = runner.options_engine.can_open_new_trade(ist_time)
-  if not allowed:
-    return {"status": block_reason or "ENTRY_BLOCKED"}
-
   if custom_nifty_bars is not None:
     runner.candle_cache.update_bars("NIFTY", custom_nifty_bars)
     nifty_bars = _session_nifty_bars(runner, session_date)
-  else:
+
+  if not runner.options_engine.orb_formed and nifty_bars:
+    runner.options_engine.update_opening_range([
+        {"timestamp_utc": b.timestamp_utc, "high": b.high, "low": b.low}
+        for b in nifty_bars
+    ])
+
+  ist_time = dt_ist.time()
+  allowed, block_reason = runner.options_engine.can_open_new_trade(ist_time)
+  if not allowed:
+    status_out = block_reason or "ENTRY_BLOCKED"
+    runner._last_options_status = status_out
+    return {"status": status_out}
+
+  if custom_nifty_bars is None:
     cached_last_nifty = nifty_bars[-1].timestamp_utc if nifty_bars else None
     start_utc = (
         cached_last_nifty - timedelta(minutes=1)
@@ -668,7 +677,10 @@ def run_options_tick(
           "symbol": contract.symbol,
       }
 
-  target_lots = runner.options_engine.compute_target_lots(trading_budget, ltp, contract.lotsize)
+  max_notional_budget = trading_budget
+  if active_tier is not None and active_tier.max_option_notional_pct > Decimal("0"):
+    max_notional_budget = min(trading_budget, avail_cash * active_tier.max_option_notional_pct)
+  target_lots = runner.options_engine.compute_target_lots(max_notional_budget, ltp, contract.lotsize)
   if target_lots < 1:
     return {
         "status": "NO_AFFORDABLE_STRIKE",
@@ -680,15 +692,18 @@ def run_options_tick(
 
   notional_inr = ltp * Decimal(order_qty)
   if notional_inr > Decimal("0"):
-    is_paper_fno = getattr(eff_gw, "fno_paper_mode_only", False)
-    est_rt_fee = (
-        runner.cost_engine.estimate_roundtrip_cost(order_qty, ltp)
-        if is_paper_fno
-        else runner.cost_engine.estimate_fno_option_roundtrip_cost(order_qty, ltp)
-    )
+    est_rt_fee = runner.cost_engine.estimate_fno_option_roundtrip_cost(order_qty, ltp)
     fee_pct = est_rt_fee / notional_inr
     fee_cap = active_tier.max_fee_to_notional_pct if active_tier is not None else Decimal("0.0150")
     if fee_pct > fee_cap:
+      logger.info(
+          "F&O tick rejected: FEE_TO_NOTIONAL_EXCEEDED (%s fee=%s pct=%s cap=%s)",
+          contract.symbol,
+          est_rt_fee,
+          fee_pct,
+          fee_cap,
+      )
+      runner._last_options_status = f"FEE_TO_NOTIONAL_EXCEEDED ({fee_pct * 100:.2f}% > {fee_cap * 100:.2f}%)"
       return {
           "status": "FEE_TO_NOTIONAL_EXCEEDED",
           "fee_pct": str(fee_pct),

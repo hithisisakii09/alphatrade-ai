@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261221b" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261224a" />
 </head>
 
 <body>
@@ -1772,7 +1772,14 @@
         <div class="card">
           <h3>SESSION REALIZED P&amp;L</h3>
           <div id="opt-realized-pnl" class="val" style="color:var(--text);">--</div>
-          <div class="sub">Capped at 2 trades / day</div>
+          <div id="opt-trades-sub" class="sub">0 / 2 trades used today</div>
+        </div>
+      </div>
+
+      <div class="section-card">
+        <h2>F&amp;O Tier, Fees &amp; Active Gate Telemetry</h2>
+        <div id="opt-gate-summary" style="font-size:0.88rem; color:var(--muted);">
+          Loading active F&amp;O gate status...
         </div>
       </div>
 
@@ -1786,47 +1793,47 @@
       </div>
 
       <div class="section-card">
-        <h2>Asymmetric +25% Profit Target Blueprint</h2>
+        <h2>Options Risk/Reward Blueprint (-25% SL / +55% &amp; +100% Targets)</h2>
         <div class="table-container">
           <table>
             <thead>
               <tr>
                 <th>Trade Parameter</th>
                 <th>Specification</th>
-                <th>Financial Math</th>
-                <th>Account Target</th>
+                <th>Per-Lot Option Math (1 Lot = 65 Qty)</th>
+                <th>Real-Fee Impact / Tier Rule</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td><strong>Contract Selection</strong></td>
-                <td>NIFTY Weekly 1-Strike OTM (CE/PE)</td>
-                <td>Entry Premium: ~₹8.00 - ₹14.00 (1 Lot = 65 units)</td>
-                <td>Investment: ₹520 - ₹850</td>
+                <td>NIFTY Weekly OTM/ATM (CE/PE)</td>
+                <td>1 Lot = 65 units (max 25% of wallet below ₹20k)</td>
+                <td>Budget-gated by active tier</td>
               </tr>
               <tr>
                 <td><strong>Initial Stop Loss</strong></td>
-                <td>Hard Stop: -25% of premium</td>
-                <td>Loss: -₹2.50 to -₹3.50/sh (-₹160 to -₹220 max)</td>
-                <td>Preserves 80%+ capital</td>
+                <td>Hard Stop: -25% of option premium</td>
+                <td>Risk capped at 25% of option notional</td>
+                <td>Max daily trades: 2</td>
               </tr>
               <tr>
                 <td><strong>Breakeven Shift</strong></td>
                 <td>Stop moves to entry at +30% gain</td>
-                <td>Premium reaches ~₹12.00 - ₹18.00</td>
-                <td><strong>Risk eliminated (Free roll)</strong></td>
+                <td>Trailing activation after +30% premium gain</td>
+                <td>Protects against theta reversal</td>
               </tr>
               <tr>
                 <td><strong>Target 1 (+55% Gain)</strong></td>
-                <td>+55% on premium</td>
-                <td>Gain: +₹4.50 to +₹6.00/sh (+₹290 to +₹390 net)</td>
-                <td><span class="pill ok">+29% to +39% ON ACCOUNT</span></td>
+                <td>+55% on option premium</td>
+                <td>Dynamic % return depends on active wallet size</td>
+                <td><span class="pill warn">Real NSE F&amp;O Fee Cap ≤ 2.0%</span></td>
               </tr>
               <tr>
                 <td><strong>Runner Target (+100% Gain)</strong></td>
                 <td>+100% on premium (Trailing 10% from peak)</td>
-                <td>Gain: +₹8.00 to +₹12.00/sh (+₹520 to +₹780 net)</td>
-                <td><span class="pill ok">+52% to +78% ON ACCOUNT</span></td>
+                <td>Dynamic % return depends on active wallet size</td>
+                <td><span class="pill info">Bid-Ask Spread Cap ≤ 1.5%</span></td>
               </tr>
             </tbody>
           </table>
@@ -1835,9 +1842,9 @@
     </section>
   </main>
 
-  <script defer src="/assets/api.js?v=20261221b"></script>
-  <script defer src="/assets/charts.js?v=20261221b"></script>
-  <script defer src="/assets/app.js?v=20261221b"></script>
+  <script defer src="/assets/api.js?v=20261224a"></script>
+  <script defer src="/assets/charts.js?v=20261224a"></script>
+  <script defer src="/assets/app.js?v=20261224a"></script>
 </body>
 
 </html>
