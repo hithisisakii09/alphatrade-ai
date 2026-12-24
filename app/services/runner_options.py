@@ -368,7 +368,40 @@ def get_effective_options_gateway(runner):
   return None
 
 
+def _format_options_status(res: dict[str, Any]) -> str:
+  status = str(res.get("status", "UNKNOWN"))
+  rvol_tag = " [RVOL_BYPASSED_SPOT_INDEX]" if res.get("rvol_mode") == "RVOL_BYPASSED_SPOT_INDEX" else ""
+  if status == "FEE_TO_NOTIONAL_EXCEEDED" and res.get("fee_pct") and res.get("max_fee_pct"):
+    fee_pct = Decimal(str(res["fee_pct"])) * Decimal("100")
+    cap_pct = Decimal(str(res["max_fee_pct"])) * Decimal("100")
+    return f"{status} ({fee_pct:.2f}% > {cap_pct:.2f}%){rvol_tag}"
+  if status == "SPREAD_TOO_WIDE" and res.get("spread_pct"):
+    spread_pct = Decimal(str(res["spread_pct"])) * Decimal("100")
+    return f"{status} ({spread_pct:.2f}% > 1.50%){rvol_tag}"
+  if res.get("reason"):
+    return f"{status} ({res['reason']}){rvol_tag}"
+  return f"{status}{rvol_tag}"
+
+
 def run_options_tick(
+    runner,
+    now_utc: datetime | None = None,
+    custom_nifty_bars: list[CandleBar] | None = None,
+    option_ltp_override: Decimal | None = None,
+    expiry: str | None = None,
+) -> dict[str, Any]:
+  res = _run_options_tick_inner(
+      runner,
+      now_utc=now_utc,
+      custom_nifty_bars=custom_nifty_bars,
+      option_ltp_override=option_ltp_override,
+      expiry=expiry,
+  )
+  runner._last_options_status = _format_options_status(res)
+  return res
+
+
+def _run_options_tick_inner(
     runner,
     now_utc: datetime | None = None,
     custom_nifty_bars: list[CandleBar] | None = None,
@@ -559,9 +592,7 @@ def run_options_tick(
   ist_time = dt_ist.time()
   allowed, block_reason = runner.options_engine.can_open_new_trade(ist_time)
   if not allowed:
-    status_out = block_reason or "ENTRY_BLOCKED"
-    runner._last_options_status = status_out
-    return {"status": status_out}
+    return {"status": block_reason or "ENTRY_BLOCKED"}
 
   if custom_nifty_bars is None:
     cached_last_nifty = nifty_bars[-1].timestamp_utc if nifty_bars else None
@@ -593,12 +624,29 @@ def run_options_tick(
 
   latest = nifty_bars[-1]
   nifty_rvol = compute_nifty_rvol(nifty_bars)
+  rvol_mode: str | None = None
   if nifty_rvol is None:
-    return {
-        "status": "RVOL_UNAVAILABLE",
-        "reason": "INSUFFICIENT_VALID_VOLUME_HISTORY",
-        "nifty_bars_count": len(nifty_bars),
-    }
+    all_zero_vol = all(int(b.volume or 0) == 0 for b in nifty_bars)
+    if getattr(eff_gw, "fno_paper_mode_only", False) and all_zero_vol:
+      # NSE spot NIFTY 50 carries volume=0; bypass RVOL in PAPER mode only so real option-quote & fee gates execute
+      nifty_rvol = 1.2
+      rvol_mode = "RVOL_BYPASSED_SPOT_INDEX"
+      logger.info(
+          "F&O PAPER mode: RVOL_BYPASSED_SPOT_INDEX (NIFTY spot bars carry volume=0; bars=%d, spot=%s)",
+          len(nifty_bars),
+          latest.close,
+      )
+    else:
+      return {
+          "status": "RVOL_UNAVAILABLE",
+          "reason": "INSUFFICIENT_VALID_VOLUME_HISTORY",
+          "nifty_bars_count": len(nifty_bars),
+      }
+
+  def _tag_rvol(payload: dict[str, Any]) -> dict[str, Any]:
+    if rvol_mode is not None:
+      payload["rvol_mode"] = rvol_mode
+    return payload
   reg = None
   regime_label: str | None = None
   if len(nifty_bars) >= 20:
@@ -628,17 +676,17 @@ def run_options_tick(
       is_expiry_day=is_expiry_day,
   )
   if order_req is None:
-    return {
+    return _tag_rvol({
         "status": "NO_BREAKOUT",
         "spot": str(latest.close),
         "orb_high": str(runner.options_engine.orb_high),
         "orb_low": str(runner.options_engine.orb_low),
-    }
+    })
 
   opt_type = "CE" if order_req.symbol.endswith("CE") else "PE"
   if reg is not None:
     if (opt_type == "CE" and reg.bear_prob > 0.75) or (opt_type == "PE" and reg.bull_prob > 0.75):
-      return {"status": "REGIME_FILTERED", "option_type": opt_type, "regime": reg.regime.value}
+      return _tag_rvol({"status": "REGIME_FILTERED", "option_type": opt_type, "regime": reg.regime.value})
 
   rms = eff_gw.get_margins()
   avail_cash = rms.available_cash
@@ -659,35 +707,35 @@ def run_options_tick(
   contract, ltp = eff_gw.find_budget_option(runner.options_resolver, **find_kwargs)
   if not contract:
     logger.info("F&O tick skipped: QUOTE_UNAVAILABLE (option_type=%s, budget=%s, spot=%s)", opt_type, trading_budget, latest.close)
-    return {
+    return _tag_rvol({
         "status": "QUOTE_UNAVAILABLE",
         "available_cash_inr": str(avail_cash),
         "trading_budget_inr": str(trading_budget),
         "surplus_above_cap_inr": str(surplus_above_cap),
         "option_type": opt_type,
-    }
+    })
 
   if hasattr(eff_gw, "get_option_spread_pct"):
     spread_pct = eff_gw.get_option_spread_pct(contract.token)
     if spread_pct is not None and spread_pct > Decimal("0.015"):
       logger.info("F&O tick rejected: SPREAD_TOO_WIDE (%s spread_pct=%s)", contract.symbol, spread_pct)
-      return {
+      return _tag_rvol({
           "status": "SPREAD_TOO_WIDE",
           "spread_pct": str(spread_pct),
           "symbol": contract.symbol,
-      }
+      })
 
   max_notional_budget = trading_budget
   if active_tier is not None and active_tier.max_option_notional_pct > Decimal("0"):
     max_notional_budget = min(trading_budget, avail_cash * active_tier.max_option_notional_pct)
   target_lots = runner.options_engine.compute_target_lots(max_notional_budget, ltp, contract.lotsize)
   if target_lots < 1:
-    return {
+    return _tag_rvol({
         "status": "NO_AFFORDABLE_STRIKE",
         "available_cash_inr": str(avail_cash),
         "trading_budget_inr": str(trading_budget),
         "option_type": opt_type,
-    }
+    })
   order_qty = target_lots * contract.lotsize
 
   notional_inr = ltp * Decimal(order_qty)
@@ -703,13 +751,12 @@ def run_options_tick(
           fee_pct,
           fee_cap,
       )
-      runner._last_options_status = f"FEE_TO_NOTIONAL_EXCEEDED ({fee_pct * 100:.2f}% > {fee_cap * 100:.2f}%)"
-      return {
+      return _tag_rvol({
           "status": "FEE_TO_NOTIONAL_EXCEEDED",
           "fee_pct": str(fee_pct),
           "max_fee_pct": str(fee_cap),
           "estimated_roundtrip_fee_inr": str(est_rt_fee),
-      }
+      })
 
   expiry_date = datetime.strptime(contract.expiry, "%d%b%Y").date()
   fno_risk = runner.risk_engine.validate_fno_order(
@@ -722,7 +769,7 @@ def run_options_tick(
       max_premium_at_risk_inr=max(Decimal("850.00"), trading_budget * Decimal("0.90")),
   )
   if not fno_risk.approved:
-    return {"status": "RISK_REJECTED", "reason": fno_risk.reason_code, "explanation": fno_risk.explanation}
+    return _tag_rvol({"status": "RISK_REJECTED", "reason": fno_risk.reason_code, "explanation": fno_risk.explanation})
 
   entry_req = BrokerOrderRequest(
       symbol=contract.symbol,

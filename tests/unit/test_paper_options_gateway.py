@@ -193,3 +193,113 @@ def test_paper_fno_uses_real_fno_fees_and_updates_orb_before_midday_chop(tmp_pat
   res_fee = run_options_tick(runner, now_utc=post_chop_ts, custom_nifty_bars=bars)
   assert res_fee["status"] == "FEE_TO_NOTIONAL_EXCEEDED"
   assert Decimal(res_fee["estimated_roundtrip_fee_inr"]) > Decimal("40.00")
+
+
+def test_zero_volume_spot_nifty_bypasses_rvol_only_in_paper_and_records_status(tmp_path):
+  from datetime import timedelta
+
+  from app.core.clock import ist_datetime
+  from app.core.config import load_app_config
+  from app.data.models import CandleBar
+  from app.services.daily_runner import ScheduledDailyRunner
+  from app.services.runner_options import run_options_tick
+  from app.strategy.options_momentum import NiftyOptionsMomentumEngine
+
+  db_url = f"sqlite:///{tmp_path / 'fno_spot_rvol.db'}"
+  cfg = load_app_config(execution_mode="PAPER", risk_profile_name="NANO_5K", database_url=db_url)
+  runner = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False)
+  runner.options_engine = NiftyOptionsMomentumEngine()
+  runner.options_resolver = MagicMock()
+  runner.live_gateway = MagicMock(fno_paper_mode_only=True)
+  runner.live_gateway.get_margins.return_value = MagicMock(available_cash=Decimal("4977.78"))
+  runner.live_gateway.find_budget_option.return_value = (_make_contract(token="64040"), Decimal("14.85"))
+  runner.live_gateway.get_option_spread_pct.return_value = Decimal("0.0026")
+
+  open_utc = ist_datetime(2026, 12, 24, 9, 15)
+  zero_vol_bars = [
+      CandleBar(
+          symbol="NIFTY",
+          timestamp_utc=open_utc + timedelta(minutes=i),
+          open=Decimal("25450"),
+          high=Decimal("25496.10") if i == 2 else Decimal("25460"),
+          low=Decimal("25418.40") if i == 5 else Decimal("25440"),
+          close=Decimal("25450"),
+          volume=0,
+          interval_minutes=1,
+          source="ANGEL_WS",
+      )
+      for i in range(15)
+  ]
+
+  # 1. Chop window updates _last_options_status
+  chop_ts = ist_datetime(2026, 12, 24, 12, 0)
+  res_chop = run_options_tick(runner, now_utc=chop_ts, custom_nifty_bars=zero_vol_bars)
+  assert res_chop["status"] == "OUTSIDE_MOMENTUM_WINDOW"
+  assert runner._last_options_status == "OUTSIDE_MOMENTUM_WINDOW"
+
+  # 2. Post-chop inside ORB with volume=0 -> NO_BREAKOUT (not stale OUTSIDE_MOMENTUM_WINDOW or RVOL_UNAVAILABLE)
+  post_ts = ist_datetime(2026, 12, 24, 13, 35)
+  runner.capital_router.evaluate_and_lock(Decimal("4977.78"), now_utc=post_ts, force_recompute=True)
+  res_nb = run_options_tick(runner, now_utc=post_ts, custom_nifty_bars=zero_vol_bars)
+  assert res_nb["status"] == "NO_BREAKOUT"
+  assert res_nb["rvol_mode"] == "RVOL_BYPASSED_SPOT_INDEX"
+  assert "NO_BREAKOUT" in runner._last_options_status
+  assert "RVOL_BYPASSED_SPOT_INDEX" in runner._last_options_status
+
+  # 3. Breakdown with volume=0 in PAPER mode reaches real quote + real F&O fee (~Rs. 50) gate
+  bd_bars = list(zero_vol_bars) + [
+      CandleBar(
+          symbol="NIFTY",
+          timestamp_utc=post_ts,
+          open=Decimal("25350"),
+          high=Decimal("25360"),
+          low=Decimal("25300"),
+          close=Decimal("25310"),
+          volume=0,
+          interval_minutes=1,
+          source="ANGEL_WS",
+      )
+  ]
+  res_fee = run_options_tick(runner, now_utc=post_ts, custom_nifty_bars=bd_bars)
+  assert res_fee["status"] == "FEE_TO_NOTIONAL_EXCEEDED"
+  assert res_fee["rvol_mode"] == "RVOL_BYPASSED_SPOT_INDEX"
+  assert Decimal(res_fee["estimated_roundtrip_fee_inr"]) > Decimal("40.00")
+  assert "FEE_TO_NOTIONAL_EXCEEDED" in runner._last_options_status
+  assert "RVOL_BYPASSED_SPOT_INDEX" in runner._last_options_status
+
+  # 4. SPREAD_TOO_WIDE updates _last_options_status
+  runner.live_gateway.get_option_spread_pct.return_value = Decimal("0.0250")
+  res_sp = run_options_tick(runner, now_utc=post_ts, custom_nifty_bars=bd_bars)
+  assert res_sp["status"] == "SPREAD_TOO_WIDE"
+  assert "SPREAD_TOO_WIDE" in runner._last_options_status
+  assert "2.50%" in runner._last_options_status
+
+  # 5. QUOTE_UNAVAILABLE updates _last_options_status
+  runner.live_gateway.find_budget_option.return_value = (None, None)
+  res_qu = run_options_tick(runner, now_utc=post_ts, custom_nifty_bars=bd_bars)
+  assert res_qu["status"] == "QUOTE_UNAVAILABLE"
+  assert "QUOTE_UNAVAILABLE" in runner._last_options_status
+
+  # 6. NO_AFFORDABLE_STRIKE updates _last_options_status
+  runner.live_gateway.find_budget_option.return_value = (_make_contract(token="64040"), Decimal("50.00"))
+  runner.live_gateway.get_option_spread_pct.return_value = Decimal("0.0020")
+  res_na = run_options_tick(runner, now_utc=post_ts, custom_nifty_bars=bd_bars)
+  assert res_na["status"] == "NO_AFFORDABLE_STRIKE"
+  assert "NO_AFFORDABLE_STRIKE" in runner._last_options_status
+
+  # 7. Non-paper live gateway with volume=0 still fails closed at RVOL_UNAVAILABLE and updates _last_options_status
+  runner.live_gateway.fno_paper_mode_only = False
+  import os
+  prev_fno_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY")
+  os.environ["ALPHATRADE_FNO_PAPER_ONLY"] = "false"
+  try:
+    runner.capital_router.evaluate_and_lock(Decimal("25000.00"), now_utc=post_ts, force_recompute=True)
+    res_live = run_options_tick(runner, now_utc=post_ts, custom_nifty_bars=bd_bars)
+  finally:
+    if prev_fno_only is None:
+      os.environ.pop("ALPHATRADE_FNO_PAPER_ONLY", None)
+    else:
+      os.environ["ALPHATRADE_FNO_PAPER_ONLY"] = prev_fno_only
+  assert res_live["status"] == "RVOL_UNAVAILABLE"
+  assert "RVOL_UNAVAILABLE" in runner._last_options_status
+  assert "INSUFFICIENT_VALID_VOLUME_HISTORY" in runner._last_options_status
