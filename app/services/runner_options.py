@@ -47,7 +47,8 @@ def manage_open_option_position(
     option_ltp_override: Decimal | None = None,
 ) -> dict[str, Any]:
   """Polls LTP, updates trailing stops, and dispatches SELL exit when triggered."""
-  ltp = option_ltp_override if option_ltp_override is not None else runner.live_gateway.get_option_ltp(active_pos.token)
+  eff_gw = get_effective_options_gateway(runner)
+  ltp = option_ltp_override if option_ltp_override is not None else eff_gw.get_option_ltp(active_pos.token)
   if ltp is None or ltp <= Decimal("0"):
     return {"status": "OPTION_QUOTE_UNAVAILABLE", "symbol": active_pos.symbol}
 
@@ -89,10 +90,10 @@ def manage_open_option_position(
       idempotency_key=f"FNO_EXIT_{active_pos.position_id}_{dt_ist.strftime('%H%M%S')}",
       tag=f"NIFTY_OPT_EXIT_{active_pos.option_type}",
   )
-  resp = runner.live_gateway.place_order(exit_req)
-  if resp.status == "ACCEPTED" and resp.broker_order_id and hasattr(runner.live_gateway, "get_order_status"):
+  resp = eff_gw.place_order(exit_req)
+  if resp.status == "ACCEPTED" and resp.broker_order_id and hasattr(eff_gw, "get_order_status"):
     timemod.sleep(1.0)
-    checked = runner.live_gateway.get_order_status(resp.broker_order_id)
+    checked = eff_gw.get_order_status(resp.broker_order_id)
     if checked is not None:
       resp = checked
   if resp.status != "FILLED":
@@ -341,6 +342,32 @@ def prefetch_nifty_candles(runner, now_utc: datetime) -> list[CandleBar]:
   return nifty_bars
 
 
+def get_effective_options_gateway(runner):
+  """Returns live_gateway when set, or a read-only PaperOptionsQuoteGateway in PAPER mode."""
+  if runner.live_gateway is not None:
+    return runner.live_gateway
+  if (
+      os.environ.get("ALPHATRADE_EXECUTION_MODE", "PAPER").strip().upper() == "PAPER"
+      and getattr(runner.provider, "provider_name", "") == "ANGEL_SMARTAPI"
+  ):
+    paper_gw = getattr(runner, "_paper_options_gateway", None)
+    if paper_gw is None:
+      from app.execution.paper_options_gateway import PaperOptionsQuoteGateway
+
+      def _read_cash():
+        with runner.SessionLocal() as db:
+          return PortfolioLedger(db, runner.risk_profile.reference_capital).get_cash_balance()
+
+      paper_gw = PaperOptionsQuoteGateway(
+          provider=runner.provider,
+          reference_capital=runner.risk_profile.reference_capital,
+          ledger_cash_fn=_read_cash,
+      )
+      runner._paper_options_gateway = paper_gw
+    return paper_gw
+  return None
+
+
 def run_options_tick(
     runner,
     now_utc: datetime | None = None,
@@ -359,7 +386,8 @@ def run_options_tick(
       if custom_nifty_bars is None
       else _session_nifty_bars(runner, session_date)
   )
-  if runner.live_gateway is None:
+  eff_gw = get_effective_options_gateway(runner)
+  if eff_gw is None:
     if custom_nifty_bars:
       runner.candle_cache.update_bars("NIFTY", custom_nifty_bars)
       nifty_bars = _session_nifty_bars(runner, session_date)
@@ -387,7 +415,7 @@ def run_options_tick(
   if active_tier is None:
     tier_cash = runner.risk_profile.reference_capital
     try:
-      rms_cash = runner.live_gateway.get_margins().available_cash
+      rms_cash = eff_gw.get_margins().available_cash
       if rms_cash > Decimal("0"):
         tier_cash = rms_cash
     except Exception:
@@ -396,12 +424,12 @@ def run_options_tick(
   if (
       active_tier is not None
       and (active_tier.fno_paper_only or "OPTIONS_MOMENTUM" not in active_tier.enabled_strategies)
-      and not getattr(runner.live_gateway, "fno_paper_mode_only", False)
+      and not getattr(eff_gw, "fno_paper_mode_only", False)
   ):
     return {"status": "FNO_BLOCKED_BY_CAPITAL_TIER", "tier": active_tier.tier_name}
 
   fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
-  if fno_paper_only and not getattr(runner.live_gateway, "fno_paper_mode_only", False):
+  if fno_paper_only and not getattr(eff_gw, "fno_paper_mode_only", False):
     return {"status": "FNO_LIVE_BLOCKED"}
 
   if runner.options_engine.active_position is None:
@@ -479,8 +507,8 @@ def run_options_tick(
     )
     for p_ord in pending_fno:
       if len(p_ord.symbol) > 3 and p_ord.symbol[-2:] in ("CE", "PE") and p_ord.symbol[-3].isdigit():
-        if hasattr(runner.live_gateway, "get_order_status"):
-          checked = runner.live_gateway.get_order_status(p_ord.order_id)
+        if hasattr(eff_gw, "get_order_status"):
+          checked = eff_gw.get_order_status(p_ord.order_id)
           if checked and checked.status == "FILLED":
             con = (
                 runner.options_resolver.get_contract_by_symbol(p_ord.symbol)
@@ -603,7 +631,7 @@ def run_options_tick(
     if (opt_type == "CE" and reg.bear_prob > 0.75) or (opt_type == "PE" and reg.bull_prob > 0.75):
       return {"status": "REGIME_FILTERED", "option_type": opt_type, "regime": reg.regime.value}
 
-  rms = runner.live_gateway.get_margins()
+  rms = eff_gw.get_margins()
   avail_cash = rms.available_cash
   trading_budget, surplus_above_cap = runner.options_engine.compute_compounding_budget(avail_cash)
   if runner.options_engine.morning_budget_inr is None:
@@ -616,22 +644,24 @@ def run_options_tick(
   }
   if expiry is not None:
     find_kwargs["expiry"] = expiry
-  find_params = inspect.signature(runner.live_gateway.find_budget_option).parameters
+  find_params = inspect.signature(eff_gw.find_budget_option).parameters
   if "prefer_high_delta" in find_params:
     find_kwargs["prefer_high_delta"] = trading_budget >= Decimal("20000.00")
-  contract, ltp = runner.live_gateway.find_budget_option(runner.options_resolver, **find_kwargs)
+  contract, ltp = eff_gw.find_budget_option(runner.options_resolver, **find_kwargs)
   if not contract:
+    logger.info("F&O tick skipped: QUOTE_UNAVAILABLE (option_type=%s, budget=%s, spot=%s)", opt_type, trading_budget, latest.close)
     return {
-        "status": "NO_AFFORDABLE_STRIKE",
+        "status": "QUOTE_UNAVAILABLE",
         "available_cash_inr": str(avail_cash),
         "trading_budget_inr": str(trading_budget),
         "surplus_above_cap_inr": str(surplus_above_cap),
         "option_type": opt_type,
     }
 
-  if hasattr(runner.live_gateway, "get_option_spread_pct"):
-    spread_pct = runner.live_gateway.get_option_spread_pct(contract.token)
+  if hasattr(eff_gw, "get_option_spread_pct"):
+    spread_pct = eff_gw.get_option_spread_pct(contract.token)
     if spread_pct is not None and spread_pct > Decimal("0.015"):
+      logger.info("F&O tick rejected: SPREAD_TOO_WIDE (%s spread_pct=%s)", contract.symbol, spread_pct)
       return {
           "status": "SPREAD_TOO_WIDE",
           "spread_pct": str(spread_pct),
@@ -650,7 +680,7 @@ def run_options_tick(
 
   notional_inr = ltp * Decimal(order_qty)
   if notional_inr > Decimal("0"):
-    is_paper_fno = getattr(runner.live_gateway, "fno_paper_mode_only", False)
+    is_paper_fno = getattr(eff_gw, "fno_paper_mode_only", False)
     est_rt_fee = (
         runner.cost_engine.estimate_roundtrip_cost(order_qty, ltp)
         if is_paper_fno
@@ -691,10 +721,10 @@ def run_options_tick(
       idempotency_key=f"FNO_ENTRY_{session_date}_{contract.symbol}_{dt_ist.strftime('%H%M%S')}",
       tag=f"NIFTY_OPT_ORB_{opt_type}",
   )
-  resp = runner.live_gateway.place_order(entry_req)
-  if resp.status == "ACCEPTED" and resp.broker_order_id and hasattr(runner.live_gateway, "get_order_status"):
+  resp = eff_gw.place_order(entry_req)
+  if resp.status == "ACCEPTED" and resp.broker_order_id and hasattr(eff_gw, "get_order_status"):
     timemod.sleep(1.0)
-    checked = runner.live_gateway.get_order_status(resp.broker_order_id)
+    checked = eff_gw.get_order_status(resp.broker_order_id)
     if checked is not None:
       resp = checked
   if resp.status == "ACCEPTED" and resp.broker_order_id:

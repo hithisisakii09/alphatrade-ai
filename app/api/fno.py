@@ -168,7 +168,8 @@ def trigger_options_tick(
   if _daily_runner.risk_engine.kill_switch_active:
     raise HTTPException(status_code=422, detail="Trading kill switch is active.")
   now_utc = datetime.now(timezone.utc)
-  gateway = _daily_runner.live_gateway
+  from app.services.runner_options import get_effective_options_gateway
+  gateway = get_effective_options_gateway(_daily_runner)
   if gateway is None:
     raise HTTPException(status_code=503, detail="Broker gateway unavailable; no order placed.")
 
@@ -379,7 +380,8 @@ def exit_active_option(exit_price: Decimal | None = None):
   pos = _options_engine.active_position
   if pos is None:
     raise HTTPException(status_code=404, detail="No active NIFTY option position open.")
-  gateway = _daily_runner.live_gateway
+  from app.services.runner_options import get_effective_options_gateway
+  gateway = get_effective_options_gateway(_daily_runner)
   if gateway is None:
     raise HTTPException(status_code=503, detail="Broker gateway unavailable; no exit placed.")
   fno_paper_only = os.environ.get("ALPHATRADE_FNO_PAPER_ONLY", "true").lower() in ("true", "1", "yes")
