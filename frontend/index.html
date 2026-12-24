@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261224a" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261224b" />
 </head>
 
 <body>
@@ -1271,7 +1271,7 @@
         <div class="card">
           <h3>Daily Loss Kill Switch</h3>
           <div id="kpi-kill-switch" class="val"><span class="pill ok">STANDBY (INACTIVE)</span></div>
-          <div id="sub-kill-switch-cap" class="sub">Max daily loss cap: 1.5%</div>
+          <div id="sub-kill-switch-cap" class="sub">Max daily loss cap: --</div>
         </div>
         <div class="card">
           <h3>Feed Watchdog (Dead-Man)</h3>
@@ -1445,6 +1445,11 @@
           <h3>Active Capital Tier</h3>
           <div id="kpi-runner-capital-tier" class="val">--</div>
           <div id="sub-runner-capital-tier" class="sub">Locked once daily at 09:10 IST</div>
+        </div>
+        <div class="card">
+          <h3>Burn-In Gate Status</h3>
+          <div id="kpi-burnin-state" class="val">--</div>
+          <div id="sub-burnin-details" class="sub">Awaiting /system/burnin/status</div>
         </div>
       </div>
 
@@ -1842,9 +1847,9 @@
     </section>
   </main>
 
-  <script defer src="/assets/api.js?v=20261224a"></script>
-  <script defer src="/assets/charts.js?v=20261224a"></script>
-  <script defer src="/assets/app.js?v=20261224a"></script>
+  <script defer src="/assets/api.js?v=20261224b"></script>
+  <script defer src="/assets/charts.js?v=20261224b"></script>
+  <script defer src="/assets/app.js?v=20261224b"></script>
 </body>
 
 </html>

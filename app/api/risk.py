@@ -42,6 +42,8 @@ def get_risk_status(request: Request):
         "active_risk_profile": _cfg.active_risk_profile,
         "capital_tier": active_tier.to_dict() if active_tier is not None else None,
         "exit_mode": prof.exit_mode,
+        "max_risk_per_trade_pct": str(prof.max_risk_per_trade_pct),
+        "max_daily_loss_pct": str(prof.max_daily_loss_pct),
         "initial_stop_pct": str(prof.initial_stop_pct),
         "trailing_activation_pct": str(prof.trailing_activation_pct),
         "trailing_drop_pct": str(prof.trailing_drop_pct),

@@ -740,6 +740,18 @@ async function refreshAllData(force = false) {
     // 2. Positions Table
     const posData = await fetchJson('/positions');
     const posTbody = document.getElementById('positions-tbody');
+    const openPosCount = (posData && Array.isArray(posData.positions))
+      ? posData.positions.filter(p => p.status === 'OPEN').length
+      : 0;
+    const exitAllBtn = document.getElementById('btn-exit-all-positions');
+    if (exitAllBtn) {
+      exitAllBtn.disabled = openPosCount === 0;
+      exitAllBtn.style.opacity = openPosCount === 0 ? '0.55' : '1';
+      exitAllBtn.style.cursor = openPosCount === 0 ? 'not-allowed' : 'pointer';
+      exitAllBtn.title = openPosCount === 0
+        ? 'No open positions to close'
+        : `Close all ${openPosCount} open position(s) immediately`;
+    }
     if (posTbody) {
       if (posData && posData.positions && posData.positions.length > 0) {
         posTbody.safeContent = posData.positions.map(p => `
@@ -927,8 +939,13 @@ if (riskData) {
   setElText('kpi-cost-to-risk', `≤ ${costRatioPct}% of 1R`);
   setElText('sub-cost-to-risk', `Rejects breakouts when fees + slippage exceed ${costRatioPct}% edge`);
   const refEq = Number(portfolio?.net_equity_inr || portfolio?.starting_capital_inr || 5000);
-  const dailyLossCapInr = (refEq * 0.015).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  setElText('sub-kill-switch-cap', `Max daily loss cap: 1.5% (-₹${dailyLossCapInr} on ₹${refEq.toLocaleString('en-IN', { maximumFractionDigits: 0 })})`);
+  const dailyLossPct = Number(riskData.max_daily_loss_pct ?? 0.05);
+  const perTradeRiskPct = Number(riskData.max_risk_per_trade_pct ?? 0.02);
+  const dailyLossCapInr = (refEq * dailyLossPct).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  setElText(
+    'sub-kill-switch-cap',
+    `Max daily loss: ${(dailyLossPct * 100).toFixed(1)}% (-₹${dailyLossCapInr} on ₹${refEq.toLocaleString('en-IN', { maximumFractionDigits: 0 })}) • Per-trade risk: ${(perTradeRiskPct * 100).toFixed(1)}%`
+  );
   const ksPill = riskData.kill_switch_active
     ? '<span class="pill danger">TRIPPED (ACTIVE)</span>'
     : '<span class="pill ok">STANDBY (INACTIVE)</span>';
@@ -1012,17 +1029,38 @@ if (runnerData) {
       const budgetStatus = telem.budget_compliant
         ? '<span style="color:var(--green)">COMPLIANT</span>'
         : '<span style="color:var(--red)">EXCEEDED</span>';
+      const trackedCount = Number(telem.recent_ticks_tracked || 0);
       setElHtml(
         'sub-runner-latency-budget',
-        `Total Avg ${avgLat.toFixed(1)} / Max ${maxLat.toFixed(1)} / p95 ${p95Lat.toFixed(1)} ms • Total SLA: ${totalSlaStatus}<br>` +
-        `Broker Avg ${avgBroker.toFixed(1)} / Max ${maxBroker.toFixed(1)} / p95 ${p95Broker.toFixed(1)} ms<br>` +
-        `Compute Avg ${avgCompute.toFixed(1)} / Max ${maxCompute.toFixed(1)} / p95 ${p95Compute.toFixed(1)} ms • Internal Compute &le; 500 ms (${budgetStatus})`
+        `<strong>Total SLA:</strong> ${totalSlaStatus} • ${trackedCount} ticks (Avg ${avgLat.toFixed(1)} / Max ${maxLat.toFixed(1)} / p95 ${p95Lat.toFixed(1)} ms)<br>` +
+        `<strong>Compute &le; 500 ms:</strong> ${budgetStatus} (Avg ${avgCompute.toFixed(1)} / Max ${maxCompute.toFixed(1)} / p95 ${p95Compute.toFixed(1)} ms)<br>` +
+        `Broker Fetch: Avg ${avgBroker.toFixed(1)} / Max ${maxBroker.toFixed(1)} / p95 ${p95Broker.toFixed(1)} ms`
       );
     } else {
       setElText('kpi-runner-latency', '—');
       setElText('sub-runner-latency-budget', 'No tick latency samples yet • SLA not evaluated');
     }
-    renderTickLatencySparkline(telem.recent_latencies || telem.recent_tick_latencies || []);
+    const rawLats = telem.recent_latencies || telem.recent_tick_latencies || [];
+    renderTickLatencySparkline(rawLats.slice(-10));
+    const latSummaryEl = document.getElementById('tick-latency-summary');
+    if (latSummaryEl && rawLats.length > 0) {
+      latSummaryEl.textContent = `Last ${Math.min(rawLats.length, 10)} ticks (ring buffer: ${Number(telem.recent_ticks_tracked || rawLats.length)} ticks)`;
+    }
+  }
+
+  const burninData = await fetchJson('/system/burnin/status');
+  if (burninData) {
+    const ok = Boolean(burninData.ledger_reconciled) && !burninData.kill_switch_active;
+    setElHtml(
+      'kpi-burnin-state',
+      ok ? '<span class="pill ok">PASS</span>' : '<span class="pill warn">CHECK</span>'
+    );
+    const ledgerTxt = burninData.ledger_reconciled ? 'Ledger OK' : 'Ledger MISMATCH';
+    const ksTxt = burninData.kill_switch_active ? 'KS ON' : 'KS OFF';
+    setElText(
+      'sub-burnin-details',
+      `${ledgerTxt} • Open: ${Number(burninData.open_positions_count || 0)} • ${ksTxt} • ${burninData.execution_mode || 'PAPER'}`
+    );
   }
 
   const runnerJobsTbody = document.getElementById('runner-jobs-tbody');
@@ -1213,19 +1251,38 @@ async function refreshOptionsEngineData() {
     if (gateEl) {
       const ct = opt.capital_tier || {};
       const tierName = ct.tier_name || 'UNKNOWN';
-      const notionalPct = ct.max_option_notional_pct ? `${(Number(ct.max_option_notional_pct) * 100).toFixed(0)}%` : '—';
+      const notionalRatio = ct.max_option_notional_pct ? Number(ct.max_option_notional_pct) : null;
+      const notionalPct = notionalRatio !== null ? `${(notionalRatio * 100).toFixed(0)}%` : '—';
       const feePct = ct.max_fee_to_notional_pct ? `${(Number(ct.max_fee_to_notional_pct) * 100).toFixed(2)}%` : '—';
-      const chopBadge = opt.chop_window_active
-        ? '<span class="pill warn">MIDDAY_CHOP (11:15–13:30 IST)</span>'
-        : '<span class="pill ok">ENTRY WINDOW OPEN</span>';
-      const budgetTxt = opt.trading_budget_inr != null
-        ? `₹${Number(opt.trading_budget_inr).toFixed(2)}`
+      const istParts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(new Date());
+      const istHour = Number((istParts.find(p => p.type === 'hour') || {}).value || 0);
+      const istMin = Number((istParts.find(p => p.type === 'minute') || {}).value || 0);
+      const istTotalMin = istHour * 60 + istMin;
+      let windowBadge = '<span class="pill ok">ENTRY WINDOW OPEN</span>';
+      if (opt.chop_window_active || (istTotalMin >= 675 && istTotalMin < 810)) {
+        windowBadge = '<span class="pill warn">MIDDAY_CHOP (11:15–13:30 IST)</span>';
+      } else if (istTotalMin < 570) {
+        windowBadge = '<span class="pill warn">PRE-ORB (&lt;09:30 IST)</span>';
+      } else if (istTotalMin >= 870) {
+        windowBadge = '<span class="pill warn">WINDOW CLOSED (&gt;14:30 IST)</span>';
+      }
+      const rawBudget = opt.trading_budget_inr != null ? Number(opt.trading_budget_inr) : null;
+      const effCapTxt = (rawBudget !== null && notionalRatio !== null)
+        ? ` (Max/trade: ₹${(rawBudget * notionalRatio).toFixed(2)})`
+        : '';
+      const budgetTxt = rawBudget !== null
+        ? `₹${rawBudget.toFixed(2)}${effCapTxt}`
         : '— (set on first post-chop tick)';
       const lastStatus = opt.last_tick_status ? escapeHtml(String(opt.last_tick_status)) : 'No F&O evaluation logged since restart';
       gateEl.safeContent = `
         <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; margin-bottom:0.45rem;">
           <span class="pill info">Tier: ${escapeHtml(tierName)}</span>
-          ${chopBadge}
+          ${windowBadge}
           <span class="pill">Notional Cap: ${escapeHtml(notionalPct)}</span>
           <span class="pill">Fee Cap: ≤ ${escapeHtml(feePct)}</span>
           <span class="pill">Spread Cap: ≤ 1.50%</span>
@@ -1481,12 +1538,18 @@ async function refreshMonteCarloData() {
   const mc = await fetchJson('/research/monte-carlo?iterations=1000');
   if (mc) {
     window._mcLoaded = true;
-    setElText('mc-pool-size', `${mc.sample_trade_count} trades`);
-    if (Number(mc.sample_trade_count) === 0) {
+    const sampleCount = Number(mc.sample_trade_count || 0);
+    setElText(
+      'mc-pool-size',
+      sampleCount > 0 && sampleCount < 10
+        ? `${sampleCount} trades • ⚠ low sample (n < 10)`
+        : `${sampleCount} trades`
+    );
+    if (sampleCount === 0) {
       ['mc-ruin-prob', 'mc-med-dd', 'mc-p95-dd', 'mc-med-equity', 'mc-equity-range'].forEach(id => setElText(id, '—'));
       setElText('mc-pool-size', '0 trades • no results');
     } else {
-      setElText('mc-ruin-prob', `${Number(mc.ruin_probability_pct).toFixed(2)}%`);
+      setElText('mc-ruin-prob', `${Number(mc.ruin_probability_pct).toFixed(2)}%${sampleCount < 10 ? ' *' : ''}`);
       setElText('mc-med-dd', `${Number(mc.median_max_drawdown_pct).toFixed(2)}%`);
       setElText('mc-p95-dd', `${Number(mc.p95_max_drawdown_pct).toFixed(2)}%`);
       setElText('mc-med-equity', '₹' + Number(mc.median_ending_equity_inr).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }));
@@ -1669,9 +1732,13 @@ async function refreshDriftData(event) {
         setElText('drift-cusum-val', `${Number(data.cusum.cusum_value).toFixed(2)}`);
         setElText('drift-cusum-alert', data.cusum.is_change_detected ? 'DEGRADATION' : 'Nominal');
       }
+      const fwdCount = Number(data.forward_trades_count || 0);
       const deltaR = Number(data.delta_mean_r);
-      setElText('drift-exp-comp', `${deltaR >= 0 ? '+' : ''}${deltaR.toFixed(3)} R Δ`);
-      setElText('drift-trades-count', `${data.forward_trades_count} trades (vs ${data.baseline_name})`);
+      setElText(
+        'drift-exp-comp',
+        fwdCount === 0 ? 'Insufficient data' : `${deltaR >= 0 ? '+' : ''}${deltaR.toFixed(3)} R Δ`
+      );
+      setElText('drift-trades-count', `${fwdCount} trades (vs ${data.baseline_name})`);
 
       const recsBox = document.getElementById('drift-recs-box');
       if (recsBox && data.recommendations) {
@@ -2199,31 +2266,33 @@ async function refreshEnsembleTelemetry(event) {
 
     if (hasLiveData && statusData && statusData.active_weights) {
       const w = statusData.active_weights;
+      const tierStatArbAllowed = window._lastCapitalTier ? Boolean(window._lastCapitalTier.stat_arb_allowed) : false;
       const trendPct = (Number(w.ORB_TREND_V2 || 0) * 100).toFixed(1);
       const revPct = (Number(w.VWAP_REVERSION_V1 || 0) * 100).toFixed(1);
-      const arbPct = (Number(w.STAT_ARB_PAIRS_V1 || 0) * 100).toFixed(1);
+      const arbPct = tierStatArbAllowed ? (Number(w.STAT_ARB_PAIRS_V1 || 0) * 100).toFixed(1) : '0.0';
 
       setElText('ensemble-kpi-trend', `${trendPct}%`);
       setElText('ensemble-kpi-reversion', `${revPct}%`);
-      setElText('ensemble-kpi-statarb', `${arbPct}%`);
+      setElText('ensemble-kpi-statarb', tierStatArbAllowed ? `${arbPct}%` : '0.0% (Disabled)');
 
       const stratContainer = document.getElementById('ensemble-strategies-container');
       if (stratContainer && statusData.strategies) {
-        const tierStatArbAllowed = window._lastCapitalTier ? Boolean(window._lastCapitalTier.stat_arb_allowed) : false;
         let html = '<div class="table-container"><table style="margin-top:0.5rem; font-size:0.82rem;"><thead><tr><th>Strategy Engine</th><th>Family</th><th>Dynamic Weight</th><th>Regime Alignment</th></tr></thead><tbody>';
         statusData.strategies.forEach(s => {
           const wt = (Number(s.current_weight) * 100).toFixed(1);
           const isStatArbBlocked = String(s.strategy_id || '').includes('STAT_ARB') && !tierStatArbAllowed;
           let alignPill = '<span class="pill ok">PRIMARY</span>';
+          let wtCell = `<span class="pill info">${wt}%</span>`;
           if (isStatArbBlocked) {
             alignPill = '<span class="pill warn">DISABLED (TIER)</span>';
+            wtCell = '<span class="pill" style="background:rgba(100,116,139,0.14); color:var(--muted);">0.0% (—)</span>';
           } else if (Number(s.current_weight) < 0.20) {
             alignPill = '<span class="pill warn">DEFENSIVE</span>';
           }
           html += `<tr>
                 <td><strong>${s.strategy_id}</strong></td>
                 <td><code>${s.strategy_type}</code></td>
-                <td><span class="pill info">${wt}%</span></td>
+                <td>${wtCell}</td>
                 <td>${alignPill}</td>
               </tr>`;
         });
@@ -2622,6 +2691,38 @@ async function triggerPreFlightAudit(e) {
       _bindClick('#btn-refresh-preflight', (e) => refreshPreFlightStatus(e));
 
       // Tab 2 & 3: Portfolio & Execution
+async function exitAllPositionsAsap() {
+  if (!isAuthenticated()) {
+    showToast('Sign in required to exit positions.', 'warn');
+    openAccountModal('auth');
+    return;
+  }
+  const btn = document.getElementById('btn-exit-all-positions');
+  if (btn && btn.disabled) return;
+  if (!window.confirm('Close all open positions immediately and free margin?')) return;
+  let orig = '';
+  if (btn) {
+    orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Closing All...';
+  }
+  try {
+    const res = await postJson('/positions/exit-all', {});
+    showToast(
+      `Exit-all completed: ${Number(res?.exited_count || res?.closed_count || 0)} position(s) processed.`,
+      'ok'
+    );
+    await refreshAllData();
+  } catch (err) {
+    showToast('Exit-all failed: ' + (err?.message || 'Unknown error'), 'err');
+  } finally {
+    if (btn) {
+      btn.textContent = orig || '⚡ Close All & Free Margin';
+      btn.disabled = false;
+    }
+  }
+}
+
       _bindClick('#btn-exit-all-positions', () => exitAllPositionsAsap());
       _bindClick('#btn-refresh-impact', (e) => refreshImpactData(e));
       _bindClick('#btn-refresh-gateway', (e) => refreshGatewayAndReconciler(e));

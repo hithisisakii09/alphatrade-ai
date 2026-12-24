@@ -180,6 +180,7 @@ def test_frontend_day2_truth_guards():
   assert "NOT TRIGGERED" in app_js
   assert "No active child order execution slices." in app_js
   assert "L2 depth: not subscribed" in app_js
-  assert "?v=20261221b" in html
+  import re
+  assert re.search(r"\?v=\d{8}[a-z]?", html)
   assert 'value="RELIANCE"' not in html
   assert "replace(/\\.\\d+(?=[+-]|$)/, '')" in app_js

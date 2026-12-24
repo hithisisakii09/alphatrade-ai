@@ -303,3 +303,37 @@ def test_zero_volume_spot_nifty_bypasses_rvol_only_in_paper_and_records_status(t
   assert res_live["status"] == "RVOL_UNAVAILABLE"
   assert "RVOL_UNAVAILABLE" in runner._last_options_status
   assert "INSUFFICIENT_VALID_VOLUME_HISTORY" in runner._last_options_status
+
+
+def test_risk_status_exposes_profile_pcts_and_frontend_p0_p1_guards():
+  from pathlib import Path
+
+  from fastapi.testclient import TestClient
+
+  from app.api.deps import require_api_key
+  from app.main import app
+
+  app.dependency_overrides[require_api_key] = lambda: {"role": "OWNER", "auth_type": "api_key"}
+  try:
+    with TestClient(app) as client:
+      resp = client.get("/risk/status")
+      assert resp.status_code == 200
+      body = resp.json()
+      assert "max_risk_per_trade_pct" in body
+      assert "max_daily_loss_pct" in body
+  finally:
+    app.dependency_overrides.pop(require_api_key, None)
+
+  app_js = Path("frontend/assets/app.js").read_text(encoding="utf-8")
+  index_html = Path("frontend/index.html").read_text(encoding="utf-8")
+  assert "async function exitAllPositionsAsap()" in app_js
+  assert "postJson('/positions/exit-all'" in app_js
+  assert "riskData.max_daily_loss_pct" in app_js
+  assert "riskData.max_risk_per_trade_pct" in app_js
+  assert "WINDOW CLOSED (&gt;14:30 IST)" in app_js
+  assert "/system/burnin/status" in app_js
+  assert "Insufficient data" in app_js
+  assert "low sample (n < 10)" in app_js
+  assert "0.0% (Disabled)" in app_js
+  assert "kpi-burnin-state" in index_html
+  assert "?v=20261224b" in index_html
