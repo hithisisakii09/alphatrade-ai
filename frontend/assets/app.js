@@ -1376,7 +1376,7 @@ async function refreshOptionsExperimentData() {
         : `<span class="pill danger">WALLET_FLOOR_BLOCKED (₹${Number(exp.wallet_cash_inr || 0).toFixed(2)})</span>`;
       const gateBadge = `<span class="pill ${exp.gate_status === 'ACTIVE_TRADE' ? 'ok' : (exp.gate_status === 'WALLET_FLOOR_BLOCKED' ? 'danger' : 'info')}">${escapeHtml(String(exp.gate_status || 'WAITING'))}</span>`;
       bar.safeContent = `
-        <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center; margin-bottom:0.25rem;">
+        <div class="exp2500-pill-row">
           ${floorBadge}
           ${gateBadge}
           <span class="pill">Budget: ₹${Number(exp.budget_inr || 2500).toFixed(0)}</span>

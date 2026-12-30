@@ -1079,3 +1079,18 @@ body.dark-high-contrast .mode-slider-btn[aria-checked="true"],
     opacity: 0.65;
   }
 }
+
+.exp2500-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+  margin-bottom: 0.25rem;
+  max-width: 100%;
+}
+
+.exp2500-pill-row .pill {
+  white-space: normal;
+  word-break: break-word;
+  max-width: 100%;
+}
