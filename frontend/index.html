@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261224b" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261230c" />
 </head>
 
 <body>
@@ -1788,6 +1788,50 @@
         </div>
       </div>
 
+      <div class="section-card" id="exp2500-section" style="min-width:0;">
+        <h2>EXPERIMENT_2500_PAPER — Strategy-Gated Live F&amp;O Monitor <span class="pill ok" style="font-size:0.65rem; padding:0.15rem 0.45rem;">PAPER ONLY</span></h2>
+        <div id="exp2500-status-bar" style="font-size:0.84rem; color:var(--muted); margin-bottom:0.85rem;">
+          Loading Rs. 2,500 F&amp;O experiment telemetry (wallet floor &gt; ₹4,000.00)...
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:0.85rem; width:100%; min-width:0;">
+          <div style="background:var(--card); border:1px solid var(--border); border-radius:8px; padding:0.75rem; min-width:0; overflow:hidden;">
+            <div style="font-size:0.78rem; font-weight:700; color:var(--text); margin-bottom:0.35rem;">1. Active Trade Live Premium &amp; P&amp;L Curve</div>
+            <div style="font-size:0.72rem; color:var(--muted); margin-bottom:0.35rem;">Bid line + Entry, -35% SL &amp; +60% TP</div>
+            <svg id="exp2500-premium-svg" viewBox="0 0 600 190" style="width:100%; height:175px; display:block;"></svg>
+          </div>
+          <div style="background:var(--card); border:1px solid var(--border); border-radius:8px; padding:0.75rem; min-width:0; overflow:hidden;">
+            <div style="font-size:0.78rem; font-weight:700; color:var(--text); margin-bottom:0.35rem;">2. NIFTY Spot Intraday + ORB Band &amp; VWAP</div>
+            <div style="font-size:0.72rem; color:var(--muted); margin-bottom:0.35rem;">Shaded 09:15–09:29 ORB zone + VWAP</div>
+            <svg id="exp2500-nifty-svg" viewBox="0 0 600 190" style="width:100%; height:175px; display:block;"></svg>
+          </div>
+          <div style="background:var(--card); border:1px solid var(--border); border-radius:8px; padding:0.75rem; min-width:0; overflow:hidden;">
+            <div style="font-size:0.78rem; font-weight:700; color:var(--text); margin-bottom:0.35rem;">3. Wallet Equity vs. ₹4,000 Safety Floor</div>
+            <div style="font-size:0.72rem; color:var(--muted); margin-bottom:0.35rem;">Red dashed stop floor at ₹4,000.00</div>
+            <svg id="exp2500-wallet-svg" viewBox="0 0 600 190" style="width:100%; height:175px; display:block;"></svg>
+          </div>
+        </div>
+        <h3 style="margin-top:1rem; margin-bottom:0.45rem; font-size:0.86rem; color:var(--text);">Running &amp; Closed Experiment F&amp;O Trades</h3>
+        <div class="table-container" style="overflow-x:auto; max-width:100%;">
+          <table style="min-width:640px;">
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th>Lots</th>
+                <th>Entry Ask</th>
+                <th>Live Bid</th>
+                <th>Fees</th>
+                <th>Net P&amp;L</th>
+                <th>Status / Exit Reason</th>
+              </tr>
+            </thead>
+            <tbody id="exp2500-trades-body">
+              <tr><td colspan="8" style="text-align:center; color:var(--muted);">No active or closed experiment trades yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="section-card">
         <h2>Live NIFTY Option Position &amp; Trailing Profit Ratchet</h2>
         <div id="opt-position-container">
@@ -1847,9 +1891,9 @@
     </section>
   </main>
 
-  <script defer src="/assets/api.js?v=20261224b"></script>
-  <script defer src="/assets/charts.js?v=20261224b"></script>
-  <script defer src="/assets/app.js?v=20261224b"></script>
+  <script defer src="/assets/api.js?v=20261230c"></script>
+  <script defer src="/assets/charts.js?v=20261230c"></script>
+  <script defer src="/assets/app.js?v=20261230c"></script>
 </body>
 
 </html>

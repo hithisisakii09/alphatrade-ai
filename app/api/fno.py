@@ -455,3 +455,58 @@ def exit_active_option(exit_price: Decimal | None = None):
       "exit_price": str(resp.average_price or ltp),
       "realized_pnl_inr": str(closed.realized_pnl if closed else Decimal("0.00")),
   }
+
+
+def _load_experiment_context():
+  from app.services.runner_options import get_fno_2500_paper_engine
+  engine = get_fno_2500_paper_engine(_daily_runner)
+  now_utc = datetime.now(timezone.utc)
+  today_ist = to_ist(now_utc).strftime("%Y-%m-%d")
+  session_start_utc = datetime.fromisoformat(f"{today_ist}T09:15:00+05:30").astimezone(timezone.utc)
+  prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+  with _SessionLocal() as db:
+    ledger = PortfolioLedger(db, prof.reference_capital, user_id=1, include_legacy_positions=True)
+    wallet_cash = ledger.get_cash_balance()
+    rows = (
+        db.query(MarketCandleRecord)
+        .filter(
+            MarketCandleRecord.symbol == "NIFTY",
+            MarketCandleRecord.interval_minutes == 1,
+        )
+        .order_by(MarketCandleRecord.timestamp_utc.asc())
+        .all()
+    )
+    nifty_bars = []
+    for row in rows:
+      ts = row.timestamp_utc
+      if isinstance(ts, str):
+        ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+      if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+      ts = ts.astimezone(timezone.utc)
+      if session_start_utc <= ts <= now_utc:
+        nifty_bars.append(row)
+  return engine, wallet_cash, nifty_bars, now_utc
+
+
+@router.get("/options/experiment/state", dependencies=[Depends(require_api_key)])
+def get_options_experiment_state():
+  """Returns live read-only state & inline chart series for EXPERIMENT_2500_PAPER."""
+  engine, wallet_cash, nifty_bars, now_utc = _load_experiment_context()
+  return engine.build_state_payload(wallet_cash, nifty_bars, now_utc=now_utc)
+
+
+@router.get("/options/experiment/history", dependencies=[Depends(require_api_key)])
+def get_options_experiment_history():
+  """Returns all running & closed trades and persisted samples for EXPERIMENT_2500_PAPER."""
+  engine, wallet_cash, nifty_bars, now_utc = _load_experiment_context()
+  payload = engine.build_state_payload(wallet_cash, nifty_bars, now_utc=now_utc)
+  return {
+      "profile": payload["profile"],
+      "execution_mode": payload["execution_mode"],
+      "wallet_cash_inr": payload["wallet_cash_inr"],
+      "wallet_floor_inr": payload["wallet_floor_inr"],
+      "wallet_curve": payload["wallet_curve"],
+      "trades": payload["trades"],
+      "samples": engine._load_samples(limit=500),
+  }

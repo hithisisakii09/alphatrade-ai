@@ -531,3 +531,127 @@
       `;
     }
 
+function _expEmptySvg(svg, msg) {
+  svg.setAttribute('viewBox', '0 0 600 190');
+  svg.safeContent = `<rect x="8" y="8" width="584" height="174" rx="6" fill="rgba(148,163,184,0.06)" stroke="#334155" stroke-dasharray="4 4"/>`
+    + `<text x="300" y="99" text-anchor="middle" fill="#94a3b8" font-size="13">${escapeHtml(msg)}</text>`;
+}
+
+function renderExp2500PremiumChart(exp) {
+  const svg = document.getElementById('exp2500-premium-svg');
+  if (!svg) return;
+  const trade = exp && exp.active_trade;
+  const samples = (exp && Array.isArray(exp.trade_samples)) ? exp.trade_samples : [];
+  if (!trade && samples.length === 0) {
+    _expEmptySvg(svg, 'No active trade — waiting for ORB breakout');
+    return;
+  }
+  const ref = trade || (exp.trades && exp.trades[0]) || {};
+  const entry = Number(ref.entry_ask || 0);
+  const sl = Number(ref.sl_price || entry * 0.65);
+  const tp = Number(ref.tp_price || entry * 1.60);
+  const bids = samples.map(s => Number(s.bid)).filter(Number.isFinite);
+  if (bids.length === 0 && Number.isFinite(Number(ref.live_bid))) bids.push(Number(ref.live_bid));
+  const allVals = [entry, sl, tp, ...bids].filter(v => Number.isFinite(v) && v > 0);
+  const minV = Math.min(...allVals) * 0.96;
+  const maxV = Math.max(...allVals) * 1.04;
+  const span = (maxV - minV) || 1;
+  const pL = 52, pR = 18, pT = 18, pB = 26;
+  const cw = 600 - pL - pR, ch = 190 - pT - pB;
+  const yOf = v => pT + (1 - (v - minV) / span) * ch;
+  const xOf = i => bids.length <= 1 ? pL + cw / 2 : pL + (i / (bids.length - 1)) * cw;
+  const pts = bids.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+  const yE = yOf(entry), ySL = yOf(sl), yTP = yOf(tp);
+  svg.setAttribute('viewBox', '0 0 600 190');
+  svg.safeContent = `
+    <line x1="${pL}" y1="${yTP.toFixed(1)}" x2="${600 - pR}" y2="${yTP.toFixed(1)}" stroke="#16a34a" stroke-dasharray="5 3" stroke-width="1.2"/>
+    <text x="${pL - 6}" y="${(yTP + 4).toFixed(1)}" text-anchor="end" fill="#16a34a" font-size="10">TP ${tp.toFixed(1)}</text>
+    <line x1="${pL}" y1="${yE.toFixed(1)}" x2="${600 - pR}" y2="${yE.toFixed(1)}" stroke="#94a3b8" stroke-dasharray="4 3" stroke-width="1.2"/>
+    <text x="${pL - 6}" y="${(yE + 4).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10">E ${entry.toFixed(1)}</text>
+    <line x1="${pL}" y1="${ySL.toFixed(1)}" x2="${600 - pR}" y2="${ySL.toFixed(1)}" stroke="#dc2626" stroke-dasharray="5 3" stroke-width="1.2"/>
+    <text x="${pL - 6}" y="${(ySL + 4).toFixed(1)}" text-anchor="end" fill="#dc2626" font-size="10">SL ${sl.toFixed(1)}</text>
+    ${bids.length >= 2 ? `<polyline fill="none" stroke="#14b8a6" stroke-width="2.2" points="${pts}"/>` : ''}
+    ${bids.length >= 1 ? `<circle cx="${xOf(bids.length - 1).toFixed(1)}" cy="${yOf(bids[bids.length - 1]).toFixed(1)}" r="4" fill="#14b8a6"/>` : ''}
+    <text x="300" y="182" text-anchor="middle" fill="#94a3b8" font-size="10">${escapeHtml(String(ref.symbol || ''))} • Live Bid ₹${bids.length ? bids[bids.length - 1].toFixed(2) : '—'}</text>
+  `;
+}
+
+function renderExp2500NiftyChart(exp) {
+  const svg = document.getElementById('exp2500-nifty-svg');
+  if (!svg) return;
+  const series = (exp && Array.isArray(exp.nifty_series)) ? exp.nifty_series : [];
+  if (series.length < 2) {
+    _expEmptySvg(svg, 'Awaiting session NIFTY 1m bars');
+    return;
+  }
+  const closes = series.map(p => Number(p.close)).filter(Number.isFinite);
+  const vwaps = series.map(p => Number(p.vwap)).filter(Number.isFinite);
+  const orbH = exp.orb_high != null ? Number(exp.orb_high) : null;
+  const orbL = exp.orb_low != null ? Number(exp.orb_low) : null;
+  const allVals = [...closes, ...vwaps];
+  if (orbH !== null) allVals.push(orbH);
+  if (orbL !== null) allVals.push(orbL);
+  const minV = Math.min(...allVals) * 0.9996;
+  const maxV = Math.max(...allVals) * 1.0004;
+  const span = (maxV - minV) || 1;
+  const pL = 56, pR = 14, pT = 16, pB = 26;
+  const cw = 600 - pL - pR, ch = 190 - pT - pB;
+  const yOf = v => pT + (1 - (v - minV) / span) * ch;
+  const xOf = i => pL + (i / (series.length - 1)) * cw;
+  const spotPts = series.map((p, i) => `${xOf(i).toFixed(1)},${yOf(Number(p.close)).toFixed(1)}`).join(' ');
+  const vwapPts = series.map((p, i) => `${xOf(i).toFixed(1)},${yOf(Number(p.vwap)).toFixed(1)}`).join(' ');
+  let orbBand = '';
+  if (orbH !== null && orbL !== null) {
+    const yH = yOf(orbH), yL = yOf(orbL);
+    orbBand = `<rect x="${pL}" y="${yH.toFixed(1)}" width="${cw}" height="${Math.max(2, yL - yH).toFixed(1)}" fill="rgba(56,189,248,0.12)"/>`
+      + `<line x1="${pL}" y1="${yH.toFixed(1)}" x2="${600 - pR}" y2="${yH.toFixed(1)}" stroke="#38bdf8" stroke-dasharray="4 3" stroke-width="1"/>`
+      + `<line x1="${pL}" y1="${yL.toFixed(1)}" x2="${600 - pR}" y2="${yL.toFixed(1)}" stroke="#38bdf8" stroke-dasharray="4 3" stroke-width="1"/>`;
+  }
+  const firstTs = series[0].ts_ist || '';
+  const lastTs = series[series.length - 1].ts_ist || '';
+  svg.setAttribute('viewBox', '0 0 600 190');
+  svg.safeContent = `
+    ${orbBand}
+    <polyline fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="3 2" points="${vwapPts}"/>
+    <polyline fill="none" stroke="#14b8a6" stroke-width="2" points="${spotPts}"/>
+    <text x="${pL - 6}" y="${(pT + 6).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10">${maxV.toFixed(0)}</text>
+    <text x="${pL - 6}" y="${(pT + ch).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10">${minV.toFixed(0)}</text>
+    <text x="${pL}" y="182" text-anchor="start" fill="#94a3b8" font-size="10">${escapeHtml(firstTs)}</text>
+    <text x="300" y="182" text-anchor="middle" fill="#94a3b8" font-size="10">NIFTY ${closes[closes.length - 1].toFixed(1)} • VWAP ${vwaps[vwaps.length - 1].toFixed(1)}</text>
+    <text x="${600 - pR}" y="182" text-anchor="end" fill="#94a3b8" font-size="10">${escapeHtml(lastTs)}</text>
+  `;
+}
+
+function renderExp2500WalletChart(exp) {
+  const svg = document.getElementById('exp2500-wallet-svg');
+  if (!svg) return;
+  const curve = (exp && Array.isArray(exp.wallet_curve)) ? exp.wallet_curve : [];
+  const floor = Number((exp && exp.wallet_floor_inr) || 4000);
+  if (curve.length === 0) {
+    _expEmptySvg(svg, 'Wallet equity unavailable');
+    return;
+  }
+  const vals = curve.map(p => Number(p.wallet_inr)).filter(Number.isFinite);
+  const minV = Math.min(floor * 0.96, ...vals) - 40;
+  const maxV = Math.max(floor * 1.05, ...vals) + 40;
+  const span = (maxV - minV) || 1;
+  const pL = 58, pR = 16, pT = 18, pB = 26;
+  const cw = 600 - pL - pR, ch = 190 - pT - pB;
+  const yOf = v => pT + (1 - (v - minV) / span) * ch;
+  const xOf = i => curve.length <= 1 ? pL + cw / 2 : pL + (i / (curve.length - 1)) * cw;
+  const yF = yOf(floor);
+  const pts = vals.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+  const lastW = vals[vals.length - 1];
+  const color = lastW > floor ? '#10b981' : '#ef4444';
+  svg.setAttribute('viewBox', '0 0 600 190');
+  svg.safeContent = `
+    <line x1="${pL}" y1="${yF.toFixed(1)}" x2="${600 - pR}" y2="${yF.toFixed(1)}" stroke="#ef4444" stroke-dasharray="6 4" stroke-width="1.6"/>
+    <text x="${600 - pR - 4}" y="${(yF - 5).toFixed(1)}" text-anchor="end" fill="#ef4444" font-size="10" class="svg-bold">STOP FLOOR ₹${floor.toFixed(0)}</text>
+    ${vals.length >= 2 ? `<polyline fill="none" stroke="${color}" stroke-width="2.4" points="${pts}"/>` : ''}
+    ${vals.map((v, i) => `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(v).toFixed(1)}" r="3.5" fill="${color}"/>`).join('')}
+    <text x="${pL - 6}" y="${(pT + 6).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10">₹${maxV.toFixed(0)}</text>
+    <text x="${pL - 6}" y="${(pT + ch).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10">₹${minV.toFixed(0)}</text>
+    <text x="300" y="182" text-anchor="middle" fill="${color}" font-size="10" class="svg-bold">Wallet ₹${lastW.toFixed(2)} (${lastW > floor ? 'ABOVE FLOOR' : 'FLOOR BLOCKED'})</text>
+  `;
+}
+

@@ -407,6 +407,16 @@ def _format_options_status(res: dict[str, Any]) -> str:
   return f"{status}{rvol_tag}"
 
 
+def get_fno_2500_paper_engine(runner):
+  """Lazy-creates the isolated strictly PAPER-only Rs. 2,500 F&O experiment engine."""
+  engine = getattr(runner, "_fno_2500_engine", None)
+  if engine is None:
+    from app.strategy.fno_2500_paper import Fno2500PaperEngine
+    engine = Fno2500PaperEngine(cost_engine=runner.cost_engine)
+    runner._fno_2500_engine = engine
+  return engine
+
+
 def run_options_tick(
     runner,
     now_utc: datetime | None = None,
@@ -422,6 +432,35 @@ def run_options_tick(
       expiry=expiry,
   )
   runner._last_options_status = _format_options_status(res)
+  # Run isolated EXPERIMENT_2500_PAPER tracker strictly in PAPER mode on live ticks.
+  if (
+      custom_nifty_bars is None
+      and os.environ.get("ALPHATRADE_EXECUTION_MODE", "PAPER").strip().upper() == "PAPER"
+      and not is_live_mode_authorized()
+      and runner.options_resolver is not None
+  ):
+    try:
+      ts = now_utc or datetime.now(timezone.utc)
+      session_date = to_ist(ts).strftime("%Y-%m-%d")
+      exp_engine = get_fno_2500_paper_engine(runner)
+      with runner.SessionLocal() as db:
+        from app.portfolio.ledger import PortfolioLedger
+        wallet_cash = PortfolioLedger(
+            db, runner.risk_profile.reference_capital, user_id=1, include_legacy_positions=True
+        ).get_cash_balance()
+      nifty_bars = _session_nifty_bars(runner, session_date)
+      gw = get_effective_options_gateway(runner)
+      exp_res = exp_engine.evaluate_tick(
+          now_utc=ts,
+          wallet_cash=wallet_cash,
+          nifty_bars=nifty_bars,
+          resolver=runner.options_resolver,
+          gateway=gw,
+          expiry=expiry,
+      )
+      res["experiment_2500_status"] = exp_res.get("status")
+    except Exception as exp_exc:
+      logger.warning("EXPERIMENT_2500_PAPER evaluation failed (isolated): %s", exp_exc)
   return res
 
 

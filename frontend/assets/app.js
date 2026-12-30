@@ -1339,8 +1339,85 @@ async function refreshOptionsEngineData() {
             `;
       }
     }
+    await refreshOptionsExperimentData();
   } catch (err) {
     console.error('Failed refreshing options engine data:', err);
+  }
+}
+
+let _exp2500PollTimer = null;
+function _scheduleExp2500Poll() {
+  if (_exp2500PollTimer) clearTimeout(_exp2500PollTimer);
+  const istParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(new Date());
+  const h = Number((istParts.find(p => p.type === 'hour') || {}).value || 0);
+  const m = Number((istParts.find(p => p.type === 'minute') || {}).value || 0);
+  const tot = h * 60 + m;
+  const inMarket = tot >= 555 && tot <= 930;
+  _exp2500PollTimer = setTimeout(() => {
+    if (_isTabActive('view-options') && _hasAuthCredentials()) {
+      refreshOptionsExperimentData();
+    } else {
+      _scheduleExp2500Poll();
+    }
+  }, inMarket ? 5000 : 30000);
+}
+
+async function refreshOptionsExperimentData() {
+  try {
+    const exp = await fetchJson('/options/experiment/state');
+    if (!exp) return;
+    const bar = document.getElementById('exp2500-status-bar');
+    if (bar) {
+      const floorOk = Boolean(exp.wallet_floor_ok);
+      const floorBadge = floorOk
+        ? `<span class="pill ok">WALLET &gt; ₹4,000 OK (₹${Number(exp.wallet_cash_inr || 0).toFixed(2)})</span>`
+        : `<span class="pill danger">WALLET_FLOOR_BLOCKED (₹${Number(exp.wallet_cash_inr || 0).toFixed(2)})</span>`;
+      const gateBadge = `<span class="pill ${exp.gate_status === 'ACTIVE_TRADE' ? 'ok' : (exp.gate_status === 'WALLET_FLOOR_BLOCKED' ? 'danger' : 'info')}">${escapeHtml(String(exp.gate_status || 'WAITING'))}</span>`;
+      bar.safeContent = `
+        <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center; margin-bottom:0.25rem;">
+          ${floorBadge}
+          ${gateBadge}
+          <span class="pill">Budget: ₹${Number(exp.budget_inr || 2500).toFixed(0)}</span>
+          <span class="pill">Trades: ${Number(exp.session_trades_count || 0)} / ${Number(exp.max_daily_trades || 1)}</span>
+          <span class="pill">VWAP: ${exp.vwap ? '₹' + Number(exp.vwap).toFixed(2) : '—'}</span>
+        </div>
+        <div style="font-size:0.78rem; color:var(--muted);">${escapeHtml(String(exp.last_reason || 'Full 09:15–09:29 ORB + VWAP + day-open breakout required (no blind entries).'))}</div>
+      `;
+    }
+    if (typeof renderExp2500PremiumChart === 'function') renderExp2500PremiumChart(exp);
+    if (typeof renderExp2500NiftyChart === 'function') renderExp2500NiftyChart(exp);
+    if (typeof renderExp2500WalletChart === 'function') renderExp2500WalletChart(exp);
+
+    const tbody = document.getElementById('exp2500-trades-body');
+    if (tbody) {
+      const trades = Array.isArray(exp.trades) ? exp.trades : [];
+      if (trades.length === 0) {
+        tbody.safeContent = '<tr><td colspan="8" style="text-align:center; color:var(--muted);">No active or closed experiment trades yet.</td></tr>';
+      } else {
+        tbody.safeContent = trades.map(t => {
+          const pnl = Number(t.net_pnl_inr || 0);
+          const fees = Number(t.exact_fees_inr || t.est_fees_inr || 0);
+          const pnlColor = pnl >= 0 ? 'var(--green)' : 'var(--red)';
+          const statusTxt = t.status === 'OPEN' ? 'OPEN (HOLDING)' : `${t.status} • ${t.exit_reason || '—'}`;
+          return `<tr>
+            <td><strong>${escapeHtml(String(t.symbol || ''))}</strong></td>
+            <td><span class="pill ${t.option_type === 'CE' ? 'ok' : 'danger'}">${escapeHtml(String(t.option_type || ''))}</span></td>
+            <td>${Number(t.lots || 0)} (${Number(t.quantity || 0)})</td>
+            <td>₹${Number(t.entry_ask || 0).toFixed(2)}</td>
+            <td>₹${Number(t.live_bid || t.exit_bid || 0).toFixed(2)}</td>
+            <td>₹${fees.toFixed(2)}</td>
+            <td style="color:${pnlColor}; font-weight:700;">${pnl >= 0 ? '+' : '-'}₹${Math.abs(pnl).toFixed(2)}</td>
+            <td>${escapeHtml(statusTxt)}</td>
+          </tr>`;
+        }).join('');
+      }
+    }
+  } catch (err) {
+    console.error('Failed refreshing EXPERIMENT_2500_PAPER telemetry:', err);
+  } finally {
+    _scheduleExp2500Poll();
   }
 }
 
