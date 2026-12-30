@@ -221,6 +221,8 @@ class PortfolioLedger:
       if self.user_id is not None:
         fq = fq.filter(FillRecord.user_id == self.user_id)
       fills = fq.all()
+      if self.include_legacy_positions and self.user_id is not None:
+        fills.extend(self.db.query(FillRecord).filter(("user_id", None)).all())
       total_fees = round_paise(sum((to_decimal(f.total_fees_inr) for f in fills), Decimal("0.00")))
       self._total_fees = total_fees
     else:

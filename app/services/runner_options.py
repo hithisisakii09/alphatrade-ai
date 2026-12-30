@@ -144,21 +144,40 @@ def manage_open_option_position(
 
 
 def get_historical_rvol_baselines(runner, db: Any, symbol: str, session_date: str, ist_time: time) -> list[int]:
-  prior_rows = (
-      db.query(MarketCandleRecord)
-      .filter(MarketCandleRecord.symbol == symbol)
-      .order_by(MarketCandleRecord.timestamp_utc.desc())
-      .limit(2000)
-      .all()
-  )
+  cache = getattr(runner, "_rvol_prior_cache", None)
+  if cache is None:
+    cache = {}
+    runner._rvol_prior_cache = cache
+  cache_key = (symbol, session_date)
+  compact_rows = cache.get(cache_key)
+  if compact_rows is None:
+    prior_rows = (
+        db.query(MarketCandleRecord)
+        .filter(MarketCandleRecord.symbol == symbol)
+        .order_by(MarketCandleRecord.timestamp_utc.desc())
+        .limit(2000)
+        .all()
+    )
+    compact_rows = []
+    for row in prior_rows:
+      vol = int(row.volume or 0)
+      if vol <= 0:
+        continue
+      dt_i = to_ist(row.timestamp_utc)
+      d_str = dt_i.date().isoformat()
+      if d_str >= session_date:
+        continue
+      compact_rows.append((d_str, dt_i.time(), vol))
+    # Evict stale session entries so memory stays bounded across multi-day runs.
+    stale_keys = [k for k in cache if k[0] == symbol and k[1] != session_date]
+    for k in stale_keys:
+      del cache[k]
+    cache[cache_key] = compact_rows
+
   by_date: dict[str, int] = {}
-  for row in prior_rows:
-    dt_i = to_ist(row.timestamp_utc)
-    d_str = dt_i.date().isoformat()
-    if d_str >= session_date:
-      continue
-    if dt_i.time() <= ist_time:
-      by_date[d_str] = by_date.get(d_str, 0) + int(row.volume or 0)
+  for d_str, t_ist, vol in compact_rows:
+    if t_ist <= ist_time:
+      by_date[d_str] = by_date.get(d_str, 0) + vol
   return [volume for volume in by_date.values() if volume > 0]
 
 
@@ -271,8 +290,13 @@ def prefetch_nifty_candles(runner, now_utc: datetime) -> list[CandleBar]:
     latest_nifty = max((b.timestamp_utc for b in nifty_bars), default=None)
     if (
         getattr(sh, "ws_connected", False)
-        and latest_nifty is not None
-        and sh.bar_aggregator.is_symbol_fresh("NIFTY", ts, max_lag_seconds=120.0)
+        and (
+            (latest_nifty is not None and sh.bar_aggregator.is_symbol_fresh("NIFTY", ts, max_lag_seconds=120.0))
+            or (
+                latest_nifty is None
+                and time(9, 15) <= dt_ist.time() < time(9, 16, 30)
+            )
+        )
     ):
       return nifty_bars
 
