@@ -183,21 +183,23 @@ class NiftyOptionsMomentumEngine:
     return True, None
 
   def update_opening_range(self, candles: list[dict]) -> bool:
-    """Computes ORB high and low from 09:15 to 09:30 IST candles."""
-    orb_candles = []
+    """Computes ORB high and low only after the full 09:15-09:29 IST window is present."""
+    orb_by_minute: dict[tuple[int, int], dict] = {}
     for c in candles:
       ts_ist = to_ist(c["timestamp_utc"])
       t = ts_ist.time()
       if time(9, 15) <= t < time(9, 30):
-        orb_candles.append(c)
+        orb_by_minute[(t.hour, t.minute)] = c
 
-    if len(orb_candles) < 10:  # Need adequate 1m bars
+    # Require the complete 15-minute opening range (all 15 bars including 09:29 IST)
+    if len(orb_by_minute) < 15 or (9, 29) not in orb_by_minute:
       return False
 
+    orb_candles = list(orb_by_minute.values())
     self.orb_high = max(Decimal(str(c["high"])) for c in orb_candles)
     self.orb_low = min(Decimal(str(c["low"])) for c in orb_candles)
     self.orb_formed = True
-    logger.info("NIFTY ORB Formed: High=Rs.%.2f, Low=Rs.%.2f", self.orb_high, self.orb_low)
+    logger.info("NIFTY ORB Formed: High=Rs.%.2f, Low=Rs.%.2f (15/15 bars)", self.orb_high, self.orb_low)
     return True
 
   def evaluate_breakout(

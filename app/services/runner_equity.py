@@ -621,6 +621,7 @@ def run_intraday_equity_tick(
       runner._last_broker_fetch_ms += nifty_broker_fetch_ms
 
     compute_started = timemod.perf_counter()
+    loop_started = compute_started
     for sym in target_symbols:
       try:
         # 1. Ingest 1m candles with Live Incremental Caching
@@ -1030,12 +1031,16 @@ def run_intraday_equity_tick(
         logger.warning(f"Error evaluating live tick for {sym}: {sym_err}")
         summary["errors"].append({"symbol": sym, "error": str(sym_err)})
 
+    loop_ms = (timemod.perf_counter() - loop_started) * 1000.0
     summary["open_positions_count"] = len(ledger.get_open_positions())
 
     # Live Mark-to-Market valuation, cash balance & equity snapshot
+    db_snap_started = timemod.perf_counter()
     mark_prices = build_snapshot_mark_prices(runner, db, ledger.get_open_positions())
     snap = ledger.take_snapshot(ts, mark_prices=mark_prices)
+    db_snap_ms = (timemod.perf_counter() - db_snap_started) * 1000.0
     compute_ms = (timemod.perf_counter() - compute_started) * 1000.0
+    other_ms = max(0.0, compute_ms - loop_ms - db_snap_ms)
     summary["live_cash_inr"] = str(snap.cash_balance_inr)
     summary["deployed_exposure_inr"] = str(snap.deployed_exposure_inr)
     summary["unrealized_pnl_inr"] = str(snap.unrealized_pnl_inr)
@@ -1068,8 +1073,13 @@ def run_intraday_equity_tick(
 
     if compute_ms > 500.0:
       logger.warning(
-          "Intraday tick compute exceeded 500ms internal SLA: compute=%.2f ms broker=%.2f ms total=%.2f ms (symbols: %d)",
+          "[%s] Intraday tick compute exceeded 500ms internal SLA: compute=%.2f ms "
+          "(loop=%.2f ms db_snap=%.2f ms other=%.2f ms) broker=%.2f ms total=%.2f ms (symbols: %d)",
+          dt_ist.isoformat(),
           compute_ms,
+          loop_ms,
+          db_snap_ms,
+          other_ms,
           broker_fetch_ms,
           total_tick_ms,
           summary["symbols_evaluated"],
