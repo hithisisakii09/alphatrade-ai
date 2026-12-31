@@ -1,6 +1,7 @@
 """System domain router: Runner controls, surveillance drift, compliance audit, recovery, preflight, and dashboard HTML."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import os
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -162,8 +163,10 @@ def get_runner_status():
 
 @router.get("/surveillance/drift", dependencies=[Depends(require_api_key)])
 def get_strategy_drift_endpoint(
+    request: Request,
     lookback_trades: int = 100,
     baseline_profile: str = "M21",
+    source: str = "ALL",
 ):
   baseline = (
       BaselineDistribution.calibrated_m21_baseline()
@@ -171,18 +174,57 @@ def get_strategy_drift_endpoint(
       else BaselineDistribution.default_m20_baseline()
   )
   engine = StatisticalDriftEngine(baseline=baseline)
+  src = source.strip().upper()
+  if src not in ("LIVE", "BACKTEST", "ALL"):
+    src = "ALL"
 
+  r_multiples: list[Decimal] = []
+  source_used = src
   with _SessionLocal() as session:
-    recs = (
-        session.query(BacktestTradeRecord)
-        .order_by(BacktestTradeRecord.id.desc())
-        .limit(lookback_trades)
-        .all()
-    )
+    bt_recs = []
+    if src in ("BACKTEST", "ALL"):
+      bt_recs = (
+          session.query(BacktestTradeRecord)
+          .order_by(BacktestTradeRecord.id.desc())
+          .limit(lookback_trades)
+          .all()
+      )
+    live_recs = []
+    if src in ("LIVE", "ALL"):
+      from app.api.deps import get_tenant_user_id, PositionRecord
+      tenant_uid = get_tenant_user_id(request)
+      pq = session.query(PositionRecord).filter(PositionRecord.status == "CLOSED")
+      if tenant_uid is not None:
+        live_recs = list(pq.filter(PositionRecord.user_id == tenant_uid).all())
+        legacy = list(
+            session.query(PositionRecord)
+            .filter(PositionRecord.status == "CLOSED")
+            .filter(("user_id", None))
+            .all()
+        )
+        seen = {p.position_id for p in live_recs if getattr(p, "position_id", None)}
+        for lp in legacy:
+          if getattr(lp, "position_id", None) not in seen:
+            live_recs.append(lp)
+      else:
+        live_recs = list(pq.all())
 
-  r_multiples = [to_decimal(str(r.r_multiple_net)) for r in reversed(recs)] if recs else []
-  report = engine.analyze_trades(r_multiples)
-  return report.to_dict()
+    if bt_recs and src in ("BACKTEST", "ALL"):
+      r_multiples.extend(to_decimal(str(r.r_multiple_net)) for r in reversed(bt_recs))
+    if live_recs and (src == "LIVE" or (src == "ALL")):
+      for p in sorted(live_recs, key=lambda x: x.id)[-lookback_trades:]:
+        qty = Decimal(max(1, int(p.quantity or 1)))
+        entry_p = to_decimal(str(p.entry_price or "0"))
+        init_sl = to_decimal(str(p.initial_stop_price or "0"))
+        one_r = max(Decimal("1.00"), abs(entry_p - init_sl) * qty)
+        r_multiples.append(round(to_decimal(str(p.realized_pnl_inr or "0")) / one_r, 4))
+      if src == "ALL" and not bt_recs:
+        source_used = "LIVE"
+
+  report = engine.analyze_trades(r_multiples[-lookback_trades:])
+  payload = report.to_dict()
+  payload["source_used"] = source_used
+  return payload
 
 
 @router.get("/compliance/audit-trail", dependencies=[Depends(require_owner)])

@@ -172,19 +172,23 @@ class HyperparamOptimizationResult:
     best_params: Optional[HyperparamPoint] = None
     best_result: Optional[ParameterEvalResult] = None
     baseline_expectancy_r: Decimal = Decimal("-0.2404")  # M9 benchmark
-    improvement_vs_baseline_r: Decimal = Decimal("0.0000")
+    improvement_vs_baseline_r: Optional[Decimal] = None
     hypothesis_summary: str = ""
 
     @property
     def all_results(self) -> List[ParameterEvalResult]:
         return self.coarse_results + self.refined_results
 
+    @property
+    def has_valid_trades(self) -> bool:
+        return self.total_candles_evaluated > 0 and any(r.total_trades > 0 for r in self.all_results)
+
     def top_n(self, n: int = 10) -> List[ParameterEvalResult]:
+        if not self.has_valid_trades:
+            return []
         valid = [r for r in self.all_results if r.total_trades >= MIN_TRADES_FOR_RANKING]
         if not valid:
             valid = [r for r in self.all_results if r.total_trades > 0]
-        if not valid:
-            valid = self.all_results
         return sorted(
             valid,
             key=lambda r: float(r.composite_score),
@@ -192,19 +196,21 @@ class HyperparamOptimizationResult:
         )[:n]
 
     def to_dict(self) -> Dict[str, Any]:
-        top10 = self.top_n(10)
+        has_data = self.has_valid_trades
+        top10 = self.top_n(10) if has_data else []
         return {
+            "data_status": "CALCULATED" if has_data else "NO_DATA",
             "data_provenance": self.data_provenance,
             "total_evaluations": self.total_evaluations,
             "total_candles_evaluated": self.total_candles_evaluated,
             "symbols": self.symbols,
             "start_date": self.start_date,
             "end_date": self.end_date,
-            "baseline_expectancy_r": str(self.baseline_expectancy_r),
-            "best_net_expectancy_r": str(self.best_result.net_expectancy_r) if self.best_result else "N/A",
-            "improvement_vs_baseline_r": str(self.improvement_vs_baseline_r),
-            "hypothesis_summary": self.hypothesis_summary,
-            "best_params": self.best_params.to_dict() if self.best_params else None,
+            "baseline_expectancy_r": str(self.baseline_expectancy_r) if has_data else None,
+            "best_net_expectancy_r": str(self.best_result.net_expectancy_r) if (has_data and self.best_result) else None,
+            "improvement_vs_baseline_r": str(self.improvement_vs_baseline_r) if (has_data and self.improvement_vs_baseline_r is not None) else None,
+            "hypothesis_summary": self.hypothesis_summary if has_data else (self.hypothesis_summary or "No authentic historical candles or trades available for optimization."),
+            "best_params": self.best_params.to_dict() if (has_data and self.best_params) else None,
             "top_10_configs": [r.to_dict() for r in top10],
             "all_results_count": len(self.all_results),
         }
@@ -650,10 +656,8 @@ def run_hyperparameter_optimization(
     all_valid = [r for r in all_evaluated if r.total_trades >= MIN_TRADES_FOR_RANKING]
     if not all_valid:
         all_valid = [r for r in all_evaluated if r.total_trades > 0]
-    if not all_valid and all_evaluated:
-        all_valid = all_evaluated
 
-    if all_valid:
+    if total_candles > 0 and all_valid:
         best_is = max(all_valid, key=lambda r: float(r.composite_score))
         best_params = best_is.point
         best = _evaluate_point(
@@ -661,11 +665,11 @@ def run_hyperparameter_optimization(
             dataset_id="M21_BEST_OOS", is_fraction=is_fraction, split_mode="OOS",
         )
         best.composite_score = _compute_composite_score(best)
-        improvement = best.net_expectancy_r - Decimal("-0.2404")  # vs M9 baseline
+        improvement = best.net_expectancy_r - Decimal("-0.2404") if best.total_trades > 0 else None
     else:
         best = None
         best_params = None
-        improvement = Decimal("0.0000")
+        improvement = None
 
     # Hypothesis summary
     if best and best.rejection_of_null:

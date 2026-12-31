@@ -1656,6 +1656,53 @@ async function runMonteCarloInBrowser(event) {
   }
 }
 
+function _selectedResearchQueryParam() {
+  const sel = document.getElementById('bt-symbol-select');
+  const v = sel ? String(sel.value || '').trim().toUpperCase() : '';
+  return v ? `&symbols=${encodeURIComponent(v)}` : '';
+}
+
+async function refreshTab6Data(event) {
+  if (!_requireAuthOrPrompt(event)) return;
+  await Promise.allSettled([
+    refreshMonteCarloData(),
+    refreshDriftData(),
+    refreshAllData(),
+  ]);
+  const cs = await fetchJson('/market/candles-summary').catch(() => null);
+  const sel = document.getElementById('bt-symbol-select');
+  if (sel && cs && Array.isArray(cs.by_symbol)) {
+    const prev = sel.value;
+    const eqSyms = cs.by_symbol.map(s => String(s.symbol || '').toUpperCase()).filter(s => s && s !== 'NIFTY');
+    sel.safeContent = '<option value="">All Populated Equities (Dynamic)</option>'
+      + eqSyms.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+    if (prev && eqSyms.includes(prev)) sel.value = prev;
+  }
+}
+
+async function downloadJournalCsv(event) {
+  if (!_requireAuthOrPrompt(event)) return;
+  try {
+    const headers = {};
+    const token = (typeof getAuthToken === 'function') ? getAuthToken() : null;
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const resp = await fetch('/reports/journal.csv', { headers, credentials: 'include' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'alphatrade_journal.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast('Downloaded alphatrade_journal.csv', 'ok');
+  } catch (err) {
+    showToast('Journal CSV download failed: ' + (err?.message || 'Error'), 'error');
+  }
+}
+
 async function refreshAblationData(event) {
   const btn = event ? event.target : null;
   let orig = '';
@@ -1667,7 +1714,7 @@ async function refreshAblationData(event) {
   const banner = document.getElementById('ablation-summary-banner');
   if (banner) banner.textContent = 'Executing 5-model factor ablation backtests across authentic historical candles...';
   try {
-    const data = await fetchJson('/research/augmented-study?symbols=RELIANCE,SBIN,TCS&bars_limit=500');
+    const data = await fetchJson(`/research/augmented-study?bars_limit=500${_selectedResearchQueryParam()}`);
     if (data && data.models) {
       if (data.data_status === 'NO_DATA') {
         if (banner) banner.textContent = data.alpha_improvement_summary || 'No authentic historical data available.';
@@ -1727,10 +1774,23 @@ async function refreshHyperparamData(event) {
   const banner = document.getElementById('hyperparam-summary-banner');
   if (banner) banner.textContent = 'Running Bayesian hyperparameter optimization across authentic historical candles (this may take 30-60s)...';
   try {
-    const data = await fetchJson('/research/hyperparameter-optimization?symbols=RELIANCE,SBIN,TCS&bars_limit=300&coarse_evals=20&bayes_iters=6');
-    if (data && data.top_10_configs) {
-      const improvR = Number(data.improvement_vs_baseline_r);
-      if (banner) banner.textContent = `Optimization complete — ${data.total_evaluations} evaluations, ${data.total_candles_evaluated?.toLocaleString()} candles. Best config: ${data.best_params?.opening_range_minutes}m OR, RVOL≥${Number(data.best_params?.min_rvol_threshold).toFixed(2)}×. Improvement vs M9 baseline: ${improvR >= 0 ? '+' : ''}${improvR.toFixed(4)} R.`;
+    const data = await fetchJson(`/research/hyperparameter-optimization?bars_limit=300&coarse_evals=20&bayes_iters=6${_selectedResearchQueryParam()}`);
+    if (data && data.data_status === 'NO_DATA') {
+      if (banner) banner.textContent = data.hypothesis_summary || 'No authentic historical candles or trades available for optimization.';
+      const tbody = document.getElementById('hyperparam-tbody');
+      if (tbody) {
+        tbody.safeContent = '<tr><td colspan="10" style="text-align:center; color:var(--muted);">No valid historical trades available to rank. Select populated symbols or ingest more bars.</td></tr>';
+      }
+      const bestDiv = document.getElementById('hyperparam-best-params');
+      if (bestDiv) bestDiv.style.display = 'none';
+      return;
+    }
+    if (data && data.top_10_configs && data.top_10_configs.length > 0) {
+      const improvR = data.improvement_vs_baseline_r != null ? Number(data.improvement_vs_baseline_r) : null;
+      const improvTxt = (improvR !== null && Number.isFinite(improvR))
+        ? ` Improvement vs M9 baseline: ${improvR >= 0 ? '+' : ''}${improvR.toFixed(4)} R.`
+        : '';
+      if (banner) banner.textContent = `Optimization complete — ${data.total_evaluations} evaluations, ${data.total_candles_evaluated?.toLocaleString()} candles. Best config: ${data.best_params?.opening_range_minutes}m OR, RVOL≥${Number(data.best_params?.min_rvol_threshold).toFixed(2)}×.${improvTxt}`;
       const tbody = document.getElementById('hyperparam-tbody');
       if (tbody) {
         tbody.safeContent = data.top_10_configs.map((r, idx) => {
@@ -1870,9 +1930,13 @@ async function triggerBacktestRun(event) {
     btn.disabled = true;
   }
   try {
-    const res = await postJson('/backtest/run', undefined, 60000);
+    const symSel = document.getElementById('bt-symbol-select');
+    const symVal = symSel ? String(symSel.value || '').trim().toUpperCase() : '';
+    const btUrl = symVal ? `/backtest/run?symbols=${encodeURIComponent(symVal)}` : '/backtest/run';
+    const res = await postJson(btUrl, undefined, 60000);
     if (res.status === 'SUCCESS') {
-      showToast(`Backtest ${res.run_id}: ${res.total_trades} trades, WR ${Number(res.win_rate_pct).toFixed(1)}%, PF ${res.profit_factor}`, 'ok');
+      const pfTxt = (res.profit_factor === null || res.profit_factor === undefined) ? 'N/A (∞)' : String(res.profit_factor);
+      showToast(`Backtest ${res.run_id}: ${res.total_trades} trades, WR ${Number(res.win_rate_pct).toFixed(1)}%, PF ${pfTxt}`, 'ok');
     } else {
       showToast('Backtest completed: ' + (res.status || 'OK'), 'ok');
     }
@@ -2750,6 +2814,8 @@ async function triggerPreFlightAudit(e) {
       _bindClick('#btn-refresh-all', () => refreshAllData());
       _bindClick('#btn-poller-toggle', (e) => toggleAutoPoller(e));
       _bindClick('#btn-run-tick-bar', (e) => triggerLiveTick(e));
+      _bindClick('#btn-refresh-tab6', (e) => refreshTab6Data(e));
+      _bindClick('#btn-download-journal-csv', (e) => downloadJournalCsv(e));
 
       // Tab 1: Market Overview
       _bindChange('#market-chart-symbol', () => refreshMarketCandlesChart());

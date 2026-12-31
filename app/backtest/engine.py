@@ -42,7 +42,7 @@ class BacktestMetricsSummary:
   wins: int
   losses: int
   win_rate_pct: Decimal
-  profit_factor: Decimal
+  profit_factor: Decimal | None
   net_expectancy_inr: Decimal
   net_expectancy_r: Decimal
   max_drawdown_pct: Decimal
@@ -425,7 +425,11 @@ class EventDrivenBacktester:
     win_rate = round_price(Decimal(wins * 100) / Decimal(total_trades)) if total_trades > 0 else Decimal("0")
     gross_wins = sum((to_decimal(t.net_pnl_inr) for t in trade_records if to_decimal(t.net_pnl_inr) > Decimal("0")), Decimal("0.00"))
     gross_losses = abs(sum((to_decimal(t.net_pnl_inr) for t in trade_records if to_decimal(t.net_pnl_inr) <= Decimal("0")), Decimal("0.00")))
-    profit_factor = round_price(gross_wins / gross_losses) if gross_losses > Decimal("0") else (Decimal("9.99") if gross_wins > Decimal("0") else Decimal("0"))
+    profit_factor = (
+        round_price(gross_wins / gross_losses)
+        if gross_losses > Decimal("0")
+        else None
+    )
     net_exp_inr = round_paise(sum((to_decimal(t.net_pnl_inr) for t in trade_records), Decimal("0.00")) / Decimal(total_trades)) if total_trades > 0 else Decimal("0.00")
     net_exp_r = round_price(sum((to_decimal(t.r_multiple_net) for t in trade_records), Decimal("0.0000")) / Decimal(total_trades)) if total_trades > 0 else Decimal("0.0000")
     avg_hold = round_price(Decimal(sum(t.holding_minutes for t in trade_records)) / Decimal(total_trades)) if total_trades > 0 else Decimal("0")
@@ -444,7 +448,7 @@ class EventDrivenBacktester:
 
     if total_trades < 100:
       classification = "INCONCLUSIVE_SAMPLE_SIZE_BELOW_100"
-    elif net_exp_r > Decimal("0.15") and profit_factor >= Decimal("1.25"):
+    elif net_exp_r > Decimal("0.15") and (profit_factor is None or profit_factor >= Decimal("1.25")):
       classification = "POSITIVE_EVIDENCE"
     else:
       classification = "NEGATIVE_EVIDENCE"

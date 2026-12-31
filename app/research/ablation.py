@@ -49,8 +49,32 @@ def compute_wilson_score_interval(wins: int, n: int, confidence: float = 0.95) -
   return round_price(Decimal(str(lower))), round_price(Decimal(str(upper)))
 
 
+_T_CRITICAL_95: Dict[int, float] = {
+    1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
+    6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+    11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
+    16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
+    25: 2.060, 30: 2.042, 40: 2.021, 60: 2.000, 120: 1.980,
+}
+
+
+def _t_critical_95(df: int) -> float:
+  """Two-tailed 95% Student's t critical value (pure stdlib lookup)."""
+  if df <= 0:
+    return 1.96
+  if df in _T_CRITICAL_95:
+    return _T_CRITICAL_95[df]
+  keys = sorted(_T_CRITICAL_95)
+  if df > keys[-1]:
+    return 1.96
+  for k in keys:
+    if k >= df:
+      return _T_CRITICAL_95[k]
+  return 1.96
+
+
 def compute_expectancy_stats(r_multiples: List[Decimal]) -> Dict[str, Any]:
-  """Computes sample mean, standard error, 95% Student's t/normal CI, Sharpe, Sortino, and t-test."""
+  """Computes sample mean, standard error, 95% Student's t CI, Sharpe, Sortino, and t-test."""
   n = len(r_multiples)
   if n == 0:
     return {
@@ -71,9 +95,10 @@ def compute_expectancy_stats(r_multiples: List[Decimal]) -> Dict[str, Any]:
   std_dev = math.sqrt(variance)
   se = std_dev / math.sqrt(n) if n > 0 else 0.0
 
-  # 95% CI
-  ci_lower = mean_val - 1.96 * se
-  ci_upper = mean_val + 1.96 * se
+  # 95% Student's t CI (wider than normal 1.96 for small n)
+  crit_t = _t_critical_95(n - 1)
+  ci_lower = mean_val - crit_t * se
+  ci_upper = mean_val + crit_t * se
 
   # Sharpe (trade level)
   sharpe = (mean_val / std_dev) if std_dev > 1e-8 else 0.0

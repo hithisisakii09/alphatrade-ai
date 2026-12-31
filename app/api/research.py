@@ -3,7 +3,8 @@
 from datetime import datetime, date, timezone
 from decimal import Decimal
 import logging
-from fastapi import APIRouter, Depends, Query, Request, Response
+import threading
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.api.deps import (
     _cfg,
@@ -27,6 +28,41 @@ from app.api.deps import (
 )
 
 router = APIRouter(tags=["Research & Reports"])
+_research_lock = threading.Lock()
+_DEFAULT_EQUITY_FALLBACK = ["TATASTEEL", "NTPC", "POWERGRID", "BEL", "WIPRO", "ITC"]
+
+
+def _resolve_default_equity_symbols(db) -> list[str]:
+  """Resolves active populated equity symbols from market_candles (excluding NIFTY index)."""
+  try:
+    rows = db.conn.cursor().execute(
+        "SELECT DISTINCT symbol FROM market_candles WHERE symbol != 'NIFTY' ORDER BY symbol"
+    ).fetchall()
+    syms = [str(r[0]).strip().upper() for r in rows if r and r[0]]
+    if syms:
+      return syms
+  except Exception:
+    pass
+  return list(_DEFAULT_EQUITY_FALLBACK)
+
+
+def _fetch_closed_positions_with_legacy(db, tenant_uid: int | None):
+  """Returns closed PositionRecord rows including legacy user_id IS NULL rows for owner."""
+  pq = db.query(PositionRecord).filter(PositionRecord.status == "CLOSED")
+  if tenant_uid is not None:
+    rows = list(pq.filter(PositionRecord.user_id == tenant_uid).all())
+    legacy = list(
+        db.query(PositionRecord)
+        .filter(PositionRecord.status == "CLOSED")
+        .filter(("user_id", None))
+        .all()
+    )
+    seen = {r.position_id for r in rows if getattr(r, "position_id", None)}
+    for lr in legacy:
+      if getattr(lr, "position_id", None) not in seen:
+        rows.append(lr)
+    return rows
+  return pq.all()
 
 
 @router.get("/signals", dependencies=[Depends(require_api_key)])
@@ -112,47 +148,54 @@ def get_backtests():
 
 @router.post("/backtest/run", dependencies=[Depends(require_api_key)])
 def trigger_backtest_run(symbols: str | None = None, dataset_id: str = "WEB_DASHBOARD_RUN"):
-  from scripts.run_live_backtest import run_backtest_from_db
-  sym_list = (
-      [s.strip().upper() for s in symbols.split(",") if s.strip()]
-      if symbols
-      else ["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK"]
-  )
-  summary = run_backtest_from_db(symbols=sym_list, dataset_id=dataset_id, db_url=_cfg.database_url)
-  if not summary:
-    return {"status": "NO_DATA", "message": "No historical candle bars found in database."}
-  return {
-      "status": "SUCCESS",
-      "run_id": summary.run_id,
-      "total_trades": summary.total_trades,
-      "win_rate_pct": str(summary.win_rate_pct),
-      "profit_factor": str(summary.profit_factor),
-      "net_expectancy_inr": str(summary.net_expectancy_inr),
-      "net_expectancy_r": str(summary.net_expectancy_r),
-      "max_drawdown_pct": str(summary.max_drawdown_pct),
-      "evidence_classification": summary.evidence_classification,
-  }
+  if not _research_lock.acquire(blocking=False):
+    raise HTTPException(status_code=409, detail="Another backtest or research job is already running.")
+  try:
+    from scripts.run_live_backtest import run_backtest_from_db
+    if symbols:
+      sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    else:
+      with _SessionLocal() as db:
+        sym_list = _resolve_default_equity_symbols(db)
+    summary = run_backtest_from_db(symbols=sym_list, dataset_id=dataset_id, db_url=_cfg.database_url)
+    if not summary:
+      return {"status": "NO_DATA", "message": "No historical candle bars found in database.", "symbols": sym_list}
+    return {
+        "status": "SUCCESS",
+        "run_id": summary.run_id,
+        "symbols": sym_list,
+        "total_trades": summary.total_trades,
+        "win_rate_pct": str(summary.win_rate_pct),
+        "profit_factor": str(summary.profit_factor) if summary.profit_factor is not None else None,
+        "net_expectancy_inr": str(summary.net_expectancy_inr),
+        "net_expectancy_r": str(summary.net_expectancy_r),
+        "max_drawdown_pct": str(summary.max_drawdown_pct),
+        "evidence_classification": summary.evidence_classification,
+    }
+  finally:
+    _research_lock.release()
 
 
 @router.get("/research/monte-carlo", dependencies=[Depends(require_api_key)])
 def get_monte_carlo_endpoint(
     request: Request,
-    source: str = "ALL",
+    source: str = "AUTO",
     iterations: int = Query(default=2000, ge=10, le=20000),
     ruin_drawdown_pct: Decimal = Query(default=Decimal("0.10"), gt=Decimal("0"), lt=Decimal("1")),
     seed: int = 42,
 ):
   tenant_uid = get_tenant_user_id(request)
+  req_src = source.strip().upper()
   with _SessionLocal() as db:
+    bt_trades = db.query(BacktestTradeRecord).all() if req_src in ("BACKTEST", "ALL", "AUTO") else []
+    eff_src = req_src
+    if req_src == "AUTO":
+      eff_src = "LIVE" if not bt_trades else "ALL"
     pnls: list[Decimal] = []
-    if source.upper() in ("LIVE", "ALL"):
-      pq = db.query(PositionRecord).filter(PositionRecord.status == "CLOSED")
-      if tenant_uid is not None:
-        pq = pq.filter(PositionRecord.user_id == tenant_uid)
-      positions = pq.all()
+    if eff_src in ("LIVE", "ALL"):
+      positions = _fetch_closed_positions_with_legacy(db, tenant_uid)
       pnls.extend(to_decimal(p.realized_pnl_inr) for p in positions)
-    if source.upper() in ("BACKTEST", "ALL"):
-      bt_trades = db.query(BacktestTradeRecord).all()
+    if eff_src in ("BACKTEST", "ALL"):
       pnls.extend(to_decimal(t.net_pnl_inr) for t in bt_trades)
 
     prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
@@ -163,39 +206,59 @@ def get_monte_carlo_endpoint(
         ruin_drawdown_pct=Decimal(str(ruin_drawdown_pct)),
         seed=seed,
     )
-    return res.to_dict()
+    payload = res.to_dict()
+    payload["source_used"] = eff_src
+    return payload
 
 
 @router.get("/research/augmented-study", dependencies=[Depends(require_api_key)])
 def get_augmented_study_endpoint(
-    symbols: str = "RELIANCE,SBIN,TCS",
+    symbols: str | None = None,
     bars_limit: int | None = Query(default=500, ge=10, le=5000),
 ):
-  target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
-  res = run_augmented_factor_ablation_from_db(
-      db_url=_cfg.database_url,
-      symbols=target_syms,
-      max_bars_per_symbol=bars_limit,
-  )
-  return res.to_dict()
+  if not _research_lock.acquire(blocking=False):
+    raise HTTPException(status_code=409, detail="Another backtest or research job is already running.")
+  try:
+    if symbols:
+      target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    else:
+      with _SessionLocal() as db:
+        target_syms = _resolve_default_equity_symbols(db)
+    res = run_augmented_factor_ablation_from_db(
+        db_url=_cfg.database_url,
+        symbols=target_syms,
+        max_bars_per_symbol=bars_limit,
+    )
+    return res.to_dict()
+  finally:
+    _research_lock.release()
 
 
 @router.get("/research/hyperparameter-optimization", dependencies=[Depends(require_api_key)])
 def get_hyperparameter_optimization_endpoint(
-    symbols: str = "RELIANCE,SBIN,TCS",
+    symbols: str | None = None,
     bars_limit: int | None = Query(default=300, ge=10, le=5000),
     coarse_evals: int = Query(default=20, ge=1, le=200),
     bayes_iters: int = Query(default=6, ge=0, le=50),
 ):
-  target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
-  res = run_hyperparameter_optimization(
-      db_url=_cfg.database_url,
-      symbols=target_syms,
-      bars_limit=bars_limit,
-      max_coarse_evals=coarse_evals,
-      bayesian_iterations=bayes_iters,
-  )
-  return res.to_dict()
+  if not _research_lock.acquire(blocking=False):
+    raise HTTPException(status_code=409, detail="Another backtest or research job is already running.")
+  try:
+    if symbols:
+      target_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    else:
+      with _SessionLocal() as db:
+        target_syms = _resolve_default_equity_symbols(db)
+    res = run_hyperparameter_optimization(
+        db_url=_cfg.database_url,
+        symbols=target_syms,
+        bars_limit=bars_limit,
+        max_coarse_evals=coarse_evals,
+        bayesian_iterations=bayes_iters,
+    )
+    return res.to_dict()
+  finally:
+    _research_lock.release()
 
 
 _etf_strategy_instance = None

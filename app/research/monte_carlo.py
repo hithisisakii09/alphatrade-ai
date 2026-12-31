@@ -29,8 +29,14 @@ class MonteCarloSimulationResult:
   sample_paths: dict[str, list[float]] = field(default_factory=dict)
 
   def to_dict(self) -> dict[str, Any]:
+    if self.sample_trade_count == 0:
+      data_status = "NO_DATA"
+    elif self.sample_trade_count < 10:
+      data_status = "LOW_SAMPLE"
+    else:
+      data_status = "CALCULATED"
     return {
-        "data_status": "NO_TRADES" if self.sample_trade_count == 0 else "CALCULATED",
+        "data_status": data_status,
         "total_iterations": self.total_iterations,
         "sample_trade_count": self.sample_trade_count,
         "starting_capital_inr": str(self.starting_capital_inr),

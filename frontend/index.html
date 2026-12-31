@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261230e" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261231a" />
 </head>
 
 <body>
@@ -1507,12 +1507,20 @@
         </div>
         <div class="card">
           <h3>Simulation Action</h3>
-          <div style="margin-top:0.5rem;">
+          <div style="margin-top:0.4rem; display:flex; flex-direction:column; gap:0.4rem;">
+            <select id="bt-symbol-select" aria-label="Research symbol filter"
+              style="width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:0.35rem 0.5rem; font-size:0.8rem;">
+              <option value="">All Populated Equities (Dynamic)</option>
+            </select>
             <button class="refresh-btn"
-              style="background:var(--navy); color:#fff; border-color:var(--navy); width:100%; padding:0.6rem;"
+              style="background:var(--navy); color:#fff; border-color:var(--navy); width:100%; padding:0.5rem;"
               id="btn-trigger-backtest">&#x26a1; Run Backtest Simulation</button>
+            <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+              <button class="refresh-btn" id="btn-refresh-tab6" style="flex:1; font-size:0.75rem; padding:0.35rem;">&#x21bb; Refresh Tab 6</button>
+              <button class="refresh-btn" id="btn-download-journal-csv" style="flex:1; font-size:0.75rem; padding:0.35rem;">&#x2B07; Journal CSV</button>
+            </div>
           </div>
-          <div class="sub" style="margin-top:0.3rem;">Replays all stored candles</div>
+          <div class="sub" style="margin-top:0.3rem;">Replays stored 1m candles (isolated DB)</div>
         </div>
       </div>
 
@@ -1891,9 +1899,9 @@
     </section>
   </main>
 
-  <script defer src="/assets/api.js?v=20261230e"></script>
-  <script defer src="/assets/charts.js?v=20261230e"></script>
-  <script defer src="/assets/app.js?v=20261230e"></script>
+  <script defer src="/assets/api.js?v=20261231a"></script>
+  <script defer src="/assets/charts.js?v=20261231a"></script>
+  <script defer src="/assets/app.js?v=20261231a"></script>
 </body>
 
 </html>
