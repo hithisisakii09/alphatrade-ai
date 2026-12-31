@@ -246,7 +246,7 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     dataset_id VARCHAR(128) NOT NULL,
     total_trades INTEGER NOT NULL,
     win_rate_pct NUMERIC(10, 4) NOT NULL,
-    profit_factor NUMERIC(10, 4) NOT NULL,
+    profit_factor NUMERIC(10, 4),
     net_expectancy_inr NUMERIC(14, 2) NOT NULL,
     max_drawdown_pct NUMERIC(10, 4) NOT NULL,
     avg_cost_to_risk_pct NUMERIC(10, 4) NOT NULL,
@@ -821,6 +821,11 @@ def _init_postgres_db(database_url: str):
     schema.setdefault(table_name, {})[column_name] = mapped
 
   _ensure_tenant_columns(conn, schema, dialect="postgresql")
+  try:
+    cur.execute("ALTER TABLE backtest_runs ALTER COLUMN profit_factor DROP NOT NULL")
+    conn.commit()
+  except Exception:
+    conn.rollback()
 
   if pool is not None:
     pool.putconn(conn)
@@ -856,6 +861,55 @@ def _init_postgres_db(database_url: str):
   return conn, SessionLocal
 
 
+def _ensure_backtest_runs_pf_nullable(conn: sqlite3.Connection) -> bool:
+  """Idempotently migrates SQLite backtest_runs.profit_factor from NOT NULL to nullable."""
+  cur = conn.cursor()
+  cols = cur.execute("PRAGMA table_info(backtest_runs)").fetchall()
+  if not cols:
+    return False
+  pf_col = next((c for c in cols if c[1] == "profit_factor"), None)
+  if pf_col is None or int(pf_col[3] or 0) == 0:
+    return False
+  col_names = [c[1] for c in cols]
+  quoted_cols = ", ".join(f"[{c}]" for c in col_names)
+  # Preserve any extra migrated columns (e.g. engine_version) cleanly.
+  defs = []
+  for c in cols:
+    cname, ctype, notnull, dflt, pk = c[1], (c[2] or "TEXT"), int(c[3] or 0), c[4], int(c[5] or 0)
+    if cname == "profit_factor":
+      defs.append(f"[{cname}] {ctype}")
+    elif pk:
+      defs.append(f"[{cname}] {ctype} PRIMARY KEY AUTOINCREMENT")
+    else:
+      parts = [f"[{cname}] {ctype}"]
+      if cname == "run_id":
+        parts.append("UNIQUE")
+      if notnull:
+        parts.append("NOT NULL")
+      if dflt is not None:
+        parts.append(f"DEFAULT {dflt}")
+      defs.append(" ".join(parts))
+  new_ddl = f"CREATE TABLE backtest_runs_new ({', '.join(defs)})"
+  fk_prev = cur.execute("PRAGMA foreign_keys").fetchone()
+  fk_was_on = bool(fk_prev and fk_prev[0])
+  try:
+    cur.execute("PRAGMA foreign_keys=OFF")
+    cur.execute("BEGIN")
+    cur.execute("DROP TABLE IF EXISTS backtest_runs_new")
+    cur.execute(new_ddl)
+    cur.execute(f"INSERT INTO backtest_runs_new ({quoted_cols}) SELECT {quoted_cols} FROM backtest_runs")
+    cur.execute("DROP TABLE backtest_runs")
+    cur.execute("ALTER TABLE backtest_runs_new RENAME TO backtest_runs")
+    conn.commit()
+    return True
+  except Exception:
+    conn.rollback()
+    raise
+  finally:
+    if fk_was_on:
+      cur.execute("PRAGMA foreign_keys=ON")
+
+
 def init_db(database_url: str = "sqlite:///:memory:"):
   if is_postgres_url(database_url):
     return _init_postgres_db(database_url)
@@ -877,6 +931,7 @@ def init_db(database_url: str = "sqlite:///:memory:"):
     conn.execute("PRAGMA synchronous=NORMAL;")
   conn.executescript(SCHEMA_DDL)
   conn.commit()
+  _ensure_backtest_runs_pf_nullable(conn)
 
   cur = conn.cursor()
   tables = [

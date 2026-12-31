@@ -224,6 +224,7 @@ def get_strategy_drift_endpoint(
   report = engine.analyze_trades(r_multiples[-lookback_trades:])
   payload = report.to_dict()
   payload["source_used"] = source_used
+  payload["low_sample"] = len(r_multiples[-lookback_trades:]) < 10
   return payload
 
 

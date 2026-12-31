@@ -836,7 +836,9 @@ async function refreshAllData(force = false) {
       if (btData && btData.backtest_runs && btData.backtest_runs.length > 0) {
         btTbody.safeContent = btData.backtest_runs.map((r, i) => {
           const wr = Number.isFinite(Number(r.win_rate_pct)) ? `${Number(r.win_rate_pct).toFixed(1)}%` : '0.0%';
-          const pf = Number.isFinite(Number(r.profit_factor)) ? Number(r.profit_factor).toFixed(2) : '0.00';
+          const pf = (r.profit_factor === null || r.profit_factor === undefined)
+            ? (Number(r.total_trades) > 0 ? 'N/A (∞)' : '—')
+            : (Number.isFinite(Number(r.profit_factor)) ? Number(r.profit_factor).toFixed(2) : '—');
           const expInr = Number.isFinite(Number(r.net_expectancy_inr)) ? Number(r.net_expectancy_inr) : 0;
           const expR = (Number(r.total_trades) === 0 || !Number.isFinite(Number(r.net_expectancy_r)))
             ? '0.00 R'
@@ -1725,6 +1727,10 @@ async function refreshAblationData(event) {
   if (banner) banner.textContent = 'Executing 5-model factor ablation backtests across authentic historical candles...';
   try {
     const data = await fetchJson(`/research/augmented-study?bars_limit=500${_selectedResearchQueryParam()}`);
+    if (!data || !Array.isArray(data.models)) {
+      if (banner) banner.textContent = 'Error: factor ablation returned no valid payload.';
+      return;
+    }
     if (data && data.models) {
       if (data.data_status === 'NO_DATA') {
         if (banner) banner.textContent = data.alpha_improvement_summary || 'No authentic historical data available.';
@@ -1764,7 +1770,12 @@ async function refreshAblationData(event) {
     }
   } catch (err) {
     console.error('Failed to run factor ablation', err);
-    if (banner) banner.textContent = 'Failed to load factor ablation study.';
+    const msg = (err && err.message) ? err.message : 'study failed';
+    if (banner) {
+      banner.textContent = /409/.test(msg)
+        ? 'Busy: another research job is running (HTTP 409). Please retry shortly.'
+        : `Error: ${msg} — factor ablation failed.`;
+    }
   } finally {
     if (btn) {
       btn.textContent = orig;
@@ -1785,6 +1796,10 @@ async function refreshHyperparamData(event) {
   if (banner) banner.textContent = 'Running Bayesian hyperparameter optimization across authentic historical candles (this may take 30-60s)...';
   try {
     const data = await fetchJson(`/research/hyperparameter-optimization?bars_limit=300&coarse_evals=20&bayes_iters=6${_selectedResearchQueryParam()}`);
+    if (!data) {
+      if (banner) banner.textContent = 'Error: HP optimizer returned no valid payload.';
+      return;
+    }
     if (data && data.data_status === 'NO_DATA') {
       if (banner) banner.textContent = data.hypothesis_summary || 'No authentic historical candles or trades available for optimization.';
       const tbody = document.getElementById('hyperparam-tbody');
@@ -1843,7 +1858,12 @@ async function refreshHyperparamData(event) {
     }
   } catch (err) {
     console.error('Failed to run hyperparameter optimization', err);
-    if (banner) banner.textContent = 'Failed to load hyperparameter optimization results.';
+    const msg = (err && err.message) ? err.message : 'optimization failed';
+    if (banner) {
+      banner.textContent = /409/.test(msg)
+        ? 'Busy: another research job is running (HTTP 409). Please retry shortly.'
+        : `Error: ${msg} — hyperparameter optimization failed.`;
+    }
   } finally {
     if (btn) {
       btn.textContent = orig;
@@ -1870,22 +1890,26 @@ async function refreshDriftData(event) {
         pill.textContent = data.alert_status;
         pill.className = data.alert_status === 'NORMAL' ? 'pill ok' : (data.alert_status === 'WATCH' ? 'pill warn' : 'pill err');
       }
+      const fwdCount = Number(data.forward_trades_count || 0);
+      const isLowSample = Boolean(data.low_sample) || fwdCount < 10;
       if (data.ks_test) {
         setElText('drift-ks-d', `D = ${Number(data.ks_test.statistic_d).toFixed(3)}`);
         setElText('drift-ks-p', `${Number(data.ks_test.p_value).toFixed(3)}`);
-        setElText('drift-ks-sig', data.ks_test.drift_detected ? 'Shift Detected' : 'No Shift');
+        const ksSig = isLowSample
+          ? '⚠ low sample (n < 10)'
+          : (data.ks_test.drift_detected ? 'Shift Detected' : 'No Shift');
+        setElText('drift-ks-sig', ksSig);
       }
       if (data.cusum) {
         setElText('drift-cusum-val', `${Number(data.cusum.cusum_value).toFixed(2)}`);
         setElText('drift-cusum-alert', data.cusum.is_change_detected ? 'DEGRADATION' : 'Nominal');
       }
-      const fwdCount = Number(data.forward_trades_count || 0);
       const deltaR = Number(data.delta_mean_r);
       setElText(
         'drift-exp-comp',
         fwdCount === 0 ? 'Insufficient data' : `${deltaR >= 0 ? '+' : ''}${deltaR.toFixed(3)} R Δ`
       );
-      setElText('drift-trades-count', `${fwdCount} trades (vs ${data.baseline_name})`);
+      setElText('drift-trades-count', `${fwdCount} trades${isLowSample ? ' (⚠ low sample)' : ''} (vs ${data.baseline_name})`);
 
       const recsBox = document.getElementById('drift-recs-box');
       if (recsBox && data.recommendations) {

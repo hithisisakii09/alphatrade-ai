@@ -95,3 +95,93 @@ def test_backtest_engine_profit_factor_none_on_zero_losses():
   assert 'Decimal("9.99")' not in src
   s = SimpleNamespace(profit_factor=None)
   assert s.profit_factor is None
+
+
+def test_backtest_runs_pf_nullable_fresh_and_migrated_db_and_net_exp_r(tmp_path):
+  import sqlite3
+  from datetime import datetime, timezone
+  from app.core.database import BacktestRunRecord, BacktestTradeRecord, _ensure_backtest_runs_pf_nullable
+  from app.reporting.reports import list_backtest_summaries
+
+  # 1. Fresh DB allows profit_factor=None and list_backtest_summaries computes exact net_expectancy_r
+  db_fresh = tmp_path / "fresh.db"
+  _, SessionFresh = init_db(f"sqlite:///{db_fresh.as_posix()}")
+  ts = datetime(2026, 12, 31, 6, 0, tzinfo=timezone.utc)
+  with SessionFresh() as db:
+    db.add(BacktestRunRecord(
+        run_id="BTR_NULL_PF",
+        strategy_version="2.0",
+        cost_version="2.0",
+        risk_profile="NANO_5K",
+        dataset_id="UNIT_TEST",
+        total_trades=2,
+        win_rate_pct=Decimal("100.0000"),
+        profit_factor=None,
+        net_expectancy_inr=Decimal("10.00"),
+        max_drawdown_pct=Decimal("0.0000"),
+        avg_cost_to_risk_pct=Decimal("5.0000"),
+        evidence_classification="INCONCLUSIVE_SAMPLE_SIZE_BELOW_100",
+        created_at_utc=ts,
+    ))
+    db.add(BacktestTradeRecord(
+        run_id="BTR_NULL_PF", symbol="ITC", session_date="2026-12-30", quantity=6,
+        entry_price=Decimal("295"), exit_price=Decimal("297"), gross_pnl_inr=Decimal("12"),
+        total_fees_inr=Decimal("2"), net_pnl_inr=Decimal("10"), r_multiple_net=Decimal("-0.1200"),
+        holding_minutes=30, exit_reason="EOD_FORCED_LIQUIDATION",
+    ))
+    db.add(BacktestTradeRecord(
+        run_id="BTR_NULL_PF", symbol="ITC", session_date="2026-12-31", quantity=6,
+        entry_price=Decimal("296"), exit_price=Decimal("298"), gross_pnl_inr=Decimal("12"),
+        total_fees_inr=Decimal("2"), net_pnl_inr=Decimal("10"), r_multiple_net=Decimal("-0.2000"),
+        holding_minutes=30, exit_reason="EOD_FORCED_LIQUIDATION",
+    ))
+    db.commit()
+    summaries = list_backtest_summaries(db)
+    assert len(summaries) == 1
+    assert summaries[0]["profit_factor"] is None
+    assert summaries[0]["net_expectancy_r"] == "-0.1600"
+
+  # 2. Legacy NOT NULL DB migrates cleanly without losing existing rows and is idempotent
+  db_legacy = tmp_path / "legacy.db"
+  con = sqlite3.connect(str(db_legacy))
+  con.execute("""
+    CREATE TABLE backtest_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id VARCHAR(64) UNIQUE NOT NULL,
+      strategy_version VARCHAR(32) NOT NULL,
+      cost_version VARCHAR(32) NOT NULL,
+      risk_profile VARCHAR(64) NOT NULL,
+      dataset_id VARCHAR(128) NOT NULL,
+      total_trades INTEGER NOT NULL,
+      win_rate_pct NUMERIC(10, 4) NOT NULL,
+      profit_factor NUMERIC(10, 4) NOT NULL,
+      net_expectancy_inr NUMERIC(14, 2) NOT NULL,
+      max_drawdown_pct NUMERIC(10, 4) NOT NULL,
+      avg_cost_to_risk_pct NUMERIC(10, 4) NOT NULL,
+      evidence_classification VARCHAR(32) NOT NULL,
+      created_at_utc TIMESTAMP NOT NULL
+    )
+  """)
+  con.execute(
+      "INSERT INTO backtest_runs (run_id,strategy_version,cost_version,risk_profile,dataset_id,total_trades,win_rate_pct,profit_factor,net_expectancy_inr,max_drawdown_pct,avg_cost_to_risk_pct,evidence_classification,created_at_utc) "
+      "VALUES ('OLD_RUN','2.0','2.0','NANO_5K','OLD',1,0,0,-5,0.1,5,'INCONCLUSIVE','2026-12-30T00:00:00+00:00')"
+  )
+  con.commit()
+  con.close()
+
+  m_conn, SessionMig = init_db(f"sqlite:///{db_legacy.as_posix()}")
+  # Verify second migration call is a no-op (idempotent)
+  assert _ensure_backtest_runs_pf_nullable(m_conn) is False
+  with SessionMig() as db:
+    db.add(BacktestRunRecord(
+        run_id="NEW_NULL_RUN", strategy_version="2.0", cost_version="2.0",
+        risk_profile="NANO_5K", dataset_id="NEW", total_trades=0,
+        win_rate_pct=Decimal("0"), profit_factor=None, net_expectancy_inr=Decimal("0"),
+        max_drawdown_pct=Decimal("0"), avg_cost_to_risk_pct=Decimal("0"),
+        evidence_classification="INCONCLUSIVE_SAMPLE_SIZE_BELOW_100", created_at_utc=ts,
+    ))
+    db.commit()
+    rows = db.query(BacktestRunRecord).order_by(BacktestRunRecord.id.asc()).all()
+    assert [r.run_id for r in rows] == ["OLD_RUN", "NEW_NULL_RUN"]
+    assert rows[1].profit_factor is None
+  m_conn.close()
