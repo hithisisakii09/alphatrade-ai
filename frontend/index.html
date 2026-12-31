@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261231e" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261231f" />
 </head>
 
 <body>
@@ -1794,7 +1794,10 @@
       </div>
 
       <div class="section-card">
-        <h2>F&amp;O Tier, Fees &amp; Active Gate Telemetry</h2>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.5rem;">
+          <h2 style="margin:0;">F&amp;O Tier, Fees &amp; Active Gate Telemetry</h2>
+          <button class="refresh-btn" id="btn-refresh-fno" style="background:var(--navy); color:#fff; border-color:var(--navy); font-size:0.78rem; padding:0.35rem 0.7rem;">&#x21bb; Refresh F&amp;O</button>
+        </div>
         <div id="opt-gate-summary" style="font-size:0.88rem; color:var(--muted);">
           Loading active F&amp;O gate status...
         </div>
@@ -1903,9 +1906,9 @@
     </section>
   </main>
 
-  <script defer src="/assets/api.js?v=20261231e"></script>
-  <script defer src="/assets/charts.js?v=20261231e"></script>
-  <script defer src="/assets/app.js?v=20261231e"></script>
+  <script defer src="/assets/api.js?v=20261231f"></script>
+  <script defer src="/assets/charts.js?v=20261231f"></script>
+  <script defer src="/assets/app.js?v=20261231f"></script>
 </body>
 
 </html>

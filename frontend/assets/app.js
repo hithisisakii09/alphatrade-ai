@@ -2859,7 +2859,7 @@ async function triggerPreFlightAudit(e) {
       _bindClick('#btn-download-journal-csv', (e) => downloadJournalCsv(e));
       const driftSrcEl = document.getElementById('drift-source-select');
       if (driftSrcEl) {
-        const frag = document.createDocumentFragment();
+        driftSrcEl.replaceChildren();
         [
           ['ALL', 'All Trades'],
           ['LIVE', 'Live Closed Only'],
@@ -2868,12 +2868,22 @@ async function triggerPreFlightAudit(e) {
           const opt = document.createElement('option');
           opt.value = val;
           opt.textContent = lbl;
-          frag.appendChild(opt);
+          driftSrcEl.appendChild(opt);
         });
-        driftSrcEl.replaceChildren(frag);
         driftSrcEl.value = 'ALL';
       }
       _bindChange('#drift-source-select', (e) => refreshDriftData(e));
+      _bindClick('#btn-refresh-fno', async (e) => {
+        const btn = e ? e.target : null;
+        const orig = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Refreshing...'; }
+        try {
+          await refreshOptionsEngineData();
+          await fetchJson('/options/experiment/history').catch(() => null);
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = orig || '↻ Refresh F&O'; }
+        }
+      });
 
       // Tab 1: Market Overview
       _bindChange('#market-chart-symbol', () => refreshMarketCandlesChart());

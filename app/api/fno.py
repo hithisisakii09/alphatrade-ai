@@ -128,6 +128,17 @@ def get_options_engine_status():
     except Exception as exc:
       margin_error = str(exc)
       logger.warning("Failed to fetch live Angel One margin for /options/status: %s", exc)
+  elif morning_budget is None and fno_paper_only:
+    # Populate real PAPER wallet cash so Tab 7 never shows Budget: — during MIDDAY_CHOP/off-window.
+    try:
+      prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
+      with _SessionLocal() as db:
+        paper_cash = PortfolioLedger(
+            db, prof.reference_capital, user_id=1, include_legacy_positions=True
+        ).get_cash_balance()
+      morning_budget, surplus_inr = _options_engine.compute_compounding_budget(paper_cash)
+    except Exception as exc:
+      logger.warning("Failed to fetch PAPER wallet cash for /options/status: %s", exc)
 
   active_tier = _daily_runner.capital_router.get_active_tier() if getattr(_daily_runner, "capital_router", None) is not None else None
   now_ist_t = to_ist(datetime.now(timezone.utc)).time()

@@ -1,7 +1,7 @@
     // Rebuild display markup using a strict tag/attribute allowlist. API strings
     // never become executable DOM, event handlers, URLs, or arbitrary attributes.
-    const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON CODE SVG DEFS LINEARGRADIENT STOP G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
-    const displayAttrs = new Set('id class colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox preserveAspectRatio preserveaspectratio x y x1 y1 x2 y2 cx cy r rx offset stop-color stop-opacity width height d points fill stroke stroke-width stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin text-anchor dominant-baseline font-size opacity'.split(' '));
+    const displayTags = new Set('TABLE THEAD TBODY TR TH TD DIV SPAN P STRONG B EM SMALL BR BUTTON CODE SELECT OPTION SVG DEFS LINEARGRADIENT STOP G PATH LINE TEXT POLYLINE POLYGON RECT CIRCLE'.split(' '));
+    const displayAttrs = new Set('id class value selected colspan rowspan title disabled data-exit-symbol data-run-id viewBox viewbox preserveAspectRatio preserveaspectratio x y x1 y1 x2 y2 cx cy r rx offset stop-color stop-opacity width height d points fill stroke stroke-width stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin text-anchor dominant-baseline font-size opacity'.split(' '));
     Object.defineProperty(Element.prototype, 'safeContent', {
       set(markup) {
         const context = this.tagName.toLowerCase();
