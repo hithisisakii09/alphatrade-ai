@@ -24,6 +24,7 @@ from app.api.deps import (
     PortfolioLedger,
     PositionRecord,
 )
+from app.core.database import require_owner_user_id
 
 router = APIRouter(tags=["F&O Options"])
 logger = logging.getLogger(__name__)
@@ -221,7 +222,8 @@ def trigger_options_tick(
   # Gate 3: Kill-switch check via RiskEngine
   prof = _cfg.strategy.risk_profiles[_cfg.active_risk_profile]
   with _SessionLocal() as db:
-    ledger = PortfolioLedger(db, prof.reference_capital)
+    owner_user_id = require_owner_user_id(db)
+    ledger = PortfolioLedger(db, prof.reference_capital, user_id=owner_user_id)
     reconciled, reconcile_msg = ledger.reconcile()
   if not reconciled:
     raise HTTPException(
@@ -330,6 +332,7 @@ def trigger_options_tick(
       with _SessionLocal() as db:
         from app.core.database import OrderRecord
         db_ord = OrderRecord(
+            user_id=owner_user_id,
             order_id=resp.broker_order_id or f"ORD_{pos.position_id}",
             session_date=to_ist(now_utc).strftime("%Y-%m-%d"),
             idempotency_key=f"FNO_{pos.position_id}",
@@ -344,6 +347,7 @@ def trigger_options_tick(
             updated_at_utc=now_utc,
         )
         db_pos = PositionRecord(
+            user_id=owner_user_id,
             position_id=pos.position_id,
             symbol=pos.symbol,
             session_date=to_ist(now_utc).strftime("%Y-%m-%d"),
@@ -418,6 +422,8 @@ def exit_active_option(exit_price: Decimal | None = None):
 
   now_utc = datetime.now(timezone.utc)
   dt_ist = to_ist(now_utc)
+  with _SessionLocal() as db:
+    owner_user_id = require_owner_user_id(db)
   req = BrokerOrderRequest(
       symbol=pos.symbol,
       side="SELL",
@@ -438,6 +444,7 @@ def exit_active_option(exit_price: Decimal | None = None):
   with _SessionLocal() as db:
     from app.core.database import OrderRecord
     db.add(OrderRecord(
+        user_id=owner_user_id,
         order_id=resp.broker_order_id or f"ORD_EXIT_{pos.position_id}",
         session_date=dt_ist.strftime("%Y-%m-%d"),
         idempotency_key=req.idempotency_key,
@@ -453,6 +460,7 @@ def exit_active_option(exit_price: Decimal | None = None):
     ))
     db_pos = db.query(PositionRecord).filter(PositionRecord.position_id == pos.position_id).first()
     if db_pos is not None and closed is not None:
+      db_pos.user_id = owner_user_id
       db_pos.status = "CLOSED"
       db_pos.exit_price = resp.average_price or ltp
       db_pos.exit_reason = "MANUAL_EXIT"

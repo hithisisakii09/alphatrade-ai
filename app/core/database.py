@@ -405,6 +405,14 @@ class UserBrokerCredentialRecord(BaseRecord):
   __tablename__ = "user_broker_credentials"
 
 
+def require_owner_user_id(db: "Session") -> int:
+  """Return the configured OWNER id or fail before creating an unowned trading row."""
+  owner = db.query(UserRecord).filter(("role", "OWNER")).order_by(("id", "asc")).first()
+  if owner is None:
+    raise RuntimeError("Cannot persist trading records without an OWNER account")
+  return int(owner.id)
+
+
 def _serialize_value(val: Any, dialect: str = "sqlite") -> Any:
   if val is None:
     return None
@@ -747,6 +755,101 @@ def _ensure_tenant_columns(conn: Any, schema: dict[str, dict[str, str]], dialect
     conn.commit()
 
 
+def backfill_legacy_user_ids(conn: sqlite3.Connection, dry_run: bool = True) -> dict[str, dict[str, int]]:
+  """Backfill uniquely attributable legacy order/fill/position rows from ledger owners.
+
+  Only rows whose current owner is NULL and whose matching ledger references resolve
+  to exactly one non-NULL owner are changed. The apply pass runs in one SQLite
+  transaction; dry-run returns the exact candidate and unresolved counts.
+  """
+  if conn.in_transaction:
+    raise RuntimeError("Legacy user_id backfill requires a connection with no active transaction")
+  if not dry_run:
+    conn.execute("BEGIN IMMEDIATE")
+  try:
+    candidate_ids: dict[str, list[tuple[str | int, int]]] = {
+        name: [] for name in ("orders", "fills", "positions")
+    }
+    unresolved: dict[str, int] = {name: 0 for name in candidate_ids}
+
+    def owners_for_fill_ids(fill_ids: list[str]) -> set[int]:
+      if not fill_ids:
+        return set()
+      placeholders = ",".join("?" for _ in fill_ids)
+      rows = conn.execute(
+          f"SELECT DISTINCT user_id FROM ledger_entries "
+          f"WHERE reference_id IN ({placeholders}) AND user_id IS NOT NULL",
+          fill_ids,
+      ).fetchall()
+      return {int(row[0]) for row in rows}
+
+    for order_id, in conn.execute("SELECT order_id FROM orders WHERE user_id IS NULL"):
+      fill_ids = [
+          str(row[0])
+          for row in conn.execute("SELECT fill_id FROM fills WHERE order_id = ?", (order_id,)).fetchall()
+      ]
+      owners = owners_for_fill_ids(fill_ids)
+      if len(owners) == 1:
+        candidate_ids["orders"].append((str(order_id), owners.pop()))
+      else:
+        unresolved["orders"] += 1
+
+    for fill_row_id, fill_id in conn.execute("SELECT id, fill_id FROM fills WHERE user_id IS NULL"):
+      owners = owners_for_fill_ids([str(fill_id)])
+      if len(owners) == 1:
+        candidate_ids["fills"].append((int(fill_row_id), owners.pop()))
+      else:
+        unresolved["fills"] += 1
+
+    for row in conn.execute(
+        "SELECT id, symbol, opened_at_utc, closed_at_utc FROM positions WHERE user_id IS NULL"
+    ).fetchall():
+      position_id, symbol, opened_at, closed_at = row
+      if not opened_at:
+        unresolved["positions"] += 1
+        continue
+      fill_ids = [
+          str(fill_row[0])
+          for fill_row in conn.execute(
+              "SELECT fill_id FROM fills WHERE symbol = ? AND timestamp_utc >= ? "
+              "AND timestamp_utc <= COALESCE(?, '9999-12-31T23:59:59+00:00')",
+              (symbol, opened_at, closed_at),
+          ).fetchall()
+      ]
+      owners = owners_for_fill_ids(fill_ids)
+      if len(owners) == 1:
+        candidate_ids["positions"].append((int(position_id), owners.pop()))
+      else:
+        unresolved["positions"] += 1
+
+    before = {
+        table: int(conn.execute(f"SELECT count(*) FROM {table} WHERE user_id IS NULL").fetchone()[0])
+        for table in candidate_ids
+    }
+    matched = {table: len(rows) for table, rows in candidate_ids.items()}
+    if not dry_run:
+      row_id_columns = {"orders": "order_id", "fills": "id", "positions": "id"}
+      for table, rows in candidate_ids.items():
+        for row_id, user_id in rows:
+          row_id_column = row_id_columns[table]
+          conn.execute(
+              f"UPDATE {table} SET user_id = ? WHERE {row_id_column} = ? AND user_id IS NULL",
+              (user_id, row_id),
+          )
+      after = {
+          table: int(conn.execute(f"SELECT count(*) FROM {table} WHERE user_id IS NULL").fetchone()[0])
+          for table in candidate_ids
+      }
+      conn.commit()
+    else:
+      after = {table: before[table] - matched[table] for table in candidate_ids}
+    return {"before_null": before, "matched": matched, "unresolved": unresolved, "after_null": after}
+  except Exception:
+    if not dry_run:
+      conn.rollback()
+    raise
+
+
 def _init_postgres_db(database_url: str):
   import psycopg
   try:
@@ -952,6 +1055,11 @@ def init_db(database_url: str = "sqlite:///:memory:"):
     schema[t] = {c[1]: c[2].upper() for c in cols}
 
   _ensure_tenant_columns(conn, schema, dialect="sqlite")
+  backfill_plan = backfill_legacy_user_ids(conn, dry_run=True)
+  if any(backfill_plan["matched"].values()):
+    logger.info("Legacy ownership backfill dry-run: %s", backfill_plan)
+    backfill_result = backfill_legacy_user_ids(conn, dry_run=False)
+    logger.info("Legacy ownership backfill applied: %s", backfill_result)
 
   def SessionLocal() -> Session:
     return Session(conn, schema)

@@ -211,6 +211,12 @@ def exit_position_by_symbol(
     )
 
     reconciled, msg = ledger.reconcile()
+    pnl_reconciliation = ledger.get_pnl_reconciliation()
+    reconciled = reconciled and bool(pnl_reconciliation["reconciled"])
+    if reconciled:
+      msg = str(pnl_reconciliation["reconciliation_status"])
+    elif msg == "RECONCILED_OK":
+      msg = str(pnl_reconciliation["reconciliation_status"])
     cash_bal = ledger.get_cash_balance()
 
     return {
@@ -355,6 +361,10 @@ def get_portfolio(request: Request):
         cash_bal, deployed, unrealized, ledger.get_open_position_entry_fees()
     )
     reconciled, msg = ledger.reconcile()
+    pnl_reconciliation = ledger.get_pnl_reconciliation()
+    reconciled = reconciled and bool(pnl_reconciliation["reconciled"])
+    if reconciled or msg == "RECONCILED_OK":
+      msg = str(pnl_reconciliation["reconciliation_status"])
 
     if rms is not None:
         broker_balances = {
@@ -373,6 +383,10 @@ def get_portfolio(request: Request):
         "net_equity_inr": str(net_equity),
         "reconciled": reconciled,
         "reconciliation_message": msg,
+        "ledger_cash_pnl_inr": pnl_reconciliation["ledger_cash_pnl_inr"],
+        "position_realized_pnl_inr": pnl_reconciliation["position_realized_pnl_inr"],
+        "reconciliation_delta_inr": pnl_reconciliation["reconciliation_delta_inr"],
+        "rounding_tolerance_inr": pnl_reconciliation["rounding_tolerance_inr"],
         "broker_balances": broker_balances,
         "candle_cache": _daily_runner.candle_cache.get_cache_stats(),
     }

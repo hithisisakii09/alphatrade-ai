@@ -15,6 +15,7 @@ from app.core.database import (
     PositionRecord,
     RiskDecisionRecord,
     TradeSignalRecord,
+    require_owner_user_id,
 )
 from app.core.execution_guard import is_live_mode_authorized
 from app.core.money import round_paise, to_decimal
@@ -61,6 +62,7 @@ def manage_open_option_position(
         .filter(PositionRecord.position_id == active_pos.position_id, PositionRecord.status == "OPEN")
         .first()
     )
+    owner_user_id = db_pos.user_id if db_pos is not None and db_pos.user_id is not None else require_owner_user_id(db)
     if db_pos is not None:
       db_pos.current_stop_price = active_pos.current_stop_price
       db_pos.trailing_activated = active_pos.trailing_activated
@@ -108,6 +110,7 @@ def manage_open_option_position(
 
   with runner.SessionLocal() as db:
     db.add(OrderRecord(
+        user_id=owner_user_id,
         order_id=resp.broker_order_id or f"ORD_EXIT_{active_pos.position_id}",
         session_date=session_date,
         idempotency_key=exit_req.idempotency_key,
@@ -619,6 +622,7 @@ def _run_options_tick_inner(
               p_ord.filled_qty = fill_qty
               p_ord.updated_at_utc = ts
               db.add(PositionRecord(
+                  user_id=p_ord.user_id if p_ord.user_id is not None else require_owner_user_id(db),
                   position_id=pos.position_id,
                   symbol=pos.symbol,
                   session_date=session_date,
@@ -854,7 +858,9 @@ def _run_options_tick_inner(
       resp = checked
   if resp.status == "ACCEPTED" and resp.broker_order_id:
     with runner.SessionLocal() as db:
+      owner_user_id = require_owner_user_id(db)
       db.add(OrderRecord(
+          user_id=owner_user_id,
           order_id=resp.broker_order_id,
           session_date=session_date,
           idempotency_key=entry_req.idempotency_key,
@@ -877,7 +883,9 @@ def _run_options_tick_inner(
   fill_qty = resp.filled_quantity if resp.filled_quantity and resp.filled_quantity > 0 else contract.lotsize
   pos = runner.options_engine.on_order_filled(contract=contract, fill_price=fill_p, fill_quantity=fill_qty, fill_time_utc=ts)
   with runner.SessionLocal() as db:
+    owner_user_id = require_owner_user_id(db)
     db.add(OrderRecord(
+        user_id=owner_user_id,
         order_id=resp.broker_order_id or f"ORD_{pos.position_id}",
         session_date=session_date,
         idempotency_key=entry_req.idempotency_key,
@@ -892,6 +900,7 @@ def _run_options_tick_inner(
         updated_at_utc=ts,
     ))
     db.add(PositionRecord(
+        user_id=owner_user_id,
         position_id=pos.position_id,
         symbol=pos.symbol,
         session_date=session_date,
