@@ -1674,8 +1674,18 @@ async function refreshTab6Data(event) {
   if (sel && cs && Array.isArray(cs.by_symbol)) {
     const prev = sel.value;
     const eqSyms = cs.by_symbol.map(s => String(s.symbol || '').toUpperCase()).filter(s => s && s !== 'NIFTY');
-    sel.safeContent = '<option value="">All Populated Equities (Dynamic)</option>'
-      + eqSyms.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+    const frag = document.createDocumentFragment();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = 'All Populated Equities (Dynamic)';
+    frag.appendChild(defOpt);
+    eqSyms.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      frag.appendChild(opt);
+    });
+    sel.replaceChildren(frag);
     if (prev && eqSyms.includes(prev)) sel.value = prev;
   }
 }
