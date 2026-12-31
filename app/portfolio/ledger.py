@@ -240,7 +240,22 @@ class PortfolioLedger:
     differences fail reconciliation.
     """
     if session_date is None:
-      ledger_cash_pnl = round_paise(self.get_cash_balance() - self.starting_capital_inr)
+      cash_movements = [
+          to_decimal(entry.amount_inr)
+          for entry in self._ledger_query().all()
+          if entry.entry_type != "INITIAL_DEPOSIT"
+      ]
+      open_positions = self._position_records(PositionRecord.status == "OPEN")
+      open_cost_basis = sum(
+          (to_decimal(position.entry_price) * Decimal(position.quantity) for position in open_positions),
+          Decimal("0.00"),
+      )
+      open_entry_fees = sum(
+          (to_decimal(position.entry_fees_inr) for position in open_positions), Decimal("0.00")
+      )
+      ledger_cash_pnl = round_paise(
+          sum(cash_movements, Decimal("0.00")) + open_cost_basis + open_entry_fees
+      )
       closed_positions = self._position_records(PositionRecord.status == "CLOSED")
     else:
       ledger_rows = self._ledger_query().all()
@@ -258,7 +273,18 @@ class PortfolioLedger:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
         if to_ist(timestamp).date().isoformat() == session_date:
           cash_movements.append(to_decimal(entry.amount_inr))
-      ledger_cash_pnl = round_paise(sum(cash_movements, Decimal("0.00")))
+      open_positions = self._position_records(
+          PositionRecord.status == "OPEN",
+          PositionRecord.session_date == session_date,
+      )
+      open_cost_basis = sum(
+          (to_decimal(position.entry_price) * Decimal(position.quantity) for position in open_positions),
+          Decimal("0.00"),
+      )
+      open_entry_fees = sum(
+          (to_decimal(position.entry_fees_inr) for position in open_positions), Decimal("0.00")
+      )
+      ledger_cash_pnl = round_paise(sum(cash_movements, Decimal("0.00")) + open_cost_basis + open_entry_fees)
       closed_positions = self._position_records(
           PositionRecord.status == "CLOSED",
           PositionRecord.session_date == session_date,

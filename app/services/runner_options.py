@@ -661,23 +661,6 @@ def _run_options_tick_inner(
   if not allowed:
     return {"status": block_reason or "ENTRY_BLOCKED"}
 
-  if custom_nifty_bars is None:
-    cached_last_nifty = nifty_bars[-1].timestamp_utc if nifty_bars else None
-    start_utc = (
-        cached_last_nifty - timedelta(minutes=1)
-        if cached_last_nifty is not None
-        else ist_datetime(dt_ist.year, dt_ist.month, dt_ist.day, 9, 15)
-    )
-    fetch_params = inspect.signature(runner.provider.fetch_1m_candles).parameters
-    if "symbol_token" in fetch_params:
-      raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts, symbol_token="99926000")
-    else:
-      raw_nifty = runner.provider.fetch_1m_candles("NIFTY", start_utc, ts)
-    valid_nifty = [bar for bar in raw_nifty if runner.validator.validate_bar(bar)[0]]
-    if valid_nifty:
-      _persist_nifty_bars(runner, valid_nifty)
-    nifty_bars = _session_nifty_bars(runner, session_date)
-
   if not nifty_bars:
     return {"status": "NO_NIFTY_DATA"}
 

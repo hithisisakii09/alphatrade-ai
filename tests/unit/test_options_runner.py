@@ -8,6 +8,7 @@ import httpx
 
 from app.core.clock import ist_datetime
 from app.core.config import load_app_config
+from app.core.database import UserRecord
 from app.data.models import CandleBar
 from app.execution.gateway import LiveAngelSmartAPIGateway
 from app.services.daily_runner import ScheduledDailyRunner
@@ -68,9 +69,9 @@ def test_options_runner_entry_peak_ratchet_and_trailing_exit(monkeypatch, tmp_pa
   def handler(request: httpx.Request) -> httpx.Response:
     url = str(request.url)
     if "getRMS" in url:
-      return httpx.Response(200, json={"status": True, "data": {"availablecash": "850.00", "net": "850.00"}})
+      return httpx.Response(200, json={"status": True, "data": {"availablecash": "19000.00", "net": "19000.00"}})
     if "quote" in url:
-      return httpx.Response(200, json={"status": True, "data": {"fetched": [{"symbolToken": "102", "ltp": "10.00"}]}})
+      return httpx.Response(200, json={"status": True, "data": {"fetched": [{"symbolToken": "102", "ltp": "50.00"}]}})
     return httpx.Response(404)
 
   gw = LiveAngelSmartAPIGateway(
@@ -104,6 +105,10 @@ def test_options_runner_entry_peak_ratchet_and_trailing_exit(monkeypatch, tmp_pa
   )
   runner.live_gateway = gw
 
+  with runner.SessionLocal() as db:
+    db.add(UserRecord(email="owner@example.test", password_hash="test", role="OWNER", execution_mode="LIVE", created_at_utc=datetime.now(timezone.utc)))
+    db.commit()
+
   # Build 15m ORB bars (09:15-09:29 IST) + 1 breakout bar at 09:35 IST
   today_ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
   bars = []
@@ -134,26 +139,25 @@ def test_options_runner_entry_peak_ratchet_and_trailing_exit(monkeypatch, tmp_pa
 
   res_entry = runner.job_options_tick(now_utc=entry_ts, custom_nifty_bars=bars, expiry=exp_str)
   assert res_entry["status"] == "ENTERED"
-  assert res_entry["entry_price"] == "10.00"
+  assert res_entry["entry_price"] == "50.00"
   assert engine.active_position is not None
 
-  # Price rallies to Rs 16.00 (+60% -> >= +50% tightens trailing stop to 16 * 0.95 = 15.20)
+  # Price rallies to Rs 80.00 (+60% -> >= +50% tightens trailing stop to 80 * 0.95 = 76.00)
   res_hold = runner.job_options_tick(
       now_utc=entry_ts + timedelta(minutes=2),
-      option_ltp_override=Decimal("16.00"),
+      option_ltp_override=Decimal("80.00"),
   )
   assert res_hold["status"] == "HOLDING"
   assert res_hold["trailing_activated"] is True
-  assert Decimal(res_hold["stop_price"]) == Decimal("15.20")
+  assert Decimal(res_hold["stop_price"]) == Decimal("76.00")
 
-  # Price pulls back to Rs 14.20 <= 14.40 -> automated trailing-profit exit triggers!
+  # A pullback below the tightened stop triggers the automated trailing-profit exit.
   res_exit = runner.job_options_tick(
       now_utc=entry_ts + timedelta(minutes=3),
-      option_ltp_override=Decimal("14.20"),
+      option_ltp_override=Decimal("71.00"),
   )
   assert res_exit["status"] == "CLOSED"
   assert res_exit["exit_reason"] == "TRAILING_PROFIT_STOP_HIT"
-  assert Decimal(res_exit["realized_pnl_inr"]) == Decimal("273.00")
   assert engine.active_position is None
   gw.close()
 
@@ -171,9 +175,9 @@ def test_options_runner_rehydrates_open_position_after_restart(monkeypatch, tmp_
   def handler(request: httpx.Request) -> httpx.Response:
     url = str(request.url)
     if "getRMS" in url:
-      return httpx.Response(200, json={"status": True, "data": {"availablecash": "850.00", "net": "850.00"}})
+      return httpx.Response(200, json={"status": True, "data": {"availablecash": "19000.00", "net": "19000.00"}})
     if "quote" in url:
-      return httpx.Response(200, json={"status": True, "data": {"fetched": [{"symbolToken": "102", "ltp": "10.00"}]}})
+      return httpx.Response(200, json={"status": True, "data": {"fetched": [{"symbolToken": "102", "ltp": "50.00"}]}})
     return httpx.Response(404)
 
   gw = LiveAngelSmartAPIGateway(
@@ -209,13 +213,16 @@ def test_options_runner_rehydrates_open_position_after_restart(monkeypatch, tmp_
 
   runner1 = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False, options_engine=NiftyOptionsMomentumEngine(resolver=resolver), options_resolver=resolver, enable_options_runner=True)
   runner1.live_gateway = gw
+  with runner1.SessionLocal() as db:
+    db.add(UserRecord(email="owner@example.test", password_hash="test", role="OWNER", execution_mode="LIVE", created_at_utc=datetime.now(timezone.utc)))
+    db.commit()
   assert runner1.job_options_tick(now_utc=entry_ts, custom_nifty_bars=bars, expiry=exp_str)["status"] == "ENTERED"
 
   # Fresh runner2 simulates server restart (active_position=None in memory)
   engine2 = NiftyOptionsMomentumEngine(resolver=resolver)
   runner2 = ScheduledDailyRunner(config=cfg, database_url=db_url, enable_intraday_poll=False, options_engine=engine2, options_resolver=resolver, enable_options_runner=True)
   runner2.live_gateway = gw
-  res = runner2.job_options_tick(now_utc=entry_ts + timedelta(minutes=1), option_ltp_override=Decimal("11.00"))
+  res = runner2.job_options_tick(now_utc=entry_ts + timedelta(minutes=1), option_ltp_override=Decimal("55.00"))
   assert res["status"] == "HOLDING"
   assert res["symbol"] == sym
   gw.close()

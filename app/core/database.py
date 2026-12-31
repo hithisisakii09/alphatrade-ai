@@ -407,7 +407,7 @@ class UserBrokerCredentialRecord(BaseRecord):
 
 def require_owner_user_id(db: "Session") -> int:
   """Return the configured OWNER id or fail before creating an unowned trading row."""
-  owner = db.query(UserRecord).filter(("role", "OWNER")).order_by(("id", "asc")).first()
+  owner = db.query(UserRecord).filter(("role", "OWNER")).order_by(("id", "ASC")).first()
   if owner is None:
     raise RuntimeError("Cannot persist trading records without an OWNER account")
   return int(owner.id)

@@ -336,4 +336,4 @@ def test_risk_status_exposes_profile_pcts_and_frontend_p0_p1_guards():
   assert "low sample (n < 10)" in app_js
   assert "0.0% (Disabled)" in app_js
   assert "kpi-burnin-state" in index_html
-  assert "?v=20261224b" in index_html
+  assert "?v=20261231g" in index_html

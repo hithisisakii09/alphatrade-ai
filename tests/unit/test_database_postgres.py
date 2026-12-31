@@ -279,7 +279,9 @@ def test_strategy_drift_endpoint_uses_postgres_without_question_marks(monkeypatc
   import app.api.system as system_mod
 
   monkeypatch.setattr(system_mod, "_SessionLocal", PgSessionLocal)
-  res = system_mod.get_strategy_drift_endpoint(lookback_trades=25)
+  from starlette.requests import Request
+  request = Request({"type": "http", "method": "GET", "path": "/surveillance/drift", "headers": [], "query_string": b""})
+  res = system_mod.get_strategy_drift_endpoint(request=request, lookback_trades=25)
   assert isinstance(res, dict)
   drift_queries = [sql for sql, _ in conn.executed if sql.startswith('SELECT * FROM "backtest_trades"')]
   assert drift_queries
