@@ -43,6 +43,13 @@ def list_backtest_summaries(db: Session) -> list[dict]:
   result: list[dict] = []
   for r in runs:
     trades = db.query(BacktestTradeRecord).filter(BacktestTradeRecord.run_id == r.run_id).all()
+    if trades:
+      net_exp_r = (
+          sum((to_decimal(t.r_multiple_net) for t in trades), Decimal("0.0000"))
+          / Decimal(len(trades))
+      ).quantize(Decimal("0.0001"))
+    else:
+      net_exp_r = Decimal("0.0000")
     result.append({
         "run_id": r.run_id,
         "engine_version": "2.1-chronological-hardened",
@@ -52,8 +59,9 @@ def list_backtest_summaries(db: Session) -> list[dict]:
         "dataset_id": r.dataset_id,
         "total_trades": r.total_trades,
         "win_rate_pct": str(r.win_rate_pct),
-        "profit_factor": str(r.profit_factor),
+        "profit_factor": str(r.profit_factor) if r.profit_factor is not None else None,
         "net_expectancy_inr": str(r.net_expectancy_inr),
+        "net_expectancy_r": str(net_exp_r),
         "max_drawdown_pct": str(r.max_drawdown_pct),
         "avg_cost_to_risk_pct": str(r.avg_cost_to_risk_pct),
         "evidence_classification": r.evidence_classification,
