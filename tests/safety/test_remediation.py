@@ -67,7 +67,8 @@ def options_gateway(monkeypatch):
   monkeypatch.setattr(fno, "_daily_runner", SimpleNamespace(live_gateway=gateway, risk_engine=risk))
   ledger = MagicMock()
   ledger.reconcile.return_value = (True, "OK")
-  monkeypatch.setattr(fno, "PortfolioLedger", lambda *args: ledger)
+  monkeypatch.setattr(fno, "PortfolioLedger", lambda *args, **kwargs: ledger)
+  monkeypatch.setattr(fno, "require_owner_user_id", lambda _db: 1)
   return gateway, risk
 
 

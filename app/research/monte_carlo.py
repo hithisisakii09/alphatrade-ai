@@ -30,7 +30,7 @@ class MonteCarloSimulationResult:
 
   def to_dict(self) -> dict[str, Any]:
     if self.sample_trade_count == 0:
-      data_status = "NO_DATA"
+      data_status = "NO_TRADES"
     elif self.sample_trade_count < 10:
       data_status = "LOW_SAMPLE"
     else:

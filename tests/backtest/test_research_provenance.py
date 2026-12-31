@@ -142,6 +142,8 @@ def _assert_real_historical_walk_forward_provenance(tmp_path: Path):
   assert "confidence_intervals" in rep
   assert "in_sample_performance" in rep
   assert "out_of_sample_performance" in rep
+  assert rep["in_sample_performance"]["profit_factor"] is None
+  assert rep["out_of_sample_performance"]["profit_factor"] is None
 
   # Verify Markdown formatting
   md = generate_research_report_markdown(res)

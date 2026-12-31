@@ -38,7 +38,7 @@ class WalkForwardEvaluationResult:
     return self.out_of_sample_summary.win_rate_pct
 
   @property
-  def profit_factor(self) -> Decimal:
+  def profit_factor(self) -> Decimal | None:
     return self.out_of_sample_summary.profit_factor
 
   @property
@@ -55,6 +55,9 @@ class WalkForwardEvaluationResult:
 
   def to_report_dict(self) -> dict[str, Any]:
     """Generates an institutional research report payload."""
+    def optional_float(value: Decimal | None) -> float | None:
+      return float(value) if value is not None else None
+
     return {
         "data_provenance": self.data_provenance,
         "evidence_classification": self.evidence_classification,
@@ -71,7 +74,7 @@ class WalkForwardEvaluationResult:
             "wins": self.in_sample_summary.wins,
             "losses": self.in_sample_summary.losses,
             "win_rate_pct": float(self.in_sample_summary.win_rate_pct),
-            "profit_factor": float(self.in_sample_summary.profit_factor),
+            "profit_factor": optional_float(self.in_sample_summary.profit_factor),
             "net_expectancy_inr": float(self.in_sample_summary.net_expectancy_inr),
             "net_expectancy_r": float(self.in_sample_summary.net_expectancy_r),
             "max_drawdown_pct": float(self.in_sample_summary.max_drawdown_pct),
@@ -81,13 +84,13 @@ class WalkForwardEvaluationResult:
             "wins": self.out_of_sample_summary.wins,
             "losses": self.out_of_sample_summary.losses,
             "win_rate_pct": float(self.out_of_sample_summary.win_rate_pct),
-            "profit_factor": float(self.out_of_sample_summary.profit_factor),
+            "profit_factor": optional_float(self.out_of_sample_summary.profit_factor),
             "net_expectancy_inr": float(self.out_of_sample_summary.net_expectancy_inr),
             "net_expectancy_r": float(self.out_of_sample_summary.net_expectancy_r),
             "max_drawdown_pct": float(self.out_of_sample_summary.max_drawdown_pct),
         },
         "win_rate": float(self.win_rate),
-        "profit_factor": float(self.profit_factor),
+        "profit_factor": optional_float(self.profit_factor),
         "expectancy_inr": float(self.expectancy_inr),
         "expectancy_r": float(self.expectancy_r),
         "max_drawdown_pct": float(self.max_drawdown_pct),
@@ -455,6 +458,9 @@ def run_real_historical_walk_forward(
 
 def generate_research_report_markdown(res: WalkForwardEvaluationResult) -> str:
   """Formats a comprehensive research report conforming to institutional standards."""
+  def format_optional_metric(value: Decimal | None) -> str:
+    return f"{value:.2f}" if value is not None else "N/A"
+
   ci = res.confidence_intervals
   ci_text = ""
   if ci.get("status") == "COMPUTED":
@@ -479,15 +485,15 @@ def generate_research_report_markdown(res: WalkForwardEvaluationResult) -> str:
 
 ## Performance Metrics (Out-of-Sample 30%)
 - **Win Rate:** {float(res.win_rate):.2f}%
-- **Profit Factor:** {float(res.profit_factor):.2f}
+- **Profit Factor:** {format_optional_metric(res.profit_factor)}
 - **Net Expectancy (INR):** ₹{float(res.expectancy_inr):.2f} / trade
 - **Net Expectancy (R):** {float(res.expectancy_r):+.4f} R
 - **Maximum Drawdown:** {float(res.max_drawdown_pct):.2f}%
 {ci_text}
 ## Slippage Sensitivity Matrix (Adverse Friction Stress)
-- **1x Base (0.025%):** {res.slippage_stress_matrix.get('SLIPPAGE_1X_BASE_0.025%', res.out_of_sample_summary).net_expectancy_r:+.4f} R | PF: {res.slippage_stress_matrix.get('SLIPPAGE_1X_BASE_0.025%', res.out_of_sample_summary).profit_factor:.2f}
-- **2x Stress (0.050%):** {res.slippage_stress_matrix.get('SLIPPAGE_2X_STRESS_0.050%', res.out_of_sample_summary).net_expectancy_r:+.4f} R | PF: {res.slippage_stress_matrix.get('SLIPPAGE_2X_STRESS_0.050%', res.out_of_sample_summary).profit_factor:.2f}
-- **3x Extreme (0.075%):** {res.slippage_stress_matrix.get('SLIPPAGE_3X_EXTREME_0.075%', res.out_of_sample_summary).net_expectancy_r:+.4f} R | PF: {res.slippage_stress_matrix.get('SLIPPAGE_3X_EXTREME_0.075%', res.out_of_sample_summary).profit_factor:.2f}
+- **1x Base (0.025%):** {res.slippage_stress_matrix.get('SLIPPAGE_1X_BASE_0.025%', res.out_of_sample_summary).net_expectancy_r:+.4f} R | PF: {format_optional_metric(res.slippage_stress_matrix.get('SLIPPAGE_1X_BASE_0.025%', res.out_of_sample_summary).profit_factor)}
+- **2x Stress (0.050%):** {res.slippage_stress_matrix.get('SLIPPAGE_2X_STRESS_0.050%', res.out_of_sample_summary).net_expectancy_r:+.4f} R | PF: {format_optional_metric(res.slippage_stress_matrix.get('SLIPPAGE_2X_STRESS_0.050%', res.out_of_sample_summary).profit_factor)}
+- **3x Extreme (0.075%):** {res.slippage_stress_matrix.get('SLIPPAGE_3X_EXTREME_0.075%', res.out_of_sample_summary).net_expectancy_r:+.4f} R | PF: {format_optional_metric(res.slippage_stress_matrix.get('SLIPPAGE_3X_EXTREME_0.075%', res.out_of_sample_summary).profit_factor)}
 """
   return md
 

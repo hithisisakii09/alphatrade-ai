@@ -310,7 +310,7 @@ def get_order_book_depth_endpoint(symbol: str):
   token = _streaming_handler.symbol_to_token.get(sym)
   book = _streaming_handler.books.get(token)
   if book is None:
-    return {"status": "NOT_SUBSCRIBED", "symbol": sym, "token": None,  # nosec B105
+    return {"status": "NOT_SUBSCRIBED", "symbol": sym, "token": None,
             "book": None, "microstructure": None}
   try:
     microstructure = analyze_order_book(book.get_snapshot()).to_dict()

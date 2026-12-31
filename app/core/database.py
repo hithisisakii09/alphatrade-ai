@@ -771,17 +771,14 @@ def backfill_legacy_user_ids(conn: sqlite3.Connection, dry_run: bool = True) -> 
         name: [] for name in ("orders", "fills", "positions")
     }
     unresolved: dict[str, int] = {name: 0 for name in candidate_ids}
+    ledger_owners_by_reference: dict[str, set[int]] = {}
+    for user_id, reference_id in conn.execute(
+        "SELECT DISTINCT user_id, reference_id FROM ledger_entries WHERE user_id IS NOT NULL"
+    ):
+      ledger_owners_by_reference.setdefault(str(reference_id), set()).add(int(user_id))
 
     def owners_for_fill_ids(fill_ids: list[str]) -> set[int]:
-      if not fill_ids:
-        return set()
-      placeholders = ",".join("?" for _ in fill_ids)
-      rows = conn.execute(
-          f"SELECT DISTINCT user_id FROM ledger_entries "
-          f"WHERE reference_id IN ({placeholders}) AND user_id IS NOT NULL",
-          fill_ids,
-      ).fetchall()
-      return {int(row[0]) for row in rows}
+      return set().union(*(ledger_owners_by_reference.get(fill_id, set()) for fill_id in fill_ids))
 
     for order_id, in conn.execute("SELECT order_id FROM orders WHERE user_id IS NULL"):
       fill_ids = [
@@ -823,22 +820,26 @@ def backfill_legacy_user_ids(conn: sqlite3.Connection, dry_run: bool = True) -> 
         unresolved["positions"] += 1
 
     before = {
-        table: int(conn.execute(f"SELECT count(*) FROM {table} WHERE user_id IS NULL").fetchone()[0])
-        for table in candidate_ids
+        "orders": int(conn.execute("SELECT count(*) FROM orders WHERE user_id IS NULL").fetchone()[0]),
+        "fills": int(conn.execute("SELECT count(*) FROM fills WHERE user_id IS NULL").fetchone()[0]),
+        "positions": int(conn.execute("SELECT count(*) FROM positions WHERE user_id IS NULL").fetchone()[0]),
     }
     matched = {table: len(rows) for table, rows in candidate_ids.items()}
     if not dry_run:
-      row_id_columns = {"orders": "order_id", "fills": "id", "positions": "id"}
-      for table, rows in candidate_ids.items():
-        for row_id, user_id in rows:
-          row_id_column = row_id_columns[table]
-          conn.execute(
-              f"UPDATE {table} SET user_id = ? WHERE {row_id_column} = ? AND user_id IS NULL",
-              (user_id, row_id),
-          )
+      for order_id, user_id in candidate_ids["orders"]:
+        conn.execute(
+            "UPDATE orders SET user_id = ? WHERE order_id = ? AND user_id IS NULL", (user_id, order_id)
+        )
+      for fill_row_id, user_id in candidate_ids["fills"]:
+        conn.execute("UPDATE fills SET user_id = ? WHERE id = ? AND user_id IS NULL", (user_id, fill_row_id))
+      for position_id, user_id in candidate_ids["positions"]:
+        conn.execute(
+            "UPDATE positions SET user_id = ? WHERE id = ? AND user_id IS NULL", (user_id, position_id)
+        )
       after = {
-          table: int(conn.execute(f"SELECT count(*) FROM {table} WHERE user_id IS NULL").fetchone()[0])
-          for table in candidate_ids
+          "orders": int(conn.execute("SELECT count(*) FROM orders WHERE user_id IS NULL").fetchone()[0]),
+          "fills": int(conn.execute("SELECT count(*) FROM fills WHERE user_id IS NULL").fetchone()[0]),
+          "positions": int(conn.execute("SELECT count(*) FROM positions WHERE user_id IS NULL").fetchone()[0]),
       }
       conn.commit()
     else:
@@ -973,8 +974,6 @@ def _ensure_backtest_runs_pf_nullable(conn: sqlite3.Connection) -> bool:
   pf_col = next((c for c in cols if c[1] == "profit_factor"), None)
   if pf_col is None or int(pf_col[3] or 0) == 0:
     return False
-  col_names = [c[1] for c in cols]
-  quoted_cols = ", ".join(f"[{c}]" for c in col_names)
   # Preserve any extra migrated columns (e.g. engine_version) cleanly.
   defs = []
   for c in cols:
@@ -1000,7 +999,7 @@ def _ensure_backtest_runs_pf_nullable(conn: sqlite3.Connection) -> bool:
     cur.execute("BEGIN")
     cur.execute("DROP TABLE IF EXISTS backtest_runs_new")
     cur.execute(new_ddl)
-    cur.execute(f"INSERT INTO backtest_runs_new ({quoted_cols}) SELECT {quoted_cols} FROM backtest_runs")
+    cur.execute("INSERT INTO backtest_runs_new SELECT * FROM backtest_runs")
     cur.execute("DROP TABLE backtest_runs")
     cur.execute("ALTER TABLE backtest_runs_new RENAME TO backtest_runs")
     conn.commit()
