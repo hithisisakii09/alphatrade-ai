@@ -18,6 +18,12 @@ def generate_daily_report(db: Session, ledger: PortfolioLedger, session_date: st
       sum((to_decimal(p.entry_fees_inr) + to_decimal(p.exit_fees_inr) for p in closed_pos), Decimal("0.00"))
   )
   reconciled, rec_msg = ledger.reconcile()
+  pnl_reconciliation = ledger.get_pnl_reconciliation(session_date=session_date)
+  reconciled = reconciled and bool(pnl_reconciliation["reconciled"])
+  if reconciled:
+    rec_msg = str(pnl_reconciliation["reconciliation_status"])
+  elif rec_msg == "RECONCILED_OK":
+    rec_msg = str(pnl_reconciliation["reconciliation_status"])
 
   return {
       "session_date": session_date,
@@ -34,6 +40,10 @@ def generate_daily_report(db: Session, ledger: PortfolioLedger, session_date: st
       "closed_positions_count": len([p for p in positions if p.status == "CLOSED"]),
       "ledger_reconciled": reconciled,
       "reconciliation_status": rec_msg,
+      "ledger_cash_pnl_inr": pnl_reconciliation["ledger_cash_pnl_inr"],
+      "position_realized_pnl_inr": pnl_reconciliation["position_realized_pnl_inr"],
+      "reconciliation_delta_inr": pnl_reconciliation["reconciliation_delta_inr"],
+      "rounding_tolerance_inr": pnl_reconciliation["rounding_tolerance_inr"],
       "llm_commentary_disclaimer": "Deterministic system report; no LLM modification of figures.",
   }
 

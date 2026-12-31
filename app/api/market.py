@@ -1,6 +1,6 @@
 """Market domain router: Health, market status, data quality, streaming, depth, and strategy status."""
 
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from app.core.clock import to_ist
 import os
 import subprocess
@@ -64,6 +64,41 @@ def resolve_active_default_symbol(session=None) -> str:
   return "RELIANCE"
 
 
+def _active_subscribed_universe() -> set[str]:
+  """Return the symbols in the currently connected streaming subscription."""
+  try:
+    telemetry = _streaming_handler.get_telemetry()
+  except Exception:
+    return set()
+  if not (telemetry.get("ws_connected") or telemetry.get("is_connected")):
+    return set()
+  return {
+      str(symbol).strip().upper()
+      for symbol in telemetry.get("subscribed_symbols", [])
+      if str(symbol).strip()
+  }
+
+
+def _current_active_session_date(now_utc: datetime | None = None) -> str:
+  now_utc = now_utc or datetime.now(timezone.utc)
+  session_day = to_ist(now_utc).date()
+  while not _calendar.is_trading_day(session_day):
+    session_day -= timedelta(days=1)
+  return session_day.isoformat()
+
+
+def _as_utc_datetime(value: object) -> datetime | None:
+  if isinstance(value, datetime):
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+  if value is None:
+    return None
+  try:
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+  except (TypeError, ValueError):
+    return None
+  return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
 @router.get("/health")
 def get_health():
   runner = _runtime.get("_daily_runner")
@@ -124,10 +159,7 @@ def get_market_status():
 def get_market_data_quality():
   with _SessionLocal() as db:
     events = db.query(DataQualityEventRecord).order_by(DataQualityEventRecord.id.desc()).limit(50).all()
-    return {
-        "provider": _cfg.data_provider,
-        "quality_events_count": len(events),
-        "events": [
+    persisted_events = [
             {
                 "symbol": e.symbol,
                 "timestamp_utc": e.timestamp_utc.isoformat(),
@@ -136,8 +168,32 @@ def get_market_data_quality():
                 "details": e.details,
             }
             for e in events
-        ],
-    }
+        ]
+  summary = get_market_candles_summary()
+  now_utc = datetime.now(timezone.utc)
+  derived_events = []
+  for item in summary["by_symbol"]:
+    if item["is_live_universe"] and not item["is_stale"]:
+      continue
+    out_of_universe = not item["is_live_universe"]
+    derived_events.append({
+        "symbol": item["symbol"],
+        "timestamp_utc": now_utc.isoformat(),
+        "event_type": "OUT_OF_LIVE_UNIVERSE" if out_of_universe else "STALE_SESSION_DATA",
+        "severity": "WARNING",
+        "details": (
+            "Symbol has persisted candles but is not in the active subscribed universe."
+            if out_of_universe
+            else f"Latest candle session {item['latest_session_date'] or 'missing'} is older than active session {summary['active_session_date']}."
+        ),
+    })
+  return {
+      "provider": _cfg.data_provider,
+      "quality_events_count": len(persisted_events) + len(derived_events),
+      "persisted_quality_events_count": len(persisted_events),
+      "derived_quality_events_count": len(derived_events),
+      "events": derived_events + persisted_events,
+  }
 
 
 @router.get("/strategy/status", dependencies=[Depends(require_api_key)])
@@ -242,10 +298,19 @@ def get_market_streaming_status():
 @router.get("/market/depth/{symbol}", dependencies=[Depends(require_api_key)])
 def get_order_book_depth_endpoint(symbol: str):
   sym = symbol.strip().upper()
+  if sym in {"NIFTY", "NIFTY 50", "BANKNIFTY"}:
+    return {
+        "status": "NOT_APPLICABLE_SPOT_INDEX",
+        "symbol": sym,
+        "token": None,
+        "reason": "Spot index has no NSE Level 1/2 order book",
+        "book": None,
+        "microstructure": None,
+    }
   token = _streaming_handler.symbol_to_token.get(sym)
   book = _streaming_handler.books.get(token)
   if book is None:
-    return {"status": "NOT_SUBSCRIBED", "symbol": sym, "token": None,  # nosec B105
+    return {"status": "NOT_SUBSCRIBED", "symbol": sym, "token": None,
             "book": None, "microstructure": None}
   try:
     microstructure = analyze_order_book(book.get_snapshot()).to_dict()
@@ -415,32 +480,63 @@ def _get_candle_freshness(records, now_utc: datetime | None = None) -> dict:
 @router.get("/market/candles-summary", dependencies=[Depends(require_api_key)])
 def get_market_candles_summary():
   counts_by_sym: dict[str, int] = {}
+  latest_by_sym: dict[str, datetime] = {}
   with _SessionLocal() as db:
     if getattr(db, "dialect", None) == "postgresql":
       db._ensure_conn()
     cur = db.conn.cursor()
     try:
       by_symbol_rows = cur.execute(
-          "SELECT symbol, count(*) FROM market_candles GROUP BY symbol ORDER BY count(*) DESC"
+          "SELECT symbol, count(*), max(timestamp_utc) FROM market_candles GROUP BY symbol ORDER BY count(*) DESC"
       ).fetchall()
     finally:
       if hasattr(cur, "close"):
         cur.close()
-    for sym_name, cnt in by_symbol_rows:
+    for sym_name, cnt, latest_timestamp in by_symbol_rows:
       counts_by_sym[str(sym_name)] = int(cnt)
+      parsed = _as_utc_datetime(latest_timestamp)
+      if parsed is not None:
+        latest_by_sym[str(sym_name)] = parsed
 
   cache = getattr(_daily_runner, "candle_cache", None)
   if cache is not None and hasattr(cache, "get_bars"):
     for sym_name in list(getattr(cache, "_bars_by_symbol", {}).keys()):
-      cached_cnt = len(cache.get_bars(sym_name))
+      cached_bars = cache.get_bars(sym_name)
+      cached_cnt = len(cached_bars)
       if cached_cnt > counts_by_sym.get(sym_name, 0):
         counts_by_sym[sym_name] = cached_cnt
+      if cached_bars:
+        cached_latest = _as_utc_datetime(cached_bars[-1].timestamp_utc)
+        if cached_latest is not None and cached_latest > latest_by_sym.get(sym_name, datetime.min.replace(tzinfo=timezone.utc)):
+          latest_by_sym[sym_name] = cached_latest
 
-  sorted_items = sorted(counts_by_sym.items(), key=lambda x: x[1], reverse=True)
+  live_universe = _active_subscribed_universe()
+  all_symbols = set(counts_by_sym) | live_universe
+  active_session_date = _current_active_session_date()
+  rows = []
+  for symbol in all_symbols:
+    latest_timestamp = latest_by_sym.get(symbol)
+    latest_session_date = to_ist(latest_timestamp).date().isoformat() if latest_timestamp else None
+    is_live_universe = symbol in live_universe
+    is_stale = (
+        not is_live_universe
+        or latest_session_date is None
+        or latest_session_date < active_session_date
+    )
+    rows.append({
+        "symbol": symbol,
+        "bars_count": counts_by_sym.get(symbol, 0),
+        "is_live_universe": is_live_universe,
+        "latest_session_date": latest_session_date,
+        "is_stale": is_stale,
+    })
+  sorted_items = sorted(rows, key=lambda item: (-item["bars_count"], item["symbol"]))
   return {
       "total_candles": sum(counts_by_sym.values()),
       "symbols_count": len(sorted_items),
-      "by_symbol": [{"symbol": k, "bars_count": v} for k, v in sorted_items],
+      "active_session_date": active_session_date,
+      "active_subscribed_symbols": sorted(live_universe),
+      "by_symbol": sorted_items,
   }
 
 

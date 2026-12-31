@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
 from typing import Any
+from app.core.clock import to_ist
 from app.core.database import Session
 from app.core.database import (
     FillRecord,
@@ -12,6 +13,34 @@ from app.core.database import (
     PositionRecord,
 )
 from app.core.money import round_paise, to_decimal
+
+ROUNDING_TOLERANCE_INR = Decimal("0.01")
+
+
+def build_pnl_reconciliation(
+    ledger_cash_pnl_inr: Decimal,
+    position_realized_pnl_inr: Decimal,
+    rounding_tolerance_inr: Decimal = ROUNDING_TOLERANCE_INR,
+) -> dict[str, str | bool]:
+  ledger_cash_pnl = round_paise(ledger_cash_pnl_inr)
+  position_realized_pnl = round_paise(position_realized_pnl_inr)
+  tolerance = round_paise(rounding_tolerance_inr)
+  delta = round_paise(ledger_cash_pnl - position_realized_pnl)
+  within_tolerance = abs(delta) <= tolerance
+  if delta == Decimal("0.00"):
+    status = "RECONCILED_OK"
+  elif within_tolerance:
+    status = "RECONCILED_WITHIN_TOLERANCE"
+  else:
+    status = "RECONCILIATION_MISMATCH"
+  return {
+      "ledger_cash_pnl_inr": str(ledger_cash_pnl),
+      "position_realized_pnl_inr": str(position_realized_pnl),
+      "reconciliation_delta_inr": str(delta),
+      "rounding_tolerance_inr": str(tolerance),
+      "reconciled": within_tolerance,
+      "reconciliation_status": status,
+  }
 
 
 class PortfolioLedger:
@@ -201,6 +230,69 @@ class PortfolioLedger:
         return False, f"INVALID_OPEN_POSITION_QTY_{p.position_id}"
 
     return True, "RECONCILED_OK"
+
+  def get_pnl_reconciliation(self, session_date: str | None = None) -> dict[str, str | bool]:
+    """Compare ledger cash P&L with closed-position P&L at the same scope.
+
+    With a session date, ledger movements and positions are grouped by NSE-local
+    (IST) date. Without one, the current account cash delta is compared with all
+    closed positions. A one-paisa difference is disclosed as tolerated; larger
+    differences fail reconciliation.
+    """
+    if session_date is None:
+      cash_movements = [
+          to_decimal(entry.amount_inr)
+          for entry in self._ledger_query().all()
+          if entry.entry_type != "INITIAL_DEPOSIT"
+      ]
+      open_positions = self._position_records(PositionRecord.status == "OPEN")
+      open_cost_basis = sum(
+          (to_decimal(position.entry_price) * Decimal(position.quantity) for position in open_positions),
+          Decimal("0.00"),
+      )
+      open_entry_fees = sum(
+          (to_decimal(position.entry_fees_inr) for position in open_positions), Decimal("0.00")
+      )
+      ledger_cash_pnl = round_paise(
+          sum(cash_movements, Decimal("0.00")) + open_cost_basis + open_entry_fees
+      )
+      closed_positions = self._position_records(PositionRecord.status == "CLOSED")
+    else:
+      ledger_rows = self._ledger_query().all()
+      cash_movements = []
+      for entry in ledger_rows:
+        if entry.entry_type == "INITIAL_DEPOSIT" or entry.timestamp_utc is None:
+          continue
+        timestamp = entry.timestamp_utc
+        if isinstance(timestamp, str):
+          try:
+            timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+          except ValueError:
+            continue
+          if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        if to_ist(timestamp).date().isoformat() == session_date:
+          cash_movements.append(to_decimal(entry.amount_inr))
+      open_positions = self._position_records(
+          PositionRecord.status == "OPEN",
+          PositionRecord.session_date == session_date,
+      )
+      open_cost_basis = sum(
+          (to_decimal(position.entry_price) * Decimal(position.quantity) for position in open_positions),
+          Decimal("0.00"),
+      )
+      open_entry_fees = sum(
+          (to_decimal(position.entry_fees_inr) for position in open_positions), Decimal("0.00")
+      )
+      ledger_cash_pnl = round_paise(sum(cash_movements, Decimal("0.00")) + open_cost_basis + open_entry_fees)
+      closed_positions = self._position_records(
+          PositionRecord.status == "CLOSED",
+          PositionRecord.session_date == session_date,
+      )
+    position_realized_pnl = round_paise(
+        sum((to_decimal(position.realized_pnl_inr) for position in closed_positions), Decimal("0.00"))
+    )
+    return build_pnl_reconciliation(ledger_cash_pnl, position_realized_pnl)
 
   def take_snapshot(
       self, timestamp_utc: datetime, mark_prices: dict[str, Decimal] | None = None

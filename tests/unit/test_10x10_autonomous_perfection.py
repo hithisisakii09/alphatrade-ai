@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from app.core.clock import ist_datetime, to_ist
 from app.core.config import load_app_config
-from app.core.database import MarketCandleRecord
+from app.core.database import MarketCandleRecord, UserRecord
 from app.data.models import CandleBar
 from app.execution.costs import NSECostEngine
 from app.execution.gateway import BrokerOrderResponse
@@ -122,6 +122,16 @@ def test_option_exit_dispatches_market_order(monkeypatch, tmp_path):
       enable_options_runner=True,
   )
   runner.live_gateway = FakeGw()
+
+  with runner.SessionLocal() as db:
+    db.add(UserRecord(
+        email="owner@example.test",
+        password_hash="test",
+        role="OWNER",
+        execution_mode="PAPER",
+        created_at_utc=datetime.now(timezone.utc),
+    ))
+    db.commit()
 
   ts = ist_datetime(2026, 11, 10, 10, 0)
   tracker = OptionPositionTracker(

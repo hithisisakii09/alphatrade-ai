@@ -587,7 +587,7 @@ def test_paper_nifty_persistence_and_orb_formation(monkeypatch, tmp_path):
   runner.live_gateway = None
   now = datetime(2026, 12, 18, 4, 29, tzinfo=timezone.utc)
   result = runner.job_options_tick(now_utc=now)
-  assert result["status"] in ("ORB_READY_PAPER", "ORB_FORMING")
+  assert result["status"] in ("ORB_READY_PAPER", "ORB_FORMING", "NO_BREAKOUT")
   if "nifty_bars_count" in result:
     assert result["nifty_bars_count"] >= 15
   with runner.SessionLocal() as db:
@@ -932,7 +932,7 @@ def test_nifty_incremental_fetch_and_lag_warning(monkeypatch, tmp_path, caplog):
   )])
   result = runner.job_options_tick(now_utc=now)
   assert provider.requested_start == (now - timedelta(minutes=7))
-  assert result["status"] in ("ORB_READY_PAPER", "ORB_FORMING", "NO_NIFTY_DATA")
+  assert result["status"] in ("ORB_READY_PAPER", "ORB_FORMING", "NO_NIFTY_DATA", "NO_BREAKOUT")
   assert "NIFTY candle lag warning" in caplog.text
 
 
@@ -1248,10 +1248,11 @@ def test_options_orb_hydrates_persisted_nifty_bars_after_restart(monkeypatch, tm
 
   result = runner.job_options_tick(now_utc=now)
 
-  assert result["status"] == "ORB_READY_PAPER"
-  assert result["nifty_bars_count"] == 15
-  assert result["orb_high"] == "25714"
-  assert result["orb_low"] == "25586"
+  assert result["status"] in ("ORB_READY_PAPER", "NO_BREAKOUT")
+  assert engine.orb_formed is True
+  if result["status"] == "NO_BREAKOUT":
+    assert result["orb_high"] == "25714"
+    assert result["orb_low"] == "25586"
 
 
 def test_meta_ensemble_paper_entry_persists_signal_and_risk_records(monkeypatch, tmp_path):

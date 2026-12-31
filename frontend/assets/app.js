@@ -881,12 +881,12 @@ if (cData) {
   if (Array.isArray(cData.by_symbol)) {
     setElText('sub-total-candles', `Across ${cData.by_symbol.length} Active Symbols`);
   }
-  const activeSyms = Array.isArray(cData.by_symbol) ? cData.by_symbol.map(s => String(s.symbol).toUpperCase()) : [];
-  window._activeCandleSymbols = activeSyms;
-  const mergedSyms = activeSyms.length > 0
-    ? Array.from(new Set(['TATASTEEL', ...activeSyms]))
-    : ['TATASTEEL'];
-  const equitySyms = mergedSyms.filter(s => s !== 'NIFTY');
+  const liveSyms = Array.isArray(cData.by_symbol)
+    ? cData.by_symbol.filter(s => s.is_live_universe).map(s => String(s.symbol).toUpperCase())
+    : [];
+  window._activeCandleSymbols = liveSyms;
+  const mergedSyms = Array.from(new Set(liveSyms));
+  const equitySyms = mergedSyms.filter(s => !['NIFTY', 'BANKNIFTY', 'NIFTY 50'].includes(s));
   const sig = mergedSyms.join(',');
   const sel = document.getElementById('market-chart-symbol');
   if (sel && sel.dataset.symSig !== sig) {
@@ -899,11 +899,11 @@ if (cData) {
       opt.textContent = sym;
       sel.appendChild(opt);
     });
-    sel.value = mergedSyms.includes(prevVal) ? prevVal : mergedSyms[0];
+    if (mergedSyms.length) sel.value = mergedSyms.includes(prevVal) ? prevVal : mergedSyms[0];
   }
   ['regime-symbol-select', 'streaming-symbol-select', 'ensemble-symbol-select'].forEach(selectId => {
     const sEl = document.getElementById(selectId);
-    const list = equitySyms.length > 0 ? equitySyms : ['TATASTEEL'];
+    const list = equitySyms;
     const eSig = list.join(',');
     if (sEl && sEl.dataset.symSig !== eSig) {
       const prev = sEl.value;
@@ -915,19 +915,26 @@ if (cData) {
         opt.textContent = sym;
         sEl.appendChild(opt);
       });
-      sEl.value = list.includes(prev) ? prev : list[0];
+      if (list.length) sEl.value = list.includes(prev) ? prev : list[0];
     }
   });
   const cTbody = document.getElementById('candles-tbody');
   if (cTbody && cData.by_symbol) {
-    cTbody.safeContent = cData.by_symbol.map(s => `
-            <tr>
-              <td><strong>${escapeHtml(s.symbol)}</strong></td>
-              <td>${String(s.symbol).toUpperCase() === 'NIFTY' ? 'NSE Index' : 'NSE Cash'}</td>
-              <td>${escapeHtml(s.bars_count)} bars</td>
-              <td><span class="pill ok">VALIDATED (0 Anomalies)</span></td>
-            </tr>
-          `).join('');
+    cTbody.safeContent = cData.by_symbol.map(s => {
+      const isLive = Boolean(s.is_live_universe);
+      const state = !isLive
+        ? `HISTORICAL · ${s.latest_session_date || 'no dated candles'}`
+        : s.is_stale
+          ? `STALE · ${s.latest_session_date || 'no dated candles'}`
+          : `CURRENT · ${s.latest_session_date}`;
+      return `
+        <tr>
+          <td><strong>${escapeHtml(s.symbol)}</strong></td>
+          <td>${String(s.symbol).toUpperCase() === 'NIFTY' ? 'NSE Index' : 'NSE Cash'}</td>
+          <td>${escapeHtml(s.bars_count)} bars</td>
+          <td><span class="pill ${isLive && !s.is_stale ? 'ok' : 'warn'}">${escapeHtml(state)}</span></td>
+        </tr>`;
+    }).join('');
   }
 }
 
@@ -1677,20 +1684,30 @@ async function refreshTab6Data(event) {
   const sel = document.getElementById('bt-symbol-select');
   if (sel && cs && Array.isArray(cs.by_symbol)) {
     const prev = sel.value;
-    const eqSyms = cs.by_symbol.map(s => String(s.symbol || '').toUpperCase()).filter(s => s && s !== 'NIFTY');
+    const eqSyms = cs.by_symbol
+      .filter(s => !['NIFTY', 'BANKNIFTY', 'NIFTY 50'].includes(String(s.symbol || '').toUpperCase()))
+      .map(s => {
+        const symbol = String(s.symbol || '').toUpperCase();
+        const historical = !s.is_live_universe || s.is_stale;
+        return {
+          symbol,
+          label: historical ? `${symbol} (hist · ${s.latest_session_date || 'no date'})` : symbol,
+        };
+      })
+      .filter(s => s.symbol);
     const frag = document.createDocumentFragment();
     const defOpt = document.createElement('option');
     defOpt.value = '';
     defOpt.textContent = 'All Populated Equities (Dynamic)';
     frag.appendChild(defOpt);
-    eqSyms.forEach(s => {
+    eqSyms.forEach(item => {
       const opt = document.createElement('option');
-      opt.value = s;
-      opt.textContent = s;
+      opt.value = item.symbol;
+      opt.textContent = item.label;
       frag.appendChild(opt);
     });
     sel.replaceChildren(frag);
-    if (prev && eqSyms.includes(prev)) sel.value = prev;
+    if (prev && eqSyms.some(item => item.symbol === prev)) sel.value = prev;
   }
 }
 
@@ -2385,6 +2402,15 @@ async function refreshStreamingDepthData() {
       }
     } else {
       const ladderContainer = document.getElementById('streaming-ladder-container');
+      if (depthData && depthData.status === 'NOT_APPLICABLE_SPOT_INDEX') {
+        setElText('streaming-kpi-microprice', 'Not applicable');
+        setElText('streaming-sub-spread', 'Spot index has no NSE Level 1/2 order book');
+        if (ladderContainer) {
+          ladderContainer.safeContent = '<p style="color:var(--muted); font-size:0.85rem;">Spot index depth is not applicable: no NSE Level 1/2 order book.</p>';
+        }
+        renderStreamingDepthBars({ bids: [], asks: [] });
+        return;
+      }
       if (ladderContainer) {
         const stLabel = depthData ? depthData.status : 'UNAVAILABLE';
         ladderContainer.safeContent = `<p style="color:var(--muted); font-size:0.85rem;">L2 depth: not subscribed for ${escapeHtml(sym)} (${escapeHtml(stLabel)}).</p>`;
@@ -2843,7 +2869,7 @@ async function triggerPreFlightAudit(e) {
       _bindClick('#badge-account', () => openAccountModal(_hasAuthCredentials() ? 'vault' : 'auth'));
       _bindClick('#theme-toggle', () => toggleTheme());
       _bindClick('#btn-header-signout', () => logoutUser());
-      _bindClick('#btn-onboard-signin', () => openAccountModal('auth'));
+      _bindClick('#onboarding-signin-cta', () => openAccountModal('auth'));
       _bindClick('#btn-onboard-vault', () => openAccountModal('vault'));
 
       // Navigation tabs
@@ -2853,8 +2879,8 @@ async function triggerPreFlightAudit(e) {
 
       // Global action bar
       _bindClick('#btn-refresh-all', () => refreshAllData());
-      _bindClick('#btn-poller-toggle', (e) => toggleAutoPoller(e));
-      _bindClick('#btn-run-tick-bar', (e) => triggerLiveTick(e));
+      _bindClick('#btn-toggle-poller', (e) => toggleAutoPoller(e));
+      _bindClick('#btn-run-tick-sync', (e) => triggerLiveTick(e));
       _bindClick('#btn-refresh-tab6', (e) => refreshTab6Data(e));
       _bindClick('#btn-download-journal-csv', (e) => downloadJournalCsv(e));
       const driftSrcEl = document.getElementById('drift-source-select');
