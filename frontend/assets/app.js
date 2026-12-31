@@ -1752,12 +1752,15 @@ async function refreshAblationData(event) {
             ? '<span class="pill ok">REJECTED (p<0.05)</span>'
             : '<span class="pill warn">p=' + Number(m.p_value).toFixed(2) + '</span>';
 
+          const pfTxt = (m.profit_factor === null || m.profit_factor === undefined)
+            ? (Number(m.total_trades) > 0 ? 'N/A (∞)' : '—')
+            : Number(m.profit_factor).toFixed(2);
           return `<tr>
                 <td><strong>${m.model_id}</strong></td>
                 <td style="font-size:0.8rem; color:var(--muted);">${m.description}</td>
                 <td>${m.total_trades}</td>
                 <td>${wrBadge}</td>
-                <td><strong>${Number(m.profit_factor).toFixed(2)}</strong></td>
+                <td><strong>${pfTxt}</strong></td>
                 <td>${expBadge}</td>
                 <td>${Number(m.sharpe_ratio).toFixed(2)}</td>
                 <td>${Number(m.max_drawdown_pct).toFixed(2)}%</td>
@@ -1881,7 +1884,9 @@ async function refreshDriftData(event) {
     btn.disabled = true;
   }
   try {
-    const data = await fetchJson('/surveillance/drift');
+    const srcSel = document.getElementById('drift-source-select');
+    const srcVal = srcSel ? String(srcSel.value || 'ALL').trim().toUpperCase() : 'ALL';
+    const data = await fetchJson(`/surveillance/drift?source=${encodeURIComponent(srcVal)}`);
     if (data) {
       const score = Number(data.drift_health_score_pct);
       setElText('drift-health-score', `${score.toFixed(1)}%`);
@@ -2850,6 +2855,7 @@ async function triggerPreFlightAudit(e) {
       _bindClick('#btn-run-tick-bar', (e) => triggerLiveTick(e));
       _bindClick('#btn-refresh-tab6', (e) => refreshTab6Data(e));
       _bindClick('#btn-download-journal-csv', (e) => downloadJournalCsv(e));
+      _bindChange('#drift-source-select', (e) => refreshDriftData(e));
 
       // Tab 1: Market Overview
       _bindChange('#market-chart-symbol', () => refreshMarketCandlesChart());

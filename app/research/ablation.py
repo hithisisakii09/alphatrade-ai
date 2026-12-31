@@ -142,7 +142,7 @@ class ModelAblationMetrics:
   win_rate_pct: Decimal
   win_rate_ci_lower_pct: Decimal
   win_rate_ci_upper_pct: Decimal
-  profit_factor: Decimal
+  profit_factor: Optional[Decimal]
   gross_pnl_inr: Decimal
   total_fees_inr: Decimal
   net_pnl_inr: Decimal
@@ -159,7 +159,7 @@ class ModelAblationMetrics:
   rejection_of_null: bool
   delta_win_rate_pct: Decimal = Decimal("0.00")
   delta_expectancy_r: Decimal = Decimal("0.0000")
-  delta_profit_factor: Decimal = Decimal("0.00")
+  delta_profit_factor: Optional[Decimal] = Decimal("0.00")
   delta_max_dd_pct: Decimal = Decimal("0.00")
 
 
@@ -195,7 +195,7 @@ class FactorAblationStudyResult:
                 "win_rate_pct": str(m.win_rate_pct),
                 "win_rate_ci_lower_pct": str(m.win_rate_ci_lower_pct),
                 "win_rate_ci_upper_pct": str(m.win_rate_ci_upper_pct),
-                "profit_factor": str(m.profit_factor),
+                "profit_factor": str(m.profit_factor) if m.profit_factor is not None else None,
                 "gross_pnl_inr": str(m.gross_pnl_inr),
                 "total_fees_inr": str(m.total_fees_inr),
                 "net_pnl_inr": str(m.net_pnl_inr),
@@ -212,7 +212,7 @@ class FactorAblationStudyResult:
                 "rejection_of_null": m.rejection_of_null,
                 "delta_win_rate_pct": str(m.delta_win_rate_pct),
                 "delta_expectancy_r": str(m.delta_expectancy_r),
-                "delta_profit_factor": str(m.delta_profit_factor),
+                "delta_profit_factor": str(m.delta_profit_factor) if m.delta_profit_factor is not None else None,
                 "delta_max_dd_pct": str(m.delta_max_dd_pct),
             }
             for m in self.models
@@ -377,7 +377,11 @@ class FactorAblationEngine:
         # Calculate marginal delta vs Model 0
         delta_wr = round_price(metrics.win_rate_pct - (base_m0.win_rate_pct if base_m0 else Decimal("0")))
         delta_exp = round_price(metrics.net_expectancy_r - (base_m0.net_expectancy_r if base_m0 else Decimal("0")))
-        delta_pf = round_price(metrics.profit_factor - (base_m0.profit_factor if base_m0 else Decimal("0")))
+        delta_pf = (
+            round_price(metrics.profit_factor - base_m0.profit_factor)
+            if (metrics.profit_factor is not None and base_m0 is not None and base_m0.profit_factor is not None)
+            else None
+        )
         delta_dd = round_price(metrics.max_drawdown_pct - (base_m0.max_drawdown_pct if base_m0 else Decimal("0")))
 
         metrics_with_delta = ModelAblationMetrics(

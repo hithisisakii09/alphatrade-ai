@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AlphaTrade AI v2.0 — Live Quantitative Research & Paper Trading Console</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261231c" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261231d" />
 </head>
 
 <body>
@@ -1652,8 +1652,16 @@
             <span style="font-size:0.85rem; color:var(--muted);">Two-Sample Kolmogorov-Smirnov (KS) test &amp; CUSUM
               change-point tracking against calibrated baseline</span>
           </div>
-          <button class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);"
-            id="btn-refresh-drift">📡 Refresh Drift Telemetry</button>
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <select id="drift-source-select" aria-label="Drift trade source"
+              style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:0.35rem 0.5rem; font-size:0.8rem;">
+              <option value="ALL">All Trades</option>
+              <option value="LIVE">LIVE Closed</option>
+              <option value="BACKTEST">Backtest Only</option>
+            </select>
+            <button class="refresh-btn" style="background:var(--navy); color:#fff; border-color:var(--navy);"
+              id="btn-refresh-drift">📡 Refresh Drift Telemetry</button>
+          </div>
         </div>
         <div class="kpi-grid">
           <div class="card" style="background:var(--bg);">
@@ -1899,9 +1907,9 @@
     </section>
   </main>
 
-  <script defer src="/assets/api.js?v=20261231c"></script>
-  <script defer src="/assets/charts.js?v=20261231c"></script>
-  <script defer src="/assets/app.js?v=20261231c"></script>
+  <script defer src="/assets/api.js?v=20261231d"></script>
+  <script defer src="/assets/charts.js?v=20261231d"></script>
+  <script defer src="/assets/app.js?v=20261231d"></script>
 </body>
 
 </html>

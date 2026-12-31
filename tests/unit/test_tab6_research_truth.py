@@ -185,3 +185,33 @@ def test_backtest_runs_pf_nullable_fresh_and_migrated_db_and_net_exp_r(tmp_path)
     assert [r.run_id for r in rows] == ["OLD_RUN", "NEW_NULL_RUN"]
     assert rows[1].profit_factor is None
   m_conn.close()
+
+
+def test_ablation_handles_none_profit_factor_without_type_error():
+  from app.research.ablation import FactorAblationEngine, ModelAblationMetrics
+  from app.core.config import load_app_config
+  m0 = ModelAblationMetrics(
+      model_id="MODEL_0_NAIVE_ORB", name="M0", description="base",
+      total_trades=0, wins=0, losses=0,
+      win_rate_pct=Decimal("0"), win_rate_ci_lower_pct=Decimal("0"), win_rate_ci_upper_pct=Decimal("0"),
+      profit_factor=None, gross_pnl_inr=Decimal("0"), total_fees_inr=Decimal("0"),
+      net_pnl_inr=Decimal("0"), net_expectancy_inr=Decimal("0"), net_expectancy_r=Decimal("0"),
+      expectancy_ci_lower_r=Decimal("0"), expectancy_ci_upper_r=Decimal("0"),
+      sharpe_ratio=Decimal("0"), sortino_ratio=Decimal("0"), max_drawdown_pct=Decimal("0"),
+      avg_cost_to_risk_pct=Decimal("0"), t_statistic=Decimal("0"), p_value=Decimal("1"),
+      rejection_of_null=False, delta_profit_factor=None,
+  )
+  # Verify dataclass and to_dict serialize None cleanly without TypeError
+  from app.research.ablation import FactorAblationStudyResult
+  study = FactorAblationStudyResult(
+      data_provenance="REAL_HISTORICAL_SQLITE", total_sessions=1, total_candles=10,
+      start_date="2026-12-30", end_date="2026-12-30", models=[m0],
+  )
+  d = study.to_dict()
+  assert d["models"][0]["profit_factor"] is None
+  assert d["models"][0]["delta_profit_factor"] is None
+
+  # Run full FactorAblationEngine on empty/tiny single-bar slice that produces profit_factor=None
+  eng = FactorAblationEngine(load_app_config())
+  res = eng.run_ablation_study({}, {})
+  assert res.to_dict()["data_status"] == "NO_DATA"
