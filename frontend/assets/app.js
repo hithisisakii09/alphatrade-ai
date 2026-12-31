@@ -394,6 +394,8 @@ function applyUserRoleConstraints(user) {
     b.style.cursor = canRunMutating ? 'pointer' : 'not-allowed';
     if (!canRunMutating) {
       b.title = 'Sign in as Owner to run';
+    } else if (b.title === 'Sign in as Owner to run') {
+      b.removeAttribute('title');
     }
   });
   const onboardingCard = document.getElementById('onboarding-card');
@@ -2855,6 +2857,22 @@ async function triggerPreFlightAudit(e) {
       _bindClick('#btn-run-tick-bar', (e) => triggerLiveTick(e));
       _bindClick('#btn-refresh-tab6', (e) => refreshTab6Data(e));
       _bindClick('#btn-download-journal-csv', (e) => downloadJournalCsv(e));
+      const driftSrcEl = document.getElementById('drift-source-select');
+      if (driftSrcEl) {
+        const frag = document.createDocumentFragment();
+        [
+          ['ALL', 'All Trades'],
+          ['LIVE', 'Live Closed Only'],
+          ['BACKTEST', 'Backtest Only'],
+        ].forEach(([val, lbl]) => {
+          const opt = document.createElement('option');
+          opt.value = val;
+          opt.textContent = lbl;
+          frag.appendChild(opt);
+        });
+        driftSrcEl.replaceChildren(frag);
+        driftSrcEl.value = 'ALL';
+      }
       _bindChange('#drift-source-select', (e) => refreshDriftData(e));
 
       // Tab 1: Market Overview

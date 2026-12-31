@@ -429,9 +429,9 @@ class Fno2500PaperEngine:
 
     side = detect_breakout_side(latest_spot, orb_info)
     if side is None:
-      self._last_status = "NO_SIGNAL"
+      self._last_status = "WAITING_BREAKOUT"
       self._last_reason = f"Spot {latest_spot} inside ORB/VWAP/day-open filters."
-      return {"status": "NO_SIGNAL", "reason": self._last_reason}
+      return {"status": "WAITING_BREAKOUT", "reason": self._last_reason}
 
     if resolver is None or gateway is None:
       self._last_status = "QUOTE_UNAVAILABLE"
@@ -544,6 +544,7 @@ class Fno2500PaperEngine:
     else:
       wallet_curve.append({"ts_ist": "Now", "wallet_inr": float(wallet_d)})
 
+    effective_last_status = gate_status if self._last_status == "INITIALIZED" else self._last_status
     return {
         "profile": PROFILE_NAME,
         "execution_mode": "PAPER",
@@ -552,7 +553,7 @@ class Fno2500PaperEngine:
         "wallet_floor_ok": floor_ok,
         "budget_inr": str(BUDGET_INR),
         "gate_status": gate_status,
-        "last_status": self._last_status,
+        "last_status": effective_last_status,
         "last_reason": self._last_reason,
         "orb_formed": orb_info["orb_formed"],
         "orb_high": str(orb_info["orb_high"]) if orb_info["orb_high"] is not None else None,

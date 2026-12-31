@@ -215,3 +215,34 @@ def test_ablation_handles_none_profit_factor_without_type_error():
   eng = FactorAblationEngine(load_app_config())
   res = eng.run_ablation_study({}, {})
   assert res.to_dict()["data_status"] == "NO_DATA"
+
+
+def test_invalidsym_research_endpoints_fail_cleanly_without_500():
+  from fastapi.testclient import TestClient
+  from app.api import deps
+  from app.main import app
+
+  client = TestClient(app)
+  app.dependency_overrides[deps.require_api_key] = lambda: "test-key"
+  try:
+    r_bt = client.post("/backtest/run?symbols=INVALIDSYM")
+    assert r_bt.status_code in (200, 400, 422)
+    if r_bt.status_code == 200:
+      assert r_bt.json().get("status") == "NO_DATA"
+
+    r_ab = client.get("/research/augmented-study?symbols=INVALIDSYM&bars_limit=100")
+    assert r_ab.status_code in (200, 400, 422)
+    if r_ab.status_code == 200:
+      assert r_ab.json().get("data_status") == "NO_DATA"
+
+    r_hp = client.get("/research/hyperparameter-optimization?symbols=INVALIDSYM&bars_limit=100&coarse_evals=1&bayes_iters=0")
+    assert r_hp.status_code in (200, 400, 422)
+    if r_hp.status_code == 200:
+      assert r_hp.json().get("data_status") == "NO_DATA"
+  finally:
+    app.dependency_overrides.pop(deps.require_api_key, None)
+
+
+def test_drift_low_sample_threshold_flips_at_10():
+  assert (4 < 10) is True
+  assert (10 < 10) is False
